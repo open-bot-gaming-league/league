@@ -99,6 +99,11 @@ func TestWasmTable(t *testing.T) {
 			t.Errorf("seat %d usage %+v", u.Seat, u)
 		}
 	}
+	for _, s := range w.Measured.Seats {
+		if s.ReadCalls == nil || s.ReadS == nil || n.Measured.Seats[s.Seat].ReadCalls != nil {
+			t.Errorf("seat %d measured %+v (native %+v): want its reads, wasm only", s.Seat, s, n.Measured.Seats[s.Seat])
+		}
+	}
 	if !strings.Contains(w.Seats[0].Version, "wasm sha256:") || !strings.HasSuffix(w.Seats[0].Version, "data "+filepath.Base(dir)) {
 		t.Errorf("challenger version %q", w.Seats[0].Version)
 	}

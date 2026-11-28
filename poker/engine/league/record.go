@@ -103,10 +103,15 @@ type Measured struct {
 	Pairs    []PairTime `json:"pairs"`
 }
 
-// SeatTime is the wall time a seat spent deciding, over all its pairs.
+// SeatTime is the wall time a seat spent deciding, over all its pairs,
+// and, for a sandboxed seat, its reads of its data (its loads' included)
+// and the wall time the host spent in them: absent for a seat that is not
+// (and in records from before they were measured).
 type SeatTime struct {
-	Seat     int     `json:"seat"`
-	ActWallS float64 `json:"act_wall_s"`
+	Seat      int      `json:"seat"`
+	ActWallS  float64  `json:"act_wall_s"`
+	ReadCalls *int64   `json:"read_calls,omitempty"`
+	ReadS     *float64 `json:"read_s,omitempty"`
 }
 
 // PairTime is a pair's wall time, making the bots included.
@@ -159,6 +164,14 @@ func (r *Record) addPair(a, b int, p played) {
 				u.MemoryPeak = &m
 			}
 			u.Forfeited = add(u.Forfeited, s.Usage.Forfeited)
+			m := &r.Measured.Seats[seat]
+			m.ReadCalls = add(m.ReadCalls, s.Usage.ReadCalls)
+			readS := s.Usage.ReadTime.Seconds()
+			if m.ReadS != nil {
+				readS += *m.ReadS
+			}
+			readS = roundS(readS)
+			m.ReadS = &readS
 			if f := s.Usage.Fault; f != nil {
 				u.Faults = append(u.Faults, PairFault{Opponent: [2]int{b, a}[k], Fault: *f})
 			}

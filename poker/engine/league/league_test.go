@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/open-bot-gaming-league/league/poker/engine/sdk"
 	"github.com/open-bot-gaming-league/league/poker/engine/sdk/bots"
@@ -144,7 +145,7 @@ func TestPlayDeterministic(t *testing.T) {
 	if len(m.Pairs) != 10 || len(m.Seats) != 5 || m.Parallel != 8 || m.WallS <= 0 {
 		t.Errorf("measured %+v", m)
 	}
-	if b, _ := rec.JSON(); !json.Valid(b) || !strings.Contains(string(b), `"fuel": null`) {
+	if b, _ := rec.JSON(); !json.Valid(b) || !strings.Contains(string(b), `"fuel": null`) || strings.Contains(string(b), `"read_calls"`) {
 		t.Errorf("record JSON:\n%s", b)
 	}
 }
@@ -158,7 +159,7 @@ type metered struct {
 
 func (m *metered) Act(s sdk.State) sdk.Action { m.n++; return s.CheckOrCall() }
 func (m *metered) Usage() Usage {
-	u := Usage{Fuel: m.n, BytesRead: m.n / 2, MemoryPeak: m.peak, Forfeited: 1}
+	u := Usage{Fuel: m.n, BytesRead: m.n / 2, MemoryPeak: m.peak, Forfeited: 1, ReadCalls: 2, ReadTime: 2 * time.Millisecond}
 	if m.peak%2 == 0 {
 		u.Fault = &Fault{Kind: "trap", Decision: 3, Hand: 2, Detail: "even"}
 	}
@@ -198,6 +199,12 @@ func TestMeterAndClose(t *testing.T) {
 	u := rec.Usage[0]
 	if u.Fuel == nil || *u.Fuel != u.Decisions || u.BytesRead == nil || *u.BytesRead > u.Decisions/2 || *u.BytesRead < u.Decisions/2-3 {
 		t.Fatalf("challenger usage %+v", u)
+	}
+	if s := rec.Measured.Seats[0]; s.ReadCalls == nil || *s.ReadCalls != 6 || s.ReadS == nil || *s.ReadS != 0.006 {
+		t.Errorf("challenger measured %+v: want 6 reads in 0.006 s (2 in 2 ms a pair, 3 pairs)", s)
+	}
+	if s := rec.Measured.Seats[1]; s.ReadCalls != nil || s.ReadS != nil {
+		t.Errorf("Dove is not a Meter but measured %+v", s)
 	}
 	if *u.MemoryPeak != 100+peak.Load() {
 		t.Errorf("memory peak %d, want the most of any pair, %d", *u.MemoryPeak, 100+peak.Load())
