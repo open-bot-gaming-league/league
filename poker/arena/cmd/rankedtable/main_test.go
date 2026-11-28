@@ -122,19 +122,36 @@ func TestWasmTable(t *testing.T) {
 	if err := os.WriteFile(specPath, specJSON, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	var queued bytes.Buffer
-	if err := play(append([]string{"-challenger-spec", specPath, "-wasm-pool", "-guests", guests}, common...), &queued, &stderr); err != nil {
-		t.Fatal(err)
-	}
-	q, err := league.ReadRecord(queued.Bytes())
-	if err != nil {
-		t.Fatal(err)
-	}
-	for i := range q.Places {
-		q.Places[i].Name = ""
-	}
-	if c, _ := json.Marshal([]any{q.Pairs, q.Places}); !bytes.Equal(a, c) {
-		t.Fatalf("the spec's table differs from the native one:\n%s\n%s", a, c)
+	// Its data staged (the default) into a folder under TMPDIR that is gone
+	// after, or not (-stage=false): the same table, and a line saying which.
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	var q *league.Record
+	for _, stageFlag := range []string{"-stage=true", "-stage=false"} {
+		var queued bytes.Buffer
+		stderr.Reset()
+		if err := play(append([]string{"-challenger-spec", specPath, "-wasm-pool", "-guests", guests, stageFlag}, common...), &queued, &stderr); err != nil {
+			t.Fatal(err)
+		}
+		if q, err = league.ReadRecord(queued.Bytes()); err != nil {
+			t.Fatal(err)
+		}
+		for i := range q.Places {
+			q.Places[i].Name = ""
+		}
+		if c, _ := json.Marshal([]any{q.Pairs, q.Places}); !bytes.Equal(a, c) {
+			t.Fatalf("%s: the spec's table differs from the native one:\n%s\n%s", stageFlag, a, c)
+		}
+		want := `"event":"stage","staged":true,"files":1,`
+		if stageFlag == "-stage=false" {
+			want = `"event":"stage","staged":false,"why":"off (-stage=false)"`
+		}
+		if !strings.Contains(stderr.String(), want) {
+			t.Errorf("%s: no %s in:\n%s", stageFlag, want, stderr.String())
+		}
+		if left, _ := os.ReadDir(tmp); len(left) != 0 {
+			t.Errorf("%s: left %v in TMPDIR", stageFlag, left)
+		}
 	}
 	s := q.Seats[0]
 	if s.Name != "Shark copy" || s.Owner == nil || *s.Owner != owner || s.Version != w.Seats[0].Version[:len("wasm sha256:")+64] {
@@ -144,7 +161,7 @@ func TestWasmTable(t *testing.T) {
 		t.Errorf("a prebuilt Dove is %q, the one built from source %q", q.Pool[0].Version, w.Pool[0].Version)
 	}
 	os.WriteFile(specPath, []byte(`{"name": "x", "wasm": "x.wasm", "colour": "red"}`), 0o644)
-	if err := play([]string{"-challenger-spec", specPath, "-pool", "dove"}, &queued, &stderr); err == nil || !strings.Contains(err.Error(), "colour") {
+	if err := play([]string{"-challenger-spec", specPath, "-pool", "dove"}, &bytes.Buffer{}, &stderr); err == nil || !strings.Contains(err.Error(), "colour") {
 		t.Errorf("a spec with a field it does not know: %v", err)
 	}
 }

@@ -133,6 +133,39 @@ func (p *progress) done(rec *league.Record) {
 	p.write(l)
 }
 
+// stageLine is staging's line, written before play.
+type stageLine struct {
+	Severity string   `json:"severity"`
+	Message  string   `json:"message"`
+	Event    string   `json:"event"` // "stage"
+	Staged   bool     `json:"staged"`
+	Why      string   `json:"why,omitempty"` // not staged: why
+	Files    int      `json:"files,omitempty"`
+	Bytes    int64    `json:"bytes,omitempty"`
+	Seconds  *float64 `json:"seconds,omitempty"`
+	MBPerS   *float64 `json:"mb_per_s,omitempty"` // 10^6 bytes a second
+}
+
+// stage writes staging's line.
+func (p *progress) stage(r stageResult) {
+	l := stageLine{Severity: "INFO", Event: "stage", Staged: r.Staged, Why: r.Why, Files: r.Files, Bytes: r.Bytes}
+	if !r.Staged {
+		l.Severity = "WARNING"
+		l.Message = fmt.Sprintf("the challenger's data is not staged: %s; it plays from where it is", r.Why)
+		p.write(l)
+		return
+	}
+	secs := seconds(r.Elapsed)
+	rate := float64(int64(float64(r.Bytes)/1e6/max(r.Elapsed.Seconds(), 1e-6)*10+0.5)) / 10
+	l.Seconds, l.MBPerS = &secs, &rate
+	files := "files"
+	if r.Files == 1 {
+		files = "file"
+	}
+	l.Message = fmt.Sprintf("staged the challenger's data: %d %s, %d bytes in %.1f s (%.1f MB/s)", r.Files, files, r.Bytes, secs, rate)
+	p.write(l)
+}
+
 // write writes one line. A log that cannot be written does not stop the
 // table: the record is what counts.
 func (p *progress) write(line any) {

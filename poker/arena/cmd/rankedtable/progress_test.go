@@ -48,6 +48,19 @@ func TestProgressLines(t *testing.T) {
 	}
 }
 
+// TestStageLines: staging's line, exactly: staged, and not.
+func TestStageLines(t *testing.T) {
+	var b bytes.Buffer
+	p := newProgress(&b)
+	p.stage(stageResult{Staged: true, Files: 2, Bytes: 442_533_157, Elapsed: 1250 * time.Millisecond})
+	p.stage(stageResult{Why: "17179869184 bytes, over the staging budget of 4294967296", Files: 3, Bytes: 17179869184})
+	want := `{"severity":"INFO","message":"staged the challenger's data: 2 files, 442533157 bytes in 1.2 s (354.0 MB/s)","event":"stage","staged":true,"files":2,"bytes":442533157,"seconds":1.25,"mb_per_s":354}` + "\n" +
+		`{"severity":"WARNING","message":"the challenger's data is not staged: 17179869184 bytes, over the staging budget of 4294967296; it plays from where it is","event":"stage","staged":false,"why":"17179869184 bytes, over the staging budget of 4294967296","files":3,"bytes":17179869184}` + "\n"
+	if got := b.String(); got != want {
+		t.Errorf("lines:\n%s\nwant:\n%s", got, want)
+	}
+}
+
 // checkProgress: a played table's progress lines are a line for each of
 // its pairs, counted 1 to N, then the table's, whose seats add up to the
 // record's use.

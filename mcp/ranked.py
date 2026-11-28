@@ -214,6 +214,12 @@ class TableSettings:
     hands: int = 1_000_000  # a pair
     parallel: int = 0  # pairs at once (0: the runner's GOMAXPROCS)
     draw: str = "copies"  # league.Draws: copies of a pool bot allowed
+    # Copy the challenger's data from the bots bucket's mount to local disk
+    # (in memory on Cloud Run) before play, into the table's work folder
+    # (removed however the table ends), up to stage_max bytes; over it, it
+    # plays from the mount (rankedtable's stage.go says why).
+    stage: bool = True
+    stage_max: int = 4 << 30
 
 
 @dataclass
@@ -406,7 +412,8 @@ class Runner:
                 json.dump(spec, f)
             args = [self.command, "play", "-challenger-spec", spec_path, "-wasm-pool", "-guests", os.path.abspath(self.guests),
                     "-pool", ",".join(s.pool), "-seats", str(s.seats), "-hands", str(s.hands), "-seed", str(table["seed"]),
-                    "-parallel", str(s.parallel), "-draw", s.draw, "-out", out]
+                    "-parallel", str(s.parallel), "-draw", s.draw, f"-stage={'true' if s.stage else 'false'}",
+                    "-stage-max", str(s.stage_max), "-stage-dir", work, "-out", out]
             with open(errors, "wb") as err:
                 code = await self._run(tid, args, err)
             with open(errors, "rb") as f:
@@ -471,11 +478,17 @@ def settings_from_env(env: Mapping[str, str]) -> TableSettings:
     s = TableSettings()
     if env.get("OBGL_RANKED_POOL"):
         s = replace(s, pool=tuple(p.strip() for p in env["OBGL_RANKED_POOL"].split(",") if p.strip()))
-    for name, var in (("seats", "OBGL_RANKED_SEATS"), ("hands", "OBGL_RANKED_HANDS"), ("parallel", "OBGL_RANKED_PARALLEL")):
+    for name, var in (("seats", "OBGL_RANKED_SEATS"), ("hands", "OBGL_RANKED_HANDS"), ("parallel", "OBGL_RANKED_PARALLEL"),
+                      ("stage_max", "OBGL_RANKED_STAGE_MAX")):
         if env.get(var):
             s = replace(s, **{name: int(env[var])})
     if env.get("OBGL_RANKED_DRAW"):
         s = replace(s, draw=env["OBGL_RANKED_DRAW"])
+    if env.get("OBGL_RANKED_STAGE"):
+        flag = env["OBGL_RANKED_STAGE"].strip().lower()
+        if flag not in ("1", "true", "on", "0", "false", "off"):
+            raise ValueError(f"OBGL_RANKED_STAGE={env['OBGL_RANKED_STAGE']!r}: on or off")
+        s = replace(s, stage=flag in ("1", "true", "on"))
     return s
 
 
@@ -488,6 +501,8 @@ def runner_from_env(env: Mapping[str, str], tables: RankedTables) -> Runner:
         OBGL_BOT_FILES_DIR    the bot store's files as a directory; for OBGL_BOT_STORE=local:<dir>,
                               that dir; for a gcs: store, the bucket mounted (Cloud Storage FUSE)
         OBGL_RANKED_POOL, _SEATS, _HANDS, _PARALLEL, _DRAW   TableSettings (defaults: the ranked table)
+        OBGL_RANKED_STAGE, _STAGE_MAX   copy the challenger's data locally before play (default on),
+                              up to this many bytes (default 4 GiB)
         OBGL_RANKED_TIMEOUT   a table's wall time before it is failed, seconds (default 4 hours)
         OBGL_HOUSE_CACHE      where rankedtable finds the house bots' data (sdk.HouseCacheDir)
     """

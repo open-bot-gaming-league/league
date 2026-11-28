@@ -15,6 +15,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 
@@ -254,12 +255,16 @@ async def test_a_bot_that_breaks_its_limits_still_gets_a_table(bot_site, built, 
 # ---- the queue across runner restarts (no HTTP) ------------------------------------
 
 
-async def _version(bots, account, wasm):
-    """A finalized version of `account`'s, uploaded through LocalFiles' protocol."""
-    sub = await bots.create(account, {"name": "b", "wasm": _entry(wasm)})
+async def _version(bots, account, wasm, data=None):
+    """A finalized version of `account`'s, its data files (path: bytes) with
+    it, uploaded through LocalFiles' protocol."""
+    data = data or {}
+    sub = await bots.create(account, {"name": "b", "wasm": _entry(wasm),
+                                      "data": [{"path": p, **_entry(b)} for p, b in data.items()]})
+    by_sha = {hashlib.sha256(b).hexdigest(): b for b in (wasm, *data.values())}
     for u in sub["uploads"]:
-        sid = u["session"].rsplit("/", 1)[1]
-        status, _, error = bots.files.put(sid, f"bytes 0-{len(wasm) - 1}/{len(wasm)}", iter([wasm]))
+        sid, body = u["session"].rsplit("/", 1)[1], by_sha[u["sha256"]]
+        status, _, error = bots.files.put(sid, f"bytes 0-{len(body) - 1}/{len(body)}", iter([body]))
         assert status == 200, error
     await bots.finalize(account, sub["id"])
     await Finalizer(bots).drain()
@@ -332,6 +337,33 @@ async def test_a_runner_stopped_mid_queue_loses_no_table(built, tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_a_killed_table_leaves_no_staged_copy(built, tmp_path, monkeypatch):
+    """The challenger's data is staged in the table's work folder, so a table
+    stopped part way (rankedtable killed) leaves no copy behind."""
+    tmp = tmp_path / "tmp"
+    tmp.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp))
+    store = FileStore(str(tmp_path / "auth.json"))
+    files = LocalFiles(str(tmp_path / "store"), "http://league.test")
+    ranked = RankedTables(store)
+    bots = Bots(store, files, lambda wasm: None, Limits(per_hour=0), on_finalized=ranked.enqueue)
+    await _version(bots, "github:1", built["example"], {"tables/t.bin": b"x" * 4096})
+    long = TableSettings(pool=("dove",), seats=1, hands=100_000_000, parallel=1)  # plays for hours
+    runner = Runner(ranked, built["rankedtable"], built["guests"], files.root, RecordDir(str(tmp_path / "r")), long)
+    staged = []
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(runner.drain)
+        for _ in range(600):
+            staged = list(tmp.glob("ranked-*/ranked-stage-*/*"))
+            if staged:
+                break
+            await anyio.sleep(0.05)
+        tg.cancel_scope.cancel()  # rankedtable is killed
+    assert staged, "the data was not staged in the table's work folder"
+    assert list(tmp.iterdir()) == [], list(tmp.rglob("*"))
+
+
+@pytest.mark.asyncio
 async def test_a_version_whose_files_are_gone_fails_with_a_reason(built, tmp_path):
     store = FileStore(str(tmp_path / "auth.json"))
     files = LocalFiles(str(tmp_path / "store"), "http://league.test")
@@ -352,6 +384,10 @@ def test_the_runner_from_the_environment(built, tmp_path):
     runner = runner_from_env(env, ranked)
     assert runner.files_dir == str(tmp_path / "store") and runner.settings == TableSettings(pool=("dove", "ox"), hands=2000)
     assert runner_from_env({**env, "OBGL_BOT_STORE": "gcs:b", "OBGL_BOT_FILES_DIR": "/bots"}, ranked).files_dir == "/bots"
+    staged = runner_from_env({**env, "OBGL_RANKED_STAGE": "off", "OBGL_RANKED_STAGE_MAX": "1000"}, ranked).settings
+    assert (staged.stage, staged.stage_max) == (False, 1000) and (runner.settings.stage, runner.settings.stage_max) == (True, 4 << 30)
+    with pytest.raises(ValueError, match="OBGL_RANKED_STAGE='maybe': on or off"):
+        runner_from_env({**env, "OBGL_RANKED_STAGE": "maybe"}, ranked)
     for change, problem in [({"OBGL_RECORDS": ""}, "needs OBGL_RECORDS"),
                             ({"OBGL_BOT_STORE": "gcs:b"}, "needs OBGL_BOT_FILES_DIR"),
                             ({"OBGL_RANKEDTABLE": str(tmp_path / "none")}, "is not a program"),

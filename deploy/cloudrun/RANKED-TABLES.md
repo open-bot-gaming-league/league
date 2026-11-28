@@ -133,6 +133,17 @@ and the wall time the host spent in them) and load time; the table's line
 sums them per seat. A seat's `read_s` against its pair's `wall_s` is how
 much of the pair went to waiting on its data (the bots bucket's mount).
 
+Before play, the challenger's data is copied from the bots bucket's mount
+to the task's local disk, front to back, into the table's work folder, and
+the table reads the copy (`stage` line: bytes, seconds, MB/s). Read in
+place, each random read the page cache missed fetched about 1 MB from the
+bucket (one ranked table: 68.5 GB for 443 MB of data). Cloud Run's local
+disk is in memory and shares the task's 20 GiB, so the copy has a budget,
+`OBGL_RANKED_STAGE_MAX` (bytes, default 4 GiB); a bot over it plays from the
+mount, slowly, with a `WARNING` line. `OBGL_RANKED_STAGE=off` turns staging
+off. The work folder, and the copy with it, is removed when the table ends,
+however it ends.
+
 ## Cost
 
 A table's compute is in its record (`measured`); `rankedtable cost

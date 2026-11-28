@@ -20,7 +20,9 @@
 // spec), as the ranked-table queue (mcp/ranked.py) runs a submitted bot.
 // As it plays, play writes a line for each finished pair and one for the
 // table (progress.go: JSON, for the runner's log) to stdout, or to stderr
-// when the record goes to stdout.
+// when the record goes to stdout. A -challenger-spec bot's data is first
+// copied to a local folder, within a budget (-stage, -stage-max,
+// -stage-dir; stage.go), with a line saying how it went.
 // The pool runs natively, or with -wasm-pool as wasm bots from -guests
 // (prebuilt <id>.wasm files, else built from the Go packages there):
 // then every seat is sandboxed and metered.
@@ -81,12 +83,20 @@ func play(args []string, stdout, stderr io.Writer) error {
 	draw := fs.String("draw", league.DrawCopies, "how the seats are drawn from the pool (league.Draws)")
 	parallel := fs.Int("parallel", 0, "pairs played at once (0: GOMAXPROCS)")
 	out := fs.String("out", "-", "where to write the record (-: stdout)")
+	stageOn := fs.Bool("stage", true, "copy a -challenger-spec bot's data files to a local folder before play, and play from the copy (stage.go)")
+	stageMax := fs.Int64("stage-max", defaultStageMax, "the most bytes -stage copies; a bot with more plays from where its files are")
+	stageDir := fs.String("stage-dir", "", "the folder -stage copies into, in a temporary folder of its own that is removed after (\"\": the system's temporary folder)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if given := len(slices.DeleteFunc([]string{*challenger, *challengerWasm, *challengerSpec}, func(s string) bool { return s == "" })); given != 1 || fs.NArg() > 0 {
 		return errors.New("play: one of -challenger, -challenger-wasm and -challenger-spec is required, and play takes no arguments")
 	}
+	logTo := stdout
+	if *out == "-" {
+		logTo = stderr // stdout is the record's
+	}
+	prog := newProgress(logTo)
 	var bots []league.Entrant
 	var err error
 	if *wasmPool {
@@ -106,9 +116,11 @@ func play(args []string, stdout, stderr io.Writer) error {
 	var ch league.Entrant
 	switch {
 	case *challengerSpec != "":
-		if ch, err = specChallenger(*challengerSpec); err != nil {
+		var closeCh func() error
+		if ch, closeCh, err = specChallenger(*challengerSpec, stageConfig{on: *stageOn, max: *stageMax, dir: *stageDir}, prog); err != nil {
 			return err
 		}
+		defer closeCh()
 	case *challengerWasm != "":
 		var closeCh func() error
 		if ch, closeCh, err = wasmChallenger(*challengerWasm, *challengerData, *challengerName); err != nil {
@@ -129,11 +141,6 @@ func play(args []string, stdout, stderr io.Writer) error {
 		defer closeCh()
 		ch = chs[0]
 	}
-	logTo := stdout
-	if *out == "-" {
-		logTo = stderr // stdout is the record's
-	}
-	prog := newProgress(logTo)
 	cfg := league.Config{Seats: *seats, Hands: *hands, Seed: *seed, Parallel: *parallel, Runner: league.RunnerVersion(), Draw: *draw, OnPair: prog.pair}
 	rec, err := league.Play(cfg, ch, bots)
 	if err != nil {
@@ -198,43 +205,67 @@ type spec struct {
 	Owner   *league.Owner     `json:"owner"`
 }
 
-func specChallenger(path string) (league.Entrant, error) {
+// stageConfig is how a -challenger-spec bot's data is staged: -stage,
+// -stage-max, -stage-dir.
+type stageConfig struct {
+	on  bool
+	max int64
+	dir string
+}
+
+// specChallenger is the challenger path describes; staged (stage) as sc
+// says, its data is copied into a temporary folder that done removes.
+func specChallenger(path string, sc stageConfig, prog *progress) (e league.Entrant, done func() error, err error) {
+	done = func() error { return nil }
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return league.Entrant{}, err
+		return league.Entrant{}, nil, err
 	}
 	var s spec
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&s); err != nil {
-		return league.Entrant{}, fmt.Errorf("%s: %w", path, err)
+		return league.Entrant{}, nil, fmt.Errorf("%s: %w", path, err)
 	}
 	if s.Name == "" || s.Wasm == "" {
-		return league.Entrant{}, fmt.Errorf("%s: a challenger needs a name and a wasm module", path)
+		return league.Entrant{}, nil, fmt.Errorf("%s: a challenger needs a name and a wasm module", path)
 	}
 	wasm, err := os.ReadFile(s.Wasm)
 	if err != nil {
-		return league.Entrant{}, err
+		return league.Entrant{}, nil, err
 	}
 	p, err := arena.Compile(wasm)
 	if err != nil {
-		return league.Entrant{}, fmt.Errorf("%s: %w", s.Wasm, err)
+		return league.Entrant{}, nil, fmt.Errorf("%s: %w", s.Wasm, err)
 	}
 	if s.Version == "" {
 		s.Version = "wasm sha256:" + p.SHA256()
 	}
 	for name := range s.Data {
 		if !iofs.ValidPath(name) || name == "." {
-			return league.Entrant{}, fmt.Errorf("%s: data path %q", path, name)
+			return league.Entrant{}, nil, fmt.Errorf("%s: data path %q", path, name)
 		}
 	}
 	var cfg arena.Config
 	if len(s.Data) > 0 {
-		cfg.Data = arena.Files(s.Data)
+		data, r := s.Data, stageResult{Why: "off (-stage=false)"}
+		if sc.on {
+			dir, err := os.MkdirTemp(sc.dir, "ranked-stage-")
+			if err != nil {
+				return league.Entrant{}, nil, err
+			}
+			done = func() error { return os.RemoveAll(dir) }
+			if data, r, err = stage(s.Data, dir, sc.max); err != nil {
+				done()
+				return league.Entrant{}, nil, err
+			}
+		}
+		prog.stage(r)
+		cfg.Data = arena.Files(data)
 	}
-	e := arena.Entrant("challenger", s.Name, s.Version, p, cfg)
+	e = arena.Entrant("challenger", s.Name, s.Version, p, cfg)
 	e.Owner = s.Owner
-	return e, nil
+	return e, done, nil
 }
 
 func cost(args []string, stdout io.Writer) error {
