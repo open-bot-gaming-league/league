@@ -14,6 +14,12 @@ import (
 // starters and the two trained bots, by id.
 var HousePool = []string{"dove", "clam", "shark", "turtle", "ox"}
 
+// HouseCost is each house bot's Entrant.Cost: the seconds its decisions
+// took in a million-hand pair, in the sandbox (a ranked table, seed 57363,
+// 2026-11-27: Dove's equity sampling makes it 18 to 80 times the others').
+// Native play is faster throughout, in about the same proportions.
+var HouseCost = map[string]float64{"dove": 370, "ox": 20, "turtle": 10, "shark": 7, "clam": 4.5}
+
 // Pool is the house bots with the given ids, as entrants, run natively in
 // this process: a starter bot (bots.ByName) is code in this binary, so its
 // version is the runner's; a trained bot is loaded from the house-bot
@@ -32,7 +38,7 @@ func Pool(ids ...string) (pool []Entrant, close func() error, err error) {
 	m := sdk.Houses()
 	for _, id := range ids {
 		if newBot, ok := bots.ByName[id]; ok {
-			pool = append(pool, Entrant{ID: id, Name: bots.Names[id], Version: RunnerVersion(),
+			pool = append(pool, Entrant{ID: id, Name: bots.Names[id], Version: RunnerVersion(), Cost: HouseCost[id],
 				New: func() (sdk.Bot, error) { return newBot(), nil }})
 			continue
 		}
@@ -47,7 +53,7 @@ func Pool(ids ...string) (pool []Entrant, close func() error, err error) {
 			return nil, nil, err
 		}
 		loaded = append(loaded, h)
-		pool = append(pool, Entrant{ID: id, Name: bot.Name, Version: HouseVersion(id),
+		pool = append(pool, Entrant{ID: id, Name: bot.Name, Version: HouseVersion(id), Cost: HouseCost[id],
 			New: func() (sdk.Bot, error) { return h.Clone(), nil }})
 	}
 	return pool, close, nil

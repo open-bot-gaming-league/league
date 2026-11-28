@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"math"
 	"runtime"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -260,6 +261,59 @@ func TestOnPair(t *testing.T) {
 		if decisions[seat] != u.Decisions {
 			t.Errorf("seat %d: heard of %d decisions, the record has %d", seat, decisions[seat], u.Decisions)
 		}
+	}
+}
+
+// TestLongestFirst: the pairs go out costliest first, an unknown Cost
+// counting as the costliest known, ties in seat order; and the record is
+// the one seat order plays, but for measured.
+func TestLongestFirst(t *testing.T) {
+	seats := []Entrant{{ID: "challenger"}, {Cost: 1}, {Cost: 100}, {Cost: 100}, {Cost: 2}}
+	var pairs [][2]int
+	for i := range seats {
+		for j := i + 1; j < len(seats); j++ {
+			pairs = append(pairs, [2]int{i, j})
+		}
+	}
+	var got [][2]int
+	for _, k := range longestFirst(seats, pairs) {
+		got = append(got, pairs[k])
+	}
+	want := [][2]int{{0, 2}, {0, 3}, {2, 3}, {0, 4}, {2, 4}, {3, 4}, {0, 1}, {1, 2}, {1, 3}, {1, 4}}
+	if !slices.Equal(got, want) {
+		t.Errorf("order %v, want %v", got, want)
+	}
+	if order := longestFirst([]Entrant{{}, {}, {}}, [][2]int{{0, 1}, {0, 2}, {1, 2}}); !slices.Equal(order, []int{0, 1, 2}) {
+		t.Errorf("no costs known: order %v, want seat order", order)
+	}
+
+	costed := func(id string) Entrant { e := starter(id); e.Cost = HouseCost[id]; return e }
+	cfg := Config{Seats: 6, Hands: 300, Seed: 9, Parallel: 3}
+	plain, err := Play(cfg, starter("shark"), starters())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := []Entrant{costed("dove"), costed("clam"), costed("shark")}
+	sorted, err := Play(cfg, costed("shark"), pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seatsOf []Entrant
+	for _, s := range sorted.Seats {
+		seatsOf = append(seatsOf, Entrant{Cost: HouseCost[s.ID]})
+	}
+	if order := longestFirst(seatsOf, func() (p [][2]int) {
+		for _, q := range sorted.Pairs {
+			p = append(p, [2]int{q.A, q.B})
+		}
+		return p
+	}()); slices.IsSorted(order) {
+		t.Fatalf("seed %d draws a table whose costliest pairs are in seat order already: %v", cfg.Seed, order)
+	}
+	a, _ := plain.Results().JSON()
+	b, _ := sorted.Results().JSON()
+	if !bytes.Equal(a, b) {
+		t.Errorf("longest first changed the record:\n%s\n%s", a, b)
 	}
 }
 

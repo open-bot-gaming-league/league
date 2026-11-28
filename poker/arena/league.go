@@ -100,7 +100,9 @@ func WasmPool(guestsDir string, ids ...string) ([]league.Entrant, error) {
 			if err != nil {
 				return nil, err
 			}
-			pool = append(pool, Entrant(id, bots.Names[id], "wasm sha256:"+p.SHA256(), p, Config{}))
+			e := Entrant(id, bots.Names[id], "wasm sha256:"+p.SHA256(), p, Config{})
+			e.Cost = league.HouseCost[id]
+			pool = append(pool, e)
 			continue
 		}
 		hb, ok := m.Bots[id]
@@ -115,7 +117,9 @@ func WasmPool(guestsDir string, ids ...string) ([]league.Entrant, error) {
 		if err != nil {
 			return nil, err
 		}
-		pool = append(pool, Entrant(id, hb.Name, "wasm sha256:"+p.SHA256()+" "+league.HouseVersion(id), p, Config{Data: data}))
+		e := Entrant(id, hb.Name, "wasm sha256:"+p.SHA256()+" "+league.HouseVersion(id), p, Config{Data: data})
+		e.Cost = league.HouseCost[id]
+		pool = append(pool, e)
 	}
 	return pool, nil
 }

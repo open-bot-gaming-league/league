@@ -56,6 +56,10 @@ type Entrant struct {
 	Name    string // its name to show
 	Version string // exactly what plays: a content hash or a build revision
 	Owner   *Owner // whose submitted bot this is; nil for the house's
+	// Cost is the work the bot is expected to add to a pair, in any unit
+	// common to the pool (HouseCost's: seconds of its decisions in a
+	// million-hand pair); 0 is unknown. It only orders the pairs (Play).
+	Cost float64
 	// New makes the bot for one pair. It is called once per pair the seat
 	// plays, possibly from several goroutines at once, so a bot that keeps
 	// state is never shared between pairs. A bot that is an io.Closer is
@@ -252,7 +256,7 @@ func Play(cfg Config, challenger Entrant, pool []Entrant) (*Record, error) {
 			}
 		}()
 	}
-	for k := range pairs {
+	for _, k := range longestFirst(seats, pairs) {
 		mu.Lock()
 		stop := len(failed) > 0
 		mu.Unlock()
@@ -279,6 +283,37 @@ func Play(cfg Config, challenger Entrant, pool []Entrant) (*Record, error) {
 		rec.Measured.CPUS, rec.Measured.PeakRSS = &cpu, &peak
 	}
 	return rec, nil
+}
+
+// longestFirst is the order the pairs are handed out in: the pairs
+// expected to take longest first, so that no long pair starts late and
+// runs on alone at the end (a seed's two Doves, in seat order, left Dove
+// vs Dove's 940 s nearly alone: 28 min of wall for 19 min of work on 8).
+// A pair's expected cost is its two seats' Cost added; a seat of unknown
+// Cost counts as the costliest seat known, so that a slow unknown bot (a
+// challenger) never starts late; ties keep seat order. The order changes
+// nothing in the results: each pair plays its own match, and the record
+// lists them in seat order.
+func longestFirst(seats []Entrant, pairs [][2]int) []int {
+	known := 0.0
+	for _, e := range seats {
+		known = max(known, e.Cost)
+	}
+	cost := func(seat int) float64 {
+		if c := seats[seat].Cost; c > 0 {
+			return c
+		}
+		return known
+	}
+	order := make([]int, len(pairs))
+	for k := range order {
+		order[k] = k
+	}
+	sort.SliceStable(order, func(x, y int) bool {
+		px, py := pairs[order[x]], pairs[order[y]]
+		return cost(px[0])+cost(px[1]) > cost(py[0])+cost(py[1])
+	})
+	return order
 }
 
 // played is one pair's outcome: the match, and each side's use.
