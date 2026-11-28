@@ -18,6 +18,9 @@
 // wasm bot described by a JSON file (-challenger-spec: its module, its
 // data files and the host file each is read from, whose bot it is; see
 // spec), as the ranked-table queue (mcp/ranked.py) runs a submitted bot.
+// As it plays, play writes a line for each finished pair and one for the
+// table (progress.go: JSON, for the runner's log) to stdout, or to stderr
+// when the record goes to stdout.
 // The pool runs natively, or with -wasm-pool as wasm bots from -guests
 // (prebuilt <id>.wasm files, else built from the Go packages there):
 // then every seat is sandboxed and metered.
@@ -126,11 +129,17 @@ func play(args []string, stdout, stderr io.Writer) error {
 		defer closeCh()
 		ch = chs[0]
 	}
-	cfg := league.Config{Seats: *seats, Hands: *hands, Seed: *seed, Parallel: *parallel, Runner: league.RunnerVersion(), Draw: *draw}
+	logTo := stdout
+	if *out == "-" {
+		logTo = stderr // stdout is the record's
+	}
+	prog := newProgress(logTo)
+	cfg := league.Config{Seats: *seats, Hands: *hands, Seed: *seed, Parallel: *parallel, Runner: league.RunnerVersion(), Draw: *draw, OnPair: prog.pair}
 	rec, err := league.Play(cfg, ch, bots)
 	if err != nil {
 		return err
 	}
+	prog.done(rec)
 	b, err := rec.JSON()
 	if err != nil {
 		return err

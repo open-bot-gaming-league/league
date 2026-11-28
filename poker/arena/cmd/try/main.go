@@ -123,9 +123,9 @@ func report(w io.Writer, r arena.Report) {
 	if r.Decisions > 0 {
 		perDecision = r.Fuel / uint64(r.Decisions)
 	}
-	fmt.Fprintf(w, "    fuel %.3g a decision (most %.3g), load %.3g in %v; memory %d MiB; read %d B in %d calls; output %d B\n",
+	fmt.Fprintf(w, "    fuel %.3g a decision (most %.3g), load %.3g in %v; memory %d MiB; read %d B in %d calls (%v); output %d B\n",
 		float64(perDecision), float64(r.MaxDecisionFuel), float64(r.StartFuel), r.StartTime.Round(time.Millisecond),
-		r.MemoryBytes>>20, r.ReadBytes, r.ReadCalls, r.OutputBytes)
+		r.MemoryBytes>>20, r.ReadBytes, r.ReadCalls, r.ReadTime.Round(time.Millisecond), r.OutputBytes)
 }
 
 // opponent is a native starter or house bot.

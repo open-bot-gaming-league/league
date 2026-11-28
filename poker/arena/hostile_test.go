@@ -243,6 +243,9 @@ func checkEscapes(t *testing.T, r Report) {
 			t.Errorf("args at %s", when)
 		}
 	}
+	if r.ReadCalls == 0 || r.ReadBytes == 0 || r.ReadTime <= 0 {
+		t.Errorf("its reads of /data/ok.txt: %d calls, %d B in %v", r.ReadCalls, r.ReadBytes, r.ReadTime)
+	}
 }
 
 // TestEscapeIsDeterministic: the same bot run twice says the same thing,

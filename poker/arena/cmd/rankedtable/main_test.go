@@ -19,9 +19,14 @@ func TestPlayAndCost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if stdout.Len() != 0 || !strings.Contains(stderr.String(), " 1. seat ") || !strings.Contains(stderr.String(), "billed: $") {
-		t.Errorf("stdout %q, stderr:\n%s", stdout.String(), stderr.String())
+	if !strings.Contains(stderr.String(), " 1. seat ") || !strings.Contains(stderr.String(), "billed: $") {
+		t.Errorf("stderr:\n%s", stderr.String())
 	}
+	first, err := readFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkProgress(t, stdout.String(), first)
 	var c bytes.Buffer
 	if err := cost([]string{"-vcpu", "2", "-gib", "1", out}, &c); err != nil {
 		t.Fatal(err)
@@ -33,8 +38,10 @@ func TestPlayAndCost(t *testing.T) {
 		t.Errorf("cost with a price given: %v\n%s", err, c.String())
 	}
 
-	// To stdout: the same table's results, byte for byte.
+	// To stdout: the same table's results, byte for byte, and the progress
+	// lines on stderr after the places of the first table.
 	stdout.Reset()
+	stderr.Reset()
 	if err := play([]string{"-challenger", "shark", "-pool", "dove,clam", "-seats", "3", "-hands", "200", "-seed", "5", "-parallel", "1"}, &stdout, &stderr); err != nil {
 		t.Fatal(err)
 	}
@@ -42,10 +49,8 @@ func TestPlayAndCost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	first, err := readFile(out)
-	if err != nil {
-		t.Fatal(err)
-	}
+	lines, _, _ := strings.Cut(stderr.String(), " 1. seat ")
+	checkProgress(t, lines, again)
 	a, _ := first.Results().JSON()
 	b, _ := again.Results().JSON()
 	if !bytes.Equal(a, b) {

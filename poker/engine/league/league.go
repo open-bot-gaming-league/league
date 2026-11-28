@@ -80,6 +80,12 @@ type Usage struct {
 	// Fault.
 	Forfeited int64
 	Fault     *Fault // what stopped the bot in this pair; nil if nothing did
+
+	// Where the time went, for the runner's log (not the record): reads
+	// of the bot's data (the load's included) and the load itself.
+	ReadCalls int64
+	ReadTime  time.Duration // wall time the host spent reading its data
+	LoadTime  time.Duration // wall time of its load
 }
 
 // Fault is what stopped a sandboxed bot: from Decision on (counted from 1
@@ -101,6 +107,24 @@ type Config struct {
 	Parallel int    // pairs played at once
 	Runner   string // the runner's version, for the record
 	Draw     string // how the seats are drawn: a key of Draws ("": DrawCopies)
+
+	// OnPair, if set, hears of each pair as it finishes, one call at a
+	// time (never two at once), in the order they finish: the table's
+	// progress, for a log. It is not called for a pair that failed.
+	OnPair func(PairDone)
+}
+
+// PairDone is one finished pair, as Config.OnPair hears of it.
+type PairDone struct {
+	Done, Of int       // pairs finished so far, this one included, of the table's
+	Seats    [2]int    // the pair's seats, A < B
+	Names    [2]string // their bots' names
+	Result   sdk.Result
+	Wall     time.Duration // the pair's wall time, its bots' loads included
+	Side     [2]PairSide   // A's use, B's
+	// CPU is this process's user+system CPU since the table started,
+	// every pair's so far; -1 where it is not measured.
+	CPU time.Duration
 }
 
 func (c Config) withDefaults() Config {
@@ -190,6 +214,25 @@ func Play(cfg Config, challenger Entrant, pool []Entrant) (*Record, error) {
 	)
 	start := time.Now()
 	before := readProcess()
+	var (
+		heard  sync.Mutex // OnPair's: one call at a time
+		nheard int
+	)
+	tell := func(k int, res played) {
+		if cfg.OnPair == nil {
+			return
+		}
+		heard.Lock()
+		defer heard.Unlock()
+		nheard++
+		p := pairs[k]
+		cpu := time.Duration(-1)
+		if now := readProcess(); before.ok && now.ok {
+			cpu = time.Duration((now.cpu - before.cpu) * float64(time.Second))
+		}
+		cfg.OnPair(PairDone{Done: nheard, Of: len(pairs), Seats: p, Names: [2]string{seats[p[0]].Name, seats[p[1]].Name},
+			Result: res.result, Wall: res.wall, Side: res.side, CPU: cpu})
+	}
 	for range min(cfg.Parallel, len(pairs)) {
 		wg.Add(1)
 		go func() {
@@ -202,6 +245,8 @@ func Play(cfg Config, challenger Entrant, pool []Entrant) (*Record, error) {
 					failed = append(failed, fmt.Errorf("league: seat %d (%s) vs seat %d (%s): %w",
 						p[0], seats[p[0]].Name, p[1], seats[p[1]].Name, err))
 					mu.Unlock()
+				} else {
+					tell(k, res)
 				}
 				results[k] = res
 			}
@@ -240,14 +285,14 @@ func Play(cfg Config, challenger Entrant, pool []Entrant) (*Record, error) {
 type played struct {
 	result sdk.Result
 	wall   time.Duration
-	side   [2]sideUse
+	side   [2]PairSide
 }
 
-// sideUse is what one side of a pair used.
-type sideUse struct {
-	decisions int64
-	act       time.Duration
-	usage     *Usage // nil: the bot is not a Meter
+// PairSide is what one side of a pair used.
+type PairSide struct {
+	Decisions int64
+	Act       time.Duration // wall time in its decisions
+	Usage     *Usage        // nil: the bot is not a Meter
 }
 
 func playPair(a, b Entrant, hands int, seed uint64) (played, error) {
@@ -267,7 +312,7 @@ func playPair(a, b Entrant, hands int, seed uint64) (played, error) {
 	if err != nil {
 		return p, err
 	}
-	p.side = [2]sideUse{ba.use(), bb.use()}
+	p.side = [2]PairSide{ba.use(), bb.use()}
 	p.wall = time.Since(start)
 	return p, nil
 }
@@ -296,11 +341,11 @@ func (c *counted) Act(s sdk.State) sdk.Action {
 	return a
 }
 
-func (c *counted) use() sideUse {
-	u := sideUse{decisions: c.decisions, act: c.act}
+func (c *counted) use() PairSide {
+	u := PairSide{Decisions: c.decisions, Act: c.act}
 	if m, ok := c.bot.(Meter); ok {
 		x := m.Usage()
-		u.usage = &x
+		u.Usage = &x
 	}
 	return u
 }

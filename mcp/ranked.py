@@ -423,8 +423,11 @@ class Runner:
 
     async def _run(self, tid: str, args: list[str], err) -> int | None:
         """Run rankedtable, renewing the lease as it plays: its exit
-        code, or None if it ran past the timeout (and was killed)."""
-        proc = await anyio.open_process(args, stdin=subprocess.DEVNULL, stdout=err, stderr=err,
+        code, or None if it ran past the timeout (and was killed). Its
+        stdout is this process's, so its progress lines (a line a finished
+        pair, one for the table) reach the log as they are written; its
+        stderr goes to err."""
+        proc = await anyio.open_process(args, stdin=subprocess.DEVNULL, stdout=None, stderr=err,
                                         env=dict(self.env) if self.env is not None else None)
         try:
             async with anyio.create_task_group() as tg:

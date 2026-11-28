@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"math"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -209,15 +210,72 @@ func TestMeterAndClose(t *testing.T) {
 	}
 }
 
+// TestOnPair: OnPair hears of every pair once, one call at a time, counted
+// in the order they finish, with what the record has of it.
+func TestOnPair(t *testing.T) {
+	challenger := Entrant{ID: "m", Name: "Metered", Version: "1", New: func() (sdk.Bot, error) { return &metered{peak: 7}, nil }}
+	var heard []PairDone
+	var in atomic.Int64
+	cfg := Config{Seats: 4, Hands: 200, Seed: 2, Parallel: 4, OnPair: func(d PairDone) {
+		if in.Add(1) != 1 {
+			t.Error("OnPair called while another call was under way")
+		}
+		heard = append(heard, d)
+		in.Add(-1)
+	}}
+	rec, err := Play(cfg, challenger, starters())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(heard) != len(rec.Pairs) {
+		t.Fatalf("heard of %d pairs, the table has %d", len(heard), len(rec.Pairs))
+	}
+	decisions := make([]int64, len(rec.Seats))
+	seen := map[[2]int]bool{}
+	for i, d := range heard {
+		if d.Done != i+1 || d.Of != len(rec.Pairs) || seen[d.Seats] {
+			t.Errorf("call %d: done %d of %d, seats %v (seen: %v)", i, d.Done, d.Of, d.Seats, seen[d.Seats])
+		}
+		seen[d.Seats] = true
+		var p Pair
+		for _, q := range rec.Pairs {
+			if [2]int{q.A, q.B} == d.Seats {
+				p = q
+			}
+		}
+		if d.Result != p.Result() || d.Wall <= 0 || d.Names != [2]string{rec.Seats[d.Seats[0]].Name, rec.Seats[d.Seats[1]].Name} {
+			t.Errorf("pair %v: heard %+v, the record has %+v", d.Seats, d, p)
+		}
+		if runtime.GOOS == "linux" && d.CPU < 0 {
+			t.Errorf("pair %v: CPU %v, not measured", d.Seats, d.CPU)
+		}
+		for k, seat := range d.Seats {
+			decisions[seat] += d.Side[k].Decisions
+			if metered := seat == 0; (d.Side[k].Usage != nil) != metered {
+				t.Errorf("pair %v seat %d: usage %+v (a Meter: %v)", d.Seats, seat, d.Side[k].Usage, metered)
+			}
+		}
+	}
+	for seat, u := range rec.Usage {
+		if decisions[seat] != u.Decisions {
+			t.Errorf("seat %d: heard of %d decisions, the record has %d", seat, decisions[seat], u.Decisions)
+		}
+	}
+}
+
 type illegal struct{}
 
 func (illegal) Act(sdk.State) sdk.Action { return sdk.Action{Kind: sdk.Raise, To: 1} }
 
 func TestBotError(t *testing.T) {
 	bad := Entrant{ID: "bad", Name: "Bad", New: func() (sdk.Bot, error) { return illegal{}, nil }}
-	_, err := Play(Config{Seats: 2, Hands: 10, Parallel: 1}, bad, starters())
+	var heard int
+	_, err := Play(Config{Seats: 2, Hands: 10, Parallel: 1, OnPair: func(PairDone) { heard++ }}, bad, starters())
 	if err == nil || !strings.Contains(err.Error(), "seat 0 (Bad)") {
 		t.Fatalf("err = %v, want the table to fail naming seat 0 (Bad)", err)
+	}
+	if heard != 0 {
+		t.Errorf("OnPair heard of %d pairs; every pair played had Bad in it, and failed", heard)
 	}
 	for _, cfg := range []Config{{Seats: -1}, {Hands: 1}, {Parallel: -2}} {
 		if _, err := Play(cfg, bad, starters()); err == nil {

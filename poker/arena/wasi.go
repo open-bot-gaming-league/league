@@ -10,6 +10,7 @@ import (
 	"math/rand/v2"
 	"path"
 	"strings"
+	"time"
 
 	"github.com/bytecodealliance/wasmtime-go/v51"
 
@@ -136,6 +137,7 @@ type sandbox struct {
 	lastWords        string // the last line that was a Go runtime's "fatal error: " or "panic: "
 	outBytes         int64
 	readCalls, readB int64
+	readTime         time.Duration // wall time inside the data's ReadAt: the host's I/O, which fuel does not see
 }
 
 func newSandbox(data fs.FS, lim Limits) *sandbox {
@@ -746,6 +748,8 @@ func (s *sandbox) read(c *wasmtime.Caller, fd, iovs, n int32, offset int64, nrea
 		return 0, t
 	}
 	s.readCalls++
+	start := time.Now()
+	defer func() { s.readTime += time.Since(start) }()
 	got := int64(0)
 	for _, b := range bufs {
 		if got == want {

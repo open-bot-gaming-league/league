@@ -149,17 +149,17 @@ func (r *Record) addPair(a, b int, p played) {
 	for k, seat := range [2]int{a, b} {
 		s := p.side[k]
 		u := &r.Usage[seat]
-		u.Decisions += s.decisions
-		r.Measured.Seats[seat].ActWallS = roundS(r.Measured.Seats[seat].ActWallS + s.act.Seconds())
-		if s.usage != nil {
-			u.Fuel = add(u.Fuel, s.usage.Fuel)
-			u.BytesRead = add(u.BytesRead, s.usage.BytesRead)
-			if u.MemoryPeak == nil || s.usage.MemoryPeak > *u.MemoryPeak {
-				m := s.usage.MemoryPeak
+		u.Decisions += s.Decisions
+		r.Measured.Seats[seat].ActWallS = roundS(r.Measured.Seats[seat].ActWallS + s.Act.Seconds())
+		if s.Usage != nil {
+			u.Fuel = add(u.Fuel, s.Usage.Fuel)
+			u.BytesRead = add(u.BytesRead, s.Usage.BytesRead)
+			if u.MemoryPeak == nil || s.Usage.MemoryPeak > *u.MemoryPeak {
+				m := s.Usage.MemoryPeak
 				u.MemoryPeak = &m
 			}
-			u.Forfeited = add(u.Forfeited, s.usage.Forfeited)
-			if f := s.usage.Fault; f != nil {
+			u.Forfeited = add(u.Forfeited, s.Usage.Forfeited)
+			if f := s.Usage.Fault; f != nil {
 				u.Faults = append(u.Faults, PairFault{Opponent: [2]int{b, a}[k], Fault: *f})
 			}
 		}

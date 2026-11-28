@@ -73,11 +73,12 @@ type Report struct {
 	MaxDecisionFuel uint64
 	StartTime       time.Duration
 	DecisionTime    time.Duration // wall time inside the bot's decisions
-	ReadCalls       int64         // reads from /data
+	ReadCalls       int64         // reads from /data, the load's included
 	ReadBytes       int64
-	MemoryBytes     uint64 // linear memory at the end: its peak, as it never shrinks
-	OutputBytes     int64  // written to standard output and error
-	Output          []byte // the first Limits.OutputBytes of it
+	ReadTime        time.Duration // wall time the host spent in those reads
+	MemoryBytes     uint64        // linear memory at the end: its peak, as it never shrinks
+	OutputBytes     int64         // written to standard output and error
+	Output          []byte        // the first Limits.OutputBytes of it
 }
 
 // Forfeited is the decisions checked or folded for the bot.
@@ -364,7 +365,7 @@ func (b *Bot) Report() Report {
 	if b.store != nil {
 		r.MemoryBytes = b.memoryBytes()
 	}
-	r.ReadCalls, r.ReadBytes = box.readCalls, box.readB
+	r.ReadCalls, r.ReadBytes, r.ReadTime = box.readCalls, box.readB, box.readTime
 	r.OutputBytes, r.Output = box.outBytes, append([]byte(nil), box.out...)
 	return r
 }

@@ -36,6 +36,7 @@ func (b *Bot) Usage() league.Usage {
 	u := league.Usage{
 		Fuel: int64(r.StartFuel + r.Fuel), BytesRead: r.ReadBytes, MemoryPeak: int64(r.MemoryBytes),
 		Forfeited: int64(r.Forfeited()),
+		ReadCalls: r.ReadCalls, ReadTime: r.ReadTime, LoadTime: r.StartTime,
 	}
 	if f := r.Fault; f != nil {
 		u.Fault = &league.Fault{Kind: string(f.Kind), Decision: f.Decision, Hand: f.Hand, Detail: f.Detail}

@@ -124,6 +124,15 @@ By hand:
 An execution started while another runs sees the head's live lease and
 exits; the running one plays the rest of the queue.
 
+As a table plays, rankedtable writes a line to the job's log for each
+finished pair (`pair 7/55 done: ...`) and one when the table is done
+(`table done: ...`): JSON lines, kept as structured entries (`event` is
+`pair` or `table done`). A pair's line has its wall time, the process's
+CPU so far, and per seat its decisions, fuel, data reads (calls, bytes,
+and the wall time the host spent in them) and load time; the table's line
+sums them per seat. A seat's `read_s` against its pair's `wall_s` is how
+much of the pair went to waiting on its data (the bots bucket's mount).
+
 ## Cost
 
 A table's compute is in its record (`measured`); `rankedtable cost
