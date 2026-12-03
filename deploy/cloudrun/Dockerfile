@@ -121,16 +121,18 @@ ENV OBGL_TRANSPORT=http
 # the baked-in bot data under ./table/data/ -- see entrypoint.sh and
 # CLOUDRUN.md's "Session state" section for why.
 ENV OBGL_STATE_DIR=/state
-# OAuth: the public origin is the token issuer and turns OAuth on (/mcp
-# then needs a bearer token; the sign-in page offers GitHub and
+# OAuth: the public origin (OBGL_PUBLIC_URL) is the token issuer and
+# turns OAuth on (/mcp then needs a bearer token; the sign-in page offers GitHub and
 # Google). Tokens, clients, accounts and table-session owners go in
 # Firestore (mcp/oauth/store.py): the project's (default) database, found
 # through the Cloud Run service account (ADC; set GOOGLE_CLOUD_PROJECT to
 # point elsewhere). Firestore is also the default whenever
-# OBGL_PUBLIC_URL is set. The GitHub/Google app credentials
-# are NOT baked in: the deploy sets OBGL_GITHUB_CLIENT_ID/_SECRET and
+# OBGL_PUBLIC_URL is set. The origin is NOT baked in, so one image
+# serves any environment: the deploy sets it, and OBGL_REQUIRE_AUTH=1
+# makes the server refuse to start without it. The GitHub/Google app
+# credentials are NOT baked in either: the deploy sets OBGL_GITHUB_CLIENT_ID/_SECRET and
 # OBGL_GOOGLE_CLIENT_ID/_SECRET from Secret Manager (CLOUDRUN.md).
-ENV OBGL_PUBLIC_URL=https://obgl.truemirrorgames.com
+ENV OBGL_REQUIRE_AUTH=1
 ENV OBGL_AUTH_STORE=firestore
 # Bot submissions: the module check is in the image; where the files go
 # (OBGL_BOT_STORE=gcs:<bucket>) is the deploy's to set, and until it does

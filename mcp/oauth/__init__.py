@@ -54,6 +54,12 @@ class OAuthConfig:
     def from_env(cls, env: Mapping[str, str], mcp_path: str) -> OAuthConfig | None:
         public_url = env.get("OBGL_PUBLIC_URL")
         if not public_url:
+            # A deployed image sets OBGL_REQUIRE_AUTH=1, so a deploy that
+            # forgets the issuer stops here instead of serving /mcp with
+            # sign-in off. The issuer is never guessed: no Host header, no
+            # built-in default.
+            if env.get("OBGL_REQUIRE_AUTH") == "1":
+                raise ValueError("OBGL_REQUIRE_AUTH=1 but OBGL_PUBLIC_URL is not set: the deploy must name the issuer")
             return None
         return cls(
             public_url=public_url,

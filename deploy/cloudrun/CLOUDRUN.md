@@ -133,6 +133,7 @@ gcloud run deploy obgl-bot-poker \
   --memory 2Gi --cpu 1 --cpu-boost \
   --min-instances 0 --max-instances 1 --concurrency 80 \
   --allow-unauthenticated \
+  --update-env-vars OBGL_PUBLIC_URL=PUBLIC_URL \
   --set-secrets OBGL_GITHUB_CLIENT_ID=obgl-github-client-id:latest,OBGL_GITHUB_CLIENT_SECRET=obgl-github-client-secret:latest,OBGL_GOOGLE_CLIENT_ID=obgl-google-client-id:latest,OBGL_GOOGLE_CLIENT_SECRET=obgl-google-client-secret:latest
 ```
 
@@ -168,7 +169,7 @@ gcloud run services update-traffic obgl-bot-poker --project PROJECT --region REG
 
 `--allow-unauthenticated` turns off Cloud Run's IAM check: claude.ai and
 browsers reach the service without a Google identity. With
-`OBGL_PUBLIC_URL` set (the image sets it), `/mcp` answers 401 without a
+`OBGL_PUBLIC_URL` set (the deploy must set it), `/mcp` answers 401 without a
 bearer token from the service's own OAuth server ("OAuth" below). Sign-in
 is GitHub or Google, and client registration (`/register`) is open, as
 claude.ai needs it. What bounds use: the game is play money;
@@ -221,7 +222,8 @@ delete an account, see "Deleting an account" below.
 
 | name | set by | meaning |
 |---|---|---|
-| `OBGL_PUBLIC_URL` | Dockerfile: `https://obgl.truemirrorgames.com` | the issuer and token audience (`<it>/mcp`); set = OAuth on. `--update-env-vars OBGL_PUBLIC_URL=` turns OAuth off without a rebuild |
+| `OBGL_PUBLIC_URL` | unset: the deploy sets it (prod `https://obgl.truemirrorgames.com`) | the issuer and token audience (`<it>/mcp`); set = OAuth on. Not baked into the image, so one image serves every environment |
+| `OBGL_REQUIRE_AUTH` | Dockerfile: `1` | the server refuses to start over HTTP without `OBGL_PUBLIC_URL`, so sign-in can't be switched off by leaving the issuer out; set it to empty to run without OAuth on purpose |
 | `OBGL_AUTH_STORE` | Dockerfile: `firestore` | `firestore`, `file` or `memory`; `firestore` is also the default when `OBGL_PUBLIC_URL` is set |
 | `GOOGLE_CLOUD_PROJECT` | unset | Firestore's project; default: the one Application Default Credentials report |
 | `FIRESTORE_EMULATOR_HOST` | unset | tests and `deploy/local` only: a local Firestore emulator. Never set on the service |

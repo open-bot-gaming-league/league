@@ -406,3 +406,19 @@ def test_oauth_config():
     for bad in ["obgl.example", "https://obgl.example/sub", "https://obgl.example?x=1"]:
         with pytest.raises(ValueError):
             OAuthConfig(public_url=bad, mcp_path="/mcp")
+
+
+def test_require_auth_refuses_a_missing_issuer():
+    # The deployed image sets OBGL_REQUIRE_AUTH=1 and bakes no issuer: a
+    # deploy that forgets OBGL_PUBLIC_URL must not start with sign-in off.
+    with pytest.raises(ValueError, match="OBGL_PUBLIC_URL is not set"):
+        OAuthConfig.from_env({"OBGL_REQUIRE_AUTH": "1"}, "/mcp")
+    with pytest.raises(ValueError, match="OBGL_PUBLIC_URL is not set"):
+        OAuthConfig.from_env({"OBGL_REQUIRE_AUTH": "1", "OBGL_PUBLIC_URL": ""}, "/mcp")
+    # Without the flag (the local stack, tests) an unset issuer still means OAuth off.
+    assert OAuthConfig.from_env({}, "/mcp") is None
+    cfg = OAuthConfig.from_env(
+        {"OBGL_REQUIRE_AUTH": "1", "OBGL_PUBLIC_URL": "https://staging.example", "OBGL_AUTH_STORE": "memory"}, "/mcp"
+    )
+    assert cfg.public_url == "https://staging.example"
+    assert cfg.resource_url == "https://staging.example/mcp"
