@@ -61,7 +61,7 @@ Check any staged data dir with `cd <data dir> && sha256sum -c deploy/local/bot-d
   this was written on already holds 9790. `entrypoint.sh` hard-codes `TABLE_ADDR=127.0.0.1:9790`, so run.sh
   `sed`s that one line in the per-sha copy (it must match exactly once, or run.sh stops).
   `OBGL_TABLE_URL` follows, since the entrypoint exports it from `TABLE_ADDR`.
-- `OBGL_PUBLIC_URL=http://127.0.0.1:<port>`, not the image's `https://obgl.truemirrorgames.com`:
+- `OBGL_PUBLIC_URL=http://127.0.0.1:<port>` (the image bakes no issuer; a deploy sets prod's):
   it is the OAuth issuer and token audience, so it must be the URL clients actually use.
   No GitHub/Google credentials are set, so the sign-in page offers no way to sign in: smoke checks the page and skips the signed-in steps.
 - The OAuth store is the file store `<state dir>/oauth.json`, fresh per run (tokens do not

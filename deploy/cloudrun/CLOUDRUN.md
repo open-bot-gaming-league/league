@@ -113,8 +113,10 @@ line to what it was).
 
 ## Build and deploy
 
-Fill in `PROJECT`, `REGION` and `SERVICE_ACCOUNT` (a dedicated service
-account; with state on the container's disk it needs no roles).
+Fill in `PROJECT`, `REGION`, `SERVICE_ACCOUNT` (a dedicated service
+account; with state on the container's disk it needs no roles) and
+`PUBLIC_URL` (the service's public origin, e.g. `https://obgl.truemirrorgames.com`;
+the image refuses to start without it).
 
 ```sh
 # From the repo root, with the bot data staged (above).
@@ -223,7 +225,7 @@ delete an account, see "Deleting an account" below.
 | name | set by | meaning |
 |---|---|---|
 | `OBGL_PUBLIC_URL` | unset: the deploy sets it (prod `https://obgl.truemirrorgames.com`) | the issuer and token audience (`<it>/mcp`); set = OAuth on. Not baked into the image, so one image serves every environment |
-| `OBGL_REQUIRE_AUTH` | Dockerfile: `1` | the server refuses to start over HTTP without `OBGL_PUBLIC_URL`, so sign-in can't be switched off by leaving the issuer out; set it to empty to run without OAuth on purpose |
+| `OBGL_REQUIRE_AUTH` | Dockerfile: `1` (any non-empty value means on) | the server refuses to start over HTTP without `OBGL_PUBLIC_URL`, so sign-in can't be switched off by leaving the issuer out; set it to empty to run without OAuth on purpose |
 | `OBGL_AUTH_STORE` | Dockerfile: `firestore` | `firestore`, `file` or `memory`; `firestore` is also the default when `OBGL_PUBLIC_URL` is set |
 | `GOOGLE_CLOUD_PROJECT` | unset | Firestore's project; default: the one Application Default Credentials report |
 | `FIRESTORE_EMULATOR_HOST` | unset | tests and `deploy/local` only: a local Firestore emulator. Never set on the service |

@@ -58,8 +58,8 @@ class OAuthConfig:
             # forgets the issuer stops here instead of serving /mcp with
             # sign-in off. The issuer is never guessed: no Host header, no
             # built-in default.
-            if env.get("OBGL_REQUIRE_AUTH") == "1":
-                raise ValueError("OBGL_REQUIRE_AUTH=1 but OBGL_PUBLIC_URL is not set: the deploy must name the issuer")
+            if env.get("OBGL_REQUIRE_AUTH", "").strip():
+                raise ValueError("OBGL_REQUIRE_AUTH is set but OBGL_PUBLIC_URL is not: the deploy must name the issuer")
             return None
         return cls(
             public_url=public_url,
