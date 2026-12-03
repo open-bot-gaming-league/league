@@ -142,8 +142,10 @@ async def _submit(http, auth, name, wasm):
         assert r.status_code == 200, r.text
     r = await http.post(f"/table/api/bots/submissions/{sub['id']}/finalize", headers=auth)
     assert r.status_code == 200 and r.json()["state"] == "checking", r.text
+    # Finalized is stored before its table is queued (bots.py), so a poll
+    # can land between the two: wait for the table too.
     with anyio.fail_after(120):  # checked in the server (finalize.py's runner)
-        while r.json()["state"] == "checking":
+        while r.json()["state"] == "checking" or (r.json()["state"] == "finalized" and "table" not in r.json()):
             await anyio.sleep(0.2)
             r = await http.get(f"/table/api/bots/submissions/{sub['id']}", headers=auth)
     assert r.json()["state"] == "finalized", r.text
