@@ -268,3 +268,17 @@ func TestRingRandomHandsConserveChips(t *testing.T) {
 		}
 	}
 }
+
+// No seat is asked for a move that is not a decision. Heads-up, the small
+// blind is all-in for 18 and the big blind owes nothing and has no one to
+// bet against: the hand runs out at once, and the big blind risks only the
+// 18 the small blind can match.
+func TestRingNoMoveWhenNoOneCanBet(t *testing.T) {
+	h := newRing(t, []int{18, 5747}, 0, 50, 100, "2c 3d Ah Ad 9c Jd Kh 6s 4c")
+	if !h.Over() || !h.Showdown() {
+		t.Fatalf("over %v, showdown %v, to act %d: the hand should have run out", h.Over(), h.Showdown(), h.ToAct())
+	}
+	if got := stacks(h); !eq(got, []int{0, 5765}) {
+		t.Fatalf("stacks %v, want [0 5765]: aces win the 36-chip pot, 82 uncalled come back", got)
+	}
+}
