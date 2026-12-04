@@ -1,7 +1,14 @@
-// Command table plays one 6-seat table of sample players and prints every
-// hand, amounts in big blinds with chips beside them.
+// Command table plays one 6-seat table and prints every hand, amounts in
+// big blinds with chips beside them. Seat 0 is the challenger.
 //
 //	go run ./session/cmd/table -seed 7 -hands 10
+//
+// With -wasm the seats are wasm bots, each a .wasm file or a Go bot's
+// package directory (built here), and the table prints each seat's arena
+// report: fuel, memory and any fault. A defender that faults stands up and
+// a fresh draw from the same six takes its chair.
+//
+//	go run ./session/cmd/table -hands 200 -q -wasm guests/dove,guests/clam,guests/shark,guests/dove,guests/clam,guests/shark
 package main
 
 import (
@@ -10,29 +17,106 @@ import (
 	"os"
 	"strings"
 
+	"github.com/open-bot-gaming-league/league/poker/arena"
 	"github.com/open-bot-gaming-league/league/poker/arena/session"
 	"github.com/open-bot-gaming-league/league/poker/engine"
+	"github.com/open-bot-gaming-league/league/poker/engine/sdk"
 )
 
 func main() {
 	seed := flag.Uint64("seed", 1, "the table's seed")
 	hands := flag.Int("hands", 10, "hands to play")
 	quiet := flag.Bool("q", false, "print only the result")
+	wasm := flag.String("wasm", "", "six wasm bots, comma-separated: .wasm files or Go bot package directories")
 	flag.Parse()
-	players := []session.Player{session.Random{}, session.Random{}, session.Random{}, session.Caller{}, session.Random{}, session.Random{}}
-	cfg := session.Config{Seed: *seed, Players: players, HandCap: *hands}
+	players := []sdk.Bot{session.Random{}, session.Random{}, session.Random{}, session.Caller{}, session.Random{}, session.Random{}}
+	names := []string{"Random", "Random", "Random", "Caller", "Random", "Random"}
+	cfg := session.Config{Seed: *seed, HandCap: *hands}
+	if *wasm != "" {
+		names = strings.Split(*wasm, ",")
+		progs, err := load(names)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		players = players[:0]
+		for _, p := range progs {
+			players = append(players, seat(p))
+		}
+		cfg.Replace = func(k int) (sdk.Bot, error) {
+			i := session.Draw(*seed, k, len(progs))
+			names = append(names, names[i])
+			return seat(progs[i]), nil
+		}
+	}
+	cfg.Players = players
 	if !*quiet {
 		cfg.OnHand = printHand
 	}
 	res, err := session.Play(cfg)
+	for _, e := range res.Entries {
+		if b, ok := e.Player.(*arena.Bot); ok {
+			b.Close()
+		}
+	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	fmt.Printf("%d hands, seed %d\n", res.Hands, *seed)
-	for i := range res.Net {
-		fmt.Printf("  seat %d %-8T net %s, %d rebuys\n", i, players[i], amt(res.Net[i]), res.Rebuys[i])
+	fmt.Printf("%d hands, seed %d, stopped: %s\n", res.Hands, *seed, res.Stopped)
+	for i, e := range res.Entries {
+		role := "defender"
+		if e.Challenger {
+			role = "challenger"
+		}
+		fmt.Printf("  seat %d %-14s %-10s hands %d-%d, net %s, %d rebuys\n", e.Chair, names[i], role, e.From, e.To, amt(e.Net), e.Rebuys)
+		if b, ok := e.Player.(*arena.Bot); ok {
+			r := b.Report()
+			fmt.Printf("    %d decisions, %d forfeited; fuel %.3g to load, %.3g in decisions (most in one %.3g); memory %d MiB\n",
+				r.Decisions, r.Forfeited(), float64(r.StartFuel), float64(r.Fuel), float64(r.MaxDecisionFuel), r.MemoryBytes>>20)
+			if r.Fault != nil {
+				fmt.Printf("    stood up: %v\n", r.Fault)
+			}
+		}
 	}
+}
+
+// load builds or reads each bot and compiles it, once per distinct name.
+func load(names []string) ([]*arena.Program, error) {
+	if len(names) != 6 {
+		return nil, fmt.Errorf("table: -wasm needs six bots, not %d", len(names))
+	}
+	byName := map[string]*arena.Program{}
+	var ps []*arena.Program
+	for _, n := range names {
+		if byName[n] == nil {
+			var wasm []byte
+			var err error
+			if strings.HasSuffix(n, ".wasm") {
+				wasm, err = os.ReadFile(n)
+			} else {
+				wasm, err = arena.Build(n)
+			}
+			if err != nil {
+				return nil, fmt.Errorf("table: %s: %w", n, err)
+			}
+			if byName[n], err = arena.Compile(wasm); err != nil {
+				return nil, fmt.Errorf("table: %s: %w", n, err)
+			}
+		}
+		ps = append(ps, byName[n])
+	}
+	return ps, nil
+}
+
+// seat loads a bot for the ring; a host failure ends the command.
+func seat(p *arena.Program) sdk.Bot {
+	b, err := session.Seat(p, nil)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	return b
 }
 
 // amt is chips as big blinds, with the chips beside them.

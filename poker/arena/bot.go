@@ -373,6 +373,10 @@ func (b *Bot) memoryBytes() uint64 {
 	return uint64(b.box.mem.DataSize(b.store))
 }
 
+// Fault is what stopped the bot, or nil while it plays: Report().Fault,
+// without the copies a Report makes.
+func (b *Bot) Fault() *Fault { return b.rep.Fault }
+
 // Report is how the bot's match has gone so far.
 func (b *Bot) Report() Report {
 	r := b.rep

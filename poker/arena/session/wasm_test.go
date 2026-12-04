@@ -1,0 +1,167 @@
+package session
+
+import (
+	"sync"
+	"testing"
+
+	"github.com/bytecodealliance/wasmtime-go/v51"
+
+	"github.com/open-bot-gaming-league/league/poker/arena"
+	"github.com/open-bot-gaming-league/league/poker/engine/sdk"
+)
+
+// programs are the wasm bots the tests seat, each built once: the sample
+// bots from ../guests, the hostile ones from ../testdata/guests, and
+// hand-written ones from WebAssembly text.
+var programs = struct {
+	sync.Mutex
+	m map[string]*arena.Program
+}{m: map[string]*arena.Program{}}
+
+func program(t *testing.T, name string) *arena.Program {
+	t.Helper()
+	programs.Lock()
+	defer programs.Unlock()
+	if p := programs.m[name]; p != nil {
+		return p
+	}
+	var wasm []byte
+	var err error
+	if wat, ok := wats[name]; ok {
+		wasm, err = wasmtime.Wat2Wasm(wat)
+	} else {
+		dir := "../guests/" + name
+		if name == "fuelburn" || name == "recurse" {
+			dir = "../testdata/guests/" + name
+		}
+		wasm, err = arena.Build(dir)
+	}
+	if err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	p, err := arena.Compile(wasm)
+	if err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	programs.m[name] = p
+	return p
+}
+
+// wats are hand-written guests: a heads-up module (ABI version 1) that
+// checks or calls, and a version 2 module whose every reply is an error
+// longer than its buffer.
+var wats = map[string]string{
+	"headsup":  watGuest(1, "(if (result i64) (i32.load (i32.const 68)) (then (i64.const 0x100000000)) (else (i64.const 0x200000000)))"),
+	"badreply": watGuest(2, "(i64.const 0x8000000040000000)"),
+}
+
+func watGuest(version int, act string) string {
+	return `(module (memory (export "memory") 2) (func (export "_initialize"))
+		(func (export "obgl_abi") (result i32) (i32.const ` + string(rune('0'+version)) + `))
+		(func (export "obgl_buffer") (result i32) (i32.const 0))
+		(func (export "obgl_start") (result i64) (i64.const 0))
+		(func (export "obgl_act") (param i32) (result i64) ` + act + `))`
+}
+
+// seats loads a bot for each name; the test closes them.
+func seats(t *testing.T, names ...string) []sdk.Bot {
+	t.Helper()
+	var bs []sdk.Bot
+	for _, n := range names {
+		b, err := Seat(program(t, n), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { b.Close() })
+		bs = append(bs, b)
+	}
+	return bs
+}
+
+// pool replaces defenders with fresh Doves.
+func pool(t *testing.T) func(int) (sdk.Bot, error) {
+	return func(int) (sdk.Bot, error) { return seats(t, "dove")[0], nil }
+}
+
+// The sample bots, rebuilt for ABI version 2, play a full table: every
+// decision their own legal move, and nobody stands up.
+func TestWasmTable(t *testing.T) {
+	ps := seats(t, "dove", "clam", "shark", "dove", "clam", "shark")
+	res, err := Play(Config{Seed: 11, Players: ps, HandCap: 60})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Hands != 60 || res.Stopped != "cap" || len(res.Entries) != 6 {
+		t.Fatalf("%d hands (%s), %d entries", res.Hands, res.Stopped, len(res.Entries))
+	}
+	for _, e := range res.Entries {
+		r := e.Player.(*arena.Bot).Report()
+		if r.Fault != nil || r.Decisions == 0 || r.Played != r.Decisions {
+			t.Fatalf("chair %d: %d decisions, %d played, first error %q, fault %v", e.Chair, r.Decisions, r.Played, r.FirstError, r.Fault)
+		}
+	}
+	netsAddUp(t, res)
+}
+
+// Defenders that run out of fuel, trap, or break the ABI in a reply stand
+// up after the hand they broke in, and a fresh defender takes each chair.
+func TestWasmDefendersStandUp(t *testing.T) {
+	ps := seats(t, "dove", "fuelburn", "recurse", "badreply", "clam", "shark")
+	res, err := Play(Config{Seed: 11, Players: ps, Replace: pool(t), HandCap: 60})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Hands != 60 || res.Stopped != "cap" || len(res.Entries) != 9 {
+		t.Fatalf("%d hands (%s), %d entries", res.Hands, res.Stopped, len(res.Entries))
+	}
+	want := map[int]arena.FaultKind{1: arena.FaultMatchFuel, 2: arena.FaultTrap, 3: arena.FaultABI}
+	for chair, kind := range want {
+		e := res.Entries[chair]
+		if e.Fault == nil || e.Fault.Kind != kind || e.To != e.Fault.Hand {
+			t.Fatalf("chair %d: %+v, want a %s fault in its last hand", chair, e, kind)
+		}
+	}
+	for _, e := range res.Entries[6:] {
+		f, ok := want[e.Chair]
+		if !ok || e.Fault != nil || e.From != res.Entries[e.Chair].To+1 || e.To != 60 {
+			t.Fatalf("replacement %+v (for a %s fault)", e, f)
+		}
+		delete(want, e.Chair)
+	}
+	netsAddUp(t, res)
+}
+
+// A challenger that traps ends the table after that hand.
+func TestWasmChallengerFault(t *testing.T) {
+	ps := seats(t, "dove", "clam", "shark", "recurse", "clam", "shark")
+	res, err := Play(Config{Seed: 11, Players: ps, Challenger: 3, Replace: pool(t), HandCap: 60})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := res.Entries[3]
+	if res.Stopped != "fault" || c.Fault == nil || c.Fault.Kind != arena.FaultTrap || res.Hands != c.Fault.Hand || len(res.Entries) != 6 {
+		t.Fatalf("%d hands (%s), challenger %+v", res.Hands, res.Stopped, c)
+	}
+	netsAddUp(t, res)
+}
+
+// A heads-up module fails to load at a ring: as a defender it is replaced
+// before the first hand, and as the challenger the table never starts.
+func TestWasmHeadsUpModuleRefused(t *testing.T) {
+	ps := seats(t, "dove", "clam", "headsup", "dove", "clam", "shark")
+	res, err := Play(Config{Seed: 11, Players: ps, Replace: pool(t), HandCap: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e := res.Entries[2]; e.Fault == nil || e.Fault.Kind != arena.FaultABI || e.Fault.Decision != 0 || e.To != 0 || len(res.Entries) != 7 {
+		t.Fatalf("the heads-up defender: %+v; %d entries", e, len(res.Entries))
+	}
+	ps = seats(t, "headsup", "clam", "dove", "dove", "clam", "shark")
+	res, err = Play(Config{Seed: 11, Players: ps, HandCap: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Hands != 0 || res.Stopped != "fault" || res.Entries[0].Fault.Kind != arena.FaultABI {
+		t.Fatalf("a heads-up challenger: %d hands (%s), %+v", res.Hands, res.Stopped, res.Entries[0])
+	}
+}

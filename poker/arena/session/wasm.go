@@ -1,0 +1,41 @@
+package session
+
+import (
+	"io/fs"
+	"math/rand/v2"
+	"time"
+
+	"github.com/open-bot-gaming-league/league/poker/arena"
+)
+
+// A wasm bot's load runs under fuel, so that whether it loads does not
+// depend on the machine, with the wall clock as a looser backstop.
+const (
+	// StartFuel is about 10 s of a Go bot's work at 12 fuel a nanosecond.
+	// A house bot's load takes 73e9.
+	StartFuel = 120_000_000_000
+	// StartTimeout is the wall-clock backstop for the load.
+	StartTimeout = 30 * time.Second
+)
+
+// Limits are a seat's arena limits: the arena's defaults but for the load.
+func Limits() arena.Limits {
+	return arena.Limits{StartFuel: StartFuel, StartTimeout: StartTimeout}
+}
+
+// Seat loads p, with its data (nil for none), as a bot for a ring table:
+// a module that fails to load, a heads-up one among them, is a bot with a
+// Fault, which stands up before it plays a hand. Close it when the table is
+// done.
+func Seat(p *arena.Program, data fs.FS) (*arena.Bot, error) {
+	return p.Start(arena.Config{Data: data, Ring: true, Limits: Limits()})
+}
+
+// replaceStream is where a table seed's replacement draws start.
+const replaceStream = 2 << 32
+
+// Draw is which of n defenders in a pool is the table's kth replacement:
+// a function of the table's seed and k alone.
+func Draw(seed uint64, k, n int) int {
+	return rand.New(rand.NewPCG(seed, replaceStream+uint64(k))).IntN(n)
+}

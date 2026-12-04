@@ -3,9 +3,12 @@ package session
 import (
 	"reflect"
 	"testing"
+
+	"github.com/open-bot-gaming-league/league/poker/arena"
+	"github.com/open-bot-gaming-league/league/poker/engine/sdk"
 )
 
-func six(p Player) []Player { return []Player{p, p, p, p, p, p} }
+func six(p sdk.Bot) []sdk.Bot { return []sdk.Bot{p, p, p, p, p, p} }
 
 type recorder struct{ hands []HandRecord }
 
@@ -46,11 +49,11 @@ func TestRebuyInPlace(t *testing.T) {
 		t.Fatal(err)
 	}
 	sum, rebuys := 0, 0
-	for i := range res.Net {
-		sum += res.Net[i]
-		rebuys += res.Rebuys[i]
-		if res.Bought[i] != BuyIn*(1+res.Rebuys[i]) {
-			t.Fatalf("seat %d bought %d with %d rebuys", i, res.Bought[i], res.Rebuys[i])
+	for _, e := range res.Entries {
+		sum += e.Net
+		rebuys += e.Rebuys
+		if e.Bought != BuyIn*(1+e.Rebuys) || e.Net != e.Stack-e.Bought {
+			t.Fatalf("chair %d bought %d with %d rebuys, net %d", e.Chair, e.Bought, e.Rebuys, e.Net)
 		}
 	}
 	if sum != 0 {
@@ -106,5 +109,163 @@ func TestButtonRotates(t *testing.T) {
 func TestDeckDependsOnlyOnSeedAndHand(t *testing.T) {
 	if !reflect.DeepEqual(Deck(5, 17, 6), Deck(5, 17, 6)) || reflect.DeepEqual(Deck(5, 17, 6), Deck(5, 18, 6)) {
 		t.Fatal("hand 17's deck is not a function of the seed and the hand number")
+	}
+}
+
+// dies plays Caller and faults in hand at (0: before the first hand),
+// as a wasm bot that breaks: from then on it checks or folds.
+type dies struct {
+	name  string
+	at    int
+	fault *arena.Fault
+}
+
+func (d *dies) Act(s sdk.State) sdk.Action {
+	if d.fault != nil {
+		return s.CheckOrFold()
+	}
+	if s.Hand == d.at {
+		d.fault = &arena.Fault{Kind: arena.FaultTrap, Hand: s.Hand, Detail: d.name}
+		return s.CheckOrFold()
+	}
+	return s.CheckOrCall()
+}
+
+func (d *dies) Fault() *arena.Fault {
+	if d.at == 0 && d.fault == nil {
+		d.fault = &arena.Fault{Kind: arena.FaultStart, Detail: d.name}
+	}
+	return d.fault
+}
+
+// replacements are the defenders a table draws, in order, and the ks it asked for.
+type replacements struct {
+	bots  []sdk.Bot
+	asked []int
+}
+
+func (r *replacements) next(k int) (sdk.Bot, error) {
+	r.asked = append(r.asked, k)
+	return r.bots[k-1], nil
+}
+
+// netsAddUp checks that every entry's net is its stack less what it bought,
+// and that the nets add up to zero: chips that left with a seat count.
+func netsAddUp(t *testing.T, res Result) {
+	t.Helper()
+	sum := 0
+	for _, e := range res.Entries {
+		if e.Net != e.Stack-e.Bought {
+			t.Fatalf("entry %+v", e)
+		}
+		sum += e.Net
+	}
+	if sum != 0 {
+		t.Fatalf("nets add up to %d", sum)
+	}
+}
+
+// A defender that faults plays out the hand checking or folding, stands up
+// with its chips after it, and the next replacement sits down in its chair
+// for the next hand with a buy-in.
+func TestDefenderFaultStandsUp(t *testing.T) {
+	d := &dies{name: "d", at: 5}
+	r := &replacements{bots: []sdk.Bot{Caller{}}}
+	ps := six(Random{})
+	ps[3] = d
+	var rec recorder
+	res, err := Play(Config{Seed: 3, Players: ps, Replace: r.next, HandCap: 40, OnHand: rec.on})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Hands != 40 || res.Stopped != "cap" || len(res.Entries) != 7 || !reflect.DeepEqual(r.asked, []int{1}) {
+		t.Fatalf("%d hands (%s), %d entries, replacements asked %v", res.Hands, res.Stopped, len(res.Entries), r.asked)
+	}
+	gone, sub := res.Entries[3], res.Entries[6]
+	if gone.Player != d || gone.From != 1 || gone.To != 5 || gone.Fault == nil || gone.Fault.Detail != "d" {
+		t.Fatalf("the defender that faulted: %+v", gone)
+	}
+	if gone.Stack != rec.hands[4].Stacks[3] {
+		t.Fatalf("it left with %d, but ended hand 5 with %d", gone.Stack, rec.hands[4].Stacks[3])
+	}
+	if sub.Chair != 3 || sub.Player != (Caller{}) || sub.From != 6 || sub.To != 40 || sub.Fault != nil {
+		t.Fatalf("the replacement: %+v", sub)
+	}
+	if start := rec.hands[5].Stacks[3] - rec.hands[5].Net[3]; start != BuyIn {
+		t.Fatalf("the replacement started hand 6 with %d, not a buy-in", start)
+	}
+	netsAddUp(t, res)
+}
+
+// A challenger that faults ends the table after that hand, and the hands it
+// played count.
+func TestChallengerFaultEndsTable(t *testing.T) {
+	d := &dies{name: "c", at: 9}
+	ps := six(Random{})
+	ps[2] = d
+	res, err := Play(Config{Seed: 3, Players: ps, Challenger: 2, HandCap: 40})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := res.Entries[2]
+	if res.Hands != 9 || res.Stopped != "fault" || !c.Challenger || c.To != 9 || c.Fault == nil || len(res.Entries) != 6 {
+		t.Fatalf("%d hands (%s), challenger %+v", res.Hands, res.Stopped, c)
+	}
+	netsAddUp(t, res)
+}
+
+// A defender that fails to load never plays: it stands up before hand 1,
+// and so does a replacement that fails too.
+func TestDefenderFaultAtLoad(t *testing.T) {
+	r := &replacements{bots: []sdk.Bot{&dies{name: "r1"}, Caller{}}}
+	ps := six(Random{})
+	ps[5] = &dies{name: "d"}
+	res, err := Play(Config{Seed: 3, Players: ps, Replace: r.next, HandCap: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Entries) != 8 || !reflect.DeepEqual(r.asked, []int{1, 2}) {
+		t.Fatalf("%d entries, replacements asked %v", len(res.Entries), r.asked)
+	}
+	for _, e := range res.Entries[5:7] {
+		if e.Chair != 5 || e.From != 1 || e.To != 0 || e.Stack != BuyIn || e.Net != 0 || e.Fault == nil || e.Fault.Kind != arena.FaultStart {
+			t.Fatalf("a bot that never loaded: %+v", e)
+		}
+	}
+	if e := res.Entries[7]; e.Chair != 5 || e.From != 1 || e.To != 10 {
+		t.Fatalf("the replacement that loaded: %+v", e)
+	}
+	netsAddUp(t, res)
+}
+
+// A pool whose every bot faults at load ends the table with an error, and a
+// defender that faults at a table with no replacements does too.
+func TestReplacementsRunOut(t *testing.T) {
+	r := &replacements{}
+	for range maxReplace + 1 {
+		r.bots = append(r.bots, &dies{name: "x"})
+	}
+	ps := six(Random{})
+	ps[1] = &dies{name: "d"}
+	if _, err := Play(Config{Seed: 3, Players: ps, Replace: r.next, HandCap: 10}); err == nil || len(r.asked) != maxReplace {
+		t.Fatalf("err %v after %d replacements", err, len(r.asked))
+	}
+	ps[1] = &dies{name: "d", at: 2}
+	if _, err := Play(Config{Seed: 3, Players: ps, HandCap: 10}); err == nil {
+		t.Fatal("a defender faulted with no replacements, and the table played on")
+	}
+}
+
+// A fault in the last hand is in the result, with no one drawn to replace it.
+func TestFaultInLastHand(t *testing.T) {
+	r := &replacements{}
+	ps := six(Random{})
+	ps[4] = &dies{name: "d", at: 10}
+	res, err := Play(Config{Seed: 3, Players: ps, Replace: r.next, HandCap: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Stopped != "cap" || len(res.Entries) != 6 || res.Entries[4].Fault == nil || len(r.asked) != 0 {
+		t.Fatalf("%s, %d entries, fault %v, asked %v", res.Stopped, len(res.Entries), res.Entries[4].Fault, r.asked)
 	}
 }
