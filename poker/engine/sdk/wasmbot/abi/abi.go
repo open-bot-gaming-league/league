@@ -7,7 +7,7 @@
 // A guest is a WASI preview 1 reactor module (it exports _initialize, and
 // its memory as "memory") with these exports:
 //
-//	obgl_abi() -> i32          the ABI version: Version
+//	obgl_abi() -> i32          the ABI version: Version or VersionHeadsUp
 //	obgl_buffer() -> i32       address of the guest's exchange buffer, BufferSize bytes
 //	obgl_start() -> i64        build the bot
 //	obgl_act(n i32) -> i64     the State is the first n bytes of the buffer; return the Action
@@ -42,8 +42,8 @@ import (
 const Version = 2
 
 // VersionHeadsUp is the version of a heads-up module, which is sent the
-// State in the heads-up layout (v1.go). The heads-up host loads both
-// versions; a ring loads only Version.
+// State in the heads-up layout (v1.go): what a default build of a Go bot
+// is. The heads-up host loads both versions; a ring loads only Version.
 const VersionHeadsUp = 1
 
 // The import the host provides besides WASI.

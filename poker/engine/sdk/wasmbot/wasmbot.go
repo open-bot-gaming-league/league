@@ -23,8 +23,8 @@
 //
 //	GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared -tags obgl_ring -o bot.wasm .
 //
-// The league's ranked tables are heads-up and accept only modules built
-// without the flag; a ring table accepts only modules built with it.
+// Build without the flag for the league's ranked tables, which are
+// heads-up; a ring table takes only modules built with it.
 //
 // The same package still builds and runs natively (Register only records
 // the constructor there), so a bot's tests and its local Matches need no

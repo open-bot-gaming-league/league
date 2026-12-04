@@ -61,6 +61,8 @@ func TestStateV1RoundTrip(t *testing.T) {
 		Legal:    sdk.Legal{Fold: true, Call: 100, MinTo: 200, MaxTo: 4600},
 		History:  []sdk.Event{{Seat: 0, Round: sdk.Preflop, Kind: sdk.Raise, To: 300, Cost: 250}, {Seat: 1, Round: sdk.Turn, Kind: sdk.Call, To: 300, Cost: 200}},
 		BigBlind: 100, Rand: rand.New(rand.NewPCG(1, 2)),
+		// Not sent: the guest fills them, as a heads-up match does.
+		Button: sdk.SmallBlind, Seats: []sdk.SeatState{{Stack: 4500, InRound: 100}, {Stack: 4600, InRound: 0}},
 	}
 	b := make([]byte, BufferSize)
 	n, err := EncodeStateV1(b, s, 7)
@@ -80,6 +82,11 @@ func TestStateV1RoundTrip(t *testing.T) {
 	}
 	if _, err := EncodeStateV1(make([]byte, n-1), s, 7); err == nil {
 		t.Fatal("a state encoded into a buffer too small for it")
+	}
+	s.Seat = 2
+	n, _ = EncodeStateV1(b, s, 7)
+	if _, _, err := DecodeStateV1(b[:n]); err == nil {
+		t.Fatal("heads-up seat 2 decoded")
 	}
 }
 

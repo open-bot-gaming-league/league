@@ -31,7 +31,7 @@ func program(t *testing.T, name string) *arena.Program {
 		wasm, err = wasmtime.Wat2Wasm(wat)
 	} else {
 		dir := "../guests/" + name
-		if name == "fuelburn" || name == "recurse" {
+		if name == "fuelburn" || name == "recurse" || name == "seats" {
 			dir = "../testdata/guests/" + name
 		}
 		wasm, err = Build(dir)
@@ -84,9 +84,10 @@ func pool(t *testing.T) func(int) (sdk.Bot, error) {
 }
 
 // The sample bots, rebuilt for ABI version 2, play a full table: every
-// decision their own legal move, and nobody stands up.
+// decision their own legal move, and nobody stands up. The seats guest
+// checks every State's Button and Seats against the rest of it.
 func TestWasmTable(t *testing.T) {
-	ps := seats(t, "dove", "clam", "shark", "dove", "clam", "shark")
+	ps := seats(t, "dove", "clam", "shark", "dove", "clam", "seats")
 	res, err := Play(Config{Seed: 11, Players: ps, HandCap: 60})
 	if err != nil {
 		t.Fatal(err)

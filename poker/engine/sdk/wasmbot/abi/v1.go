@@ -7,8 +7,9 @@ import (
 	"github.com/open-bot-gaming-league/league/poker/engine/sdk"
 )
 
-// The heads-up layout, VersionHeadsUp: what a heads-up host sends a module
-// of that version.
+// The heads-up layout, VersionHeadsUp: what a default build of a Go bot
+// (package wasmbot) speaks, and what a heads-up host sends it. Button and
+// Seats are not sent; the guest fills them from the heads-up fields.
 
 const headV1 = 24 // words before the history
 
@@ -41,7 +42,8 @@ func EncodeStateV1(b []byte, s sdk.State, randGen uint32) (int, error) {
 	return n, nil
 }
 
-// DecodeStateV1 is EncodeStateV1's inverse; the State's Rand is left nil.
+// DecodeStateV1 is EncodeStateV1's inverse, with Button and Seats filled
+// as at a heads-up match; the State's Rand is left nil.
 func DecodeStateV1(b []byte) (s sdk.State, randGen uint32, err error) {
 	if len(b) < 4*headV1 {
 		return s, 0, fmt.Errorf("abi: a short state (%d bytes)", len(b))
@@ -58,6 +60,12 @@ func DecodeStateV1(b []byte) (s sdk.State, randGen uint32, err error) {
 		s.Board[i] = sdk.Card(at(6 + i))
 	}
 	s.Pot, s.Stack, s.OppStack, s.InRound, s.OppInRound = at(11), at(12), at(13), at(14), at(15)
+	if s.Seat != sdk.SmallBlind && s.Seat != sdk.BigBlind {
+		return s, 0, fmt.Errorf("abi: heads-up seat %d", s.Seat)
+	}
+	s.Button, s.Seats = sdk.SmallBlind, make([]sdk.SeatState, 2)
+	s.Seats[s.Seat] = sdk.SeatState{Stack: s.Stack, InRound: s.InRound}
+	s.Seats[1-s.Seat] = sdk.SeatState{Stack: s.OppStack, InRound: s.OppInRound}
 	s.Legal = sdk.Legal{Fold: at(16) != 0, Check: at(17) != 0, Call: at(18), MinTo: at(19), MaxTo: at(20)}
 	s.BigBlind = at(21)
 	nh, randGen := at(22), uint32(at(23))

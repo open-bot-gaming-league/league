@@ -172,7 +172,7 @@ func (b *Bot) start(rt *runtime, p *Program, ring bool) {
 	case b.abi == abi.Version:
 	case b.abi == abi.VersionHeadsUp && !ring:
 	case b.abi == abi.VersionHeadsUp:
-		b.die(0, 0, FaultABI, fmt.Sprintf("ABI version %d is a heads-up bot's; a ring table needs version %d", b.abi, abi.Version))
+		b.die(0, 0, FaultABI, fmt.Sprintf("ABI version %d is a heads-up bot's; a ring table needs version %d (build a Go bot with -tags obgl_ring: see package wasmbot)", b.abi, abi.Version))
 		return
 	default:
 		b.die(0, 0, FaultABI, fmt.Sprintf("ABI version %d; this host speaks %d", b.abi, abi.Version))
