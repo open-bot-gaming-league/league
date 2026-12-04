@@ -27,8 +27,10 @@ import (
 //     that has already acted in the round may then only call or fold, unless
 //     the wagers since it last acted add up to a full raise. An all-in
 //     opening bet below the big blind is raised by at least a big blind:
-//     over a 30 all-in at 50/100 the smallest raise is to 130. (Robert's
-//     Rules of Poker, no-limit section, rules 2 to 4.)
+//     over a 30 all-in at 50/100 the smallest raise is to 130. These are
+//     the league's choices, taken from Robert's Rules of Poker as published
+//     at homepokertourney.org/mobile/roberts-rules-of-poker.htm, no-limit
+//     section, rules 2 to 4; other editions word them differently.
 //   - Folds. A seat may fold only when it faces a bet.
 //   - Pots. Each all-in level makes a pot of what every seat put in up to
 //     that level; a pot goes to the best live hand among the seats that
