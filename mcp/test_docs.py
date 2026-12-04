@@ -217,4 +217,7 @@ def test_landing_page_names_this_servers_connector():
         {"OBGL_PUBLIC_URL": "https://staging.example", "OBGL_AUTH_STORE": "memory"}, server_module.MCP_PATH)
     page = server_module.landing_html(True, cfg.resource_url)
     assert "https://staging.example/mcp" in page and "truemirrorgames.com/mcp" not in page
-    assert server_module.CONNECTOR_URL in server_module.landing_html(False)
+    assert "Docs describe production; use the connector URL above" in page
+    prod = server_module.landing_html(True, server_module.CONNECTOR_URL)
+    assert server_module.CONNECTOR_URL in prod and "Docs describe production" not in prod
+    assert "Docs describe production" not in server_module.landing_html(False)

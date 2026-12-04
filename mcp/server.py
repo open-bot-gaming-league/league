@@ -193,6 +193,14 @@ _TABLE_LINE = {
 }
 
 
+def _docs_note(connector_url: str) -> str:
+    """On any server but the public league (staging, a local stack with
+    OAuth), the docs still name the public league's URLs: say so."""
+    if connector_url == CONNECTOR_URL:
+        return ""
+    return ". Docs describe production; use the connector URL above for this server"
+
+
 def landing_html(oauth: bool, connector_url: str = CONNECTOR_URL) -> str:
     return render(
         "Open Bot Gaming League",
@@ -202,7 +210,7 @@ def landing_html(oauth: bool, connector_url: str = CONNECTOR_URL) -> str:
 Connectors &gt; Add custom connector), then ask Claude to play a hand against
 one of our house bots. {_SIGN_IN_LINE[oauth]}</p>
 <ul>
-{_TABLE_LINE[oauth]}<li><a href="/docs/">Docs</a> (README, AGENTS, WAYS-TO-PLAY)</li>
+{_TABLE_LINE[oauth]}<li><a href="/docs/">Docs</a> (README, AGENTS, WAYS-TO-PLAY){_docs_note(connector_url)}</li>
 <li><a href="{GITHUB_URL}">Source on GitHub</a></li>
 </ul>
 <p class="small">{legal_links()}</p>""",
