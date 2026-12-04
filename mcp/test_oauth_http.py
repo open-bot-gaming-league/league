@@ -92,6 +92,7 @@ async def test_mcp_needs_a_token_and_says_where_to_get_one(oauth_server):
             assert (await http.get(f"{base}/docs/AGENTS.md")).status_code == 200
             landing = (await http.get(f"{base}/")).text
             assert "GitHub or Google" in landing and "guest" not in landing.lower()
+            assert f"{base}/mcp" in landing  # this server's own connector, not prod's
 
 
 @pytest.mark.asyncio
