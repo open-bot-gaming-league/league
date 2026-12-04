@@ -413,7 +413,7 @@ def test_require_auth_refuses_a_missing_issuer():
     # deploy that forgets OBGL_PUBLIC_URL must not start with sign-in off.
     with pytest.raises(ValueError, match="OBGL_PUBLIC_URL is not"):
         OAuthConfig.from_env({"OBGL_REQUIRE_AUTH": "1"}, "/mcp")
-    for flag in ("1", "true", "yes"):  # any non-empty value means on
+    for flag in ("1", "true", "yes", "0", " ", "\t"):  # any non-empty value means on, whitespace too
         with pytest.raises(ValueError, match="OBGL_PUBLIC_URL is not"):
             OAuthConfig.from_env({"OBGL_REQUIRE_AUTH": flag, "OBGL_PUBLIC_URL": ""}, "/mcp")
     # Without the flag (the local stack, tests) an unset issuer still means OAuth off.
