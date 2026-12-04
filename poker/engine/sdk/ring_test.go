@@ -63,3 +63,21 @@ func TestRingStateHeadsUp(t *testing.T) {
 		t.Fatalf("%+v", s)
 	}
 }
+
+// Facing at a ring: a raise answered by a call is still faced by the seats
+// after them, and the blinds alone are not.
+func TestRingFacing(t *testing.T) {
+	h := ringHand(t, []int{20000, 20000, 20000, 20000}, 2)
+	// Button 2: seat 3 small blind, seat 0 big blind, seat 1 first to act.
+	if s := RingState(h, 1, 1, 100, nil); s.Facing() {
+		t.Fatal("the big blind alone is faced")
+	}
+	for _, a := range []Action{{Kind: Call}, {Kind: Raise, To: 300}, {Kind: Call}} { // seats 1, 2, 3
+		if err := PlayRing(h, a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if s := RingState(h, 1, 0, 100, nil); !s.Facing() || s.Legal.Call != 200 {
+		t.Fatalf("seat 0 owes %d to seat 2's raise, answered by seat 3's call: Facing %v", s.Legal.Call, s.Facing())
+	}
+}

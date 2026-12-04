@@ -217,16 +217,17 @@ func (s State) RaisePot(f float64) Action {
 // raise is possible.
 func (s State) AllIn() Action { return s.RaiseTo(s.Legal.MaxTo) }
 
-// Facing reports whether the other seat's last move this round was a
-// bet or raise you have not answered yet.
+// Facing reports whether another seat has bet or raised this round since
+// your last move in it: a bet you have yet to answer. The blinds are not
+// bets: a big blind no one has raised is not faced.
 func (s State) Facing() bool {
 	for i := len(s.History) - 1; i >= 0; i-- {
 		e := s.History[i]
-		if e.Round != s.Round {
-			break
+		if e.Round != s.Round || e.Seat == s.Seat {
+			return false
 		}
-		if e.Seat != s.Seat {
-			return e.Kind == Raise
+		if e.Kind == Raise {
+			return true
 		}
 	}
 	return false

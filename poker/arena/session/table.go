@@ -77,8 +77,11 @@ type Entry struct {
 
 // Result is how a table went.
 type Result struct {
-	Hands   int
-	Stopped string  // "cap", "stop", or "fault": the challenger faulted
+	Hands int
+	// Stopped is why no more hands were played: "cap", "stop", or "fault"
+	// (the challenger faulted). A challenger that faults in the hand that
+	// reaches the cap leaves "cap"; its Entry has the Fault.
+	Stopped string
 	Entries []Entry // every bot that sat at the table, in the order it sat down
 }
 
