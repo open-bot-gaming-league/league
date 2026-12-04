@@ -208,3 +208,13 @@ async def test_instructions_point_how_good_questions_to_ranked_play(base):
     for phrase in ("what a good score is", "whether they are winning", "who is the best", "a ranked table is the real answer",
                    "bot submit", "table_results()", "badges", "'When your user asks how good their bot is'"):
         assert phrase in instructions, phrase
+
+
+def test_landing_page_names_this_servers_connector():
+    # With OAuth on, the page names the server's own /mcp (staging must not
+    # send people to prod); without it, the public league's.
+    cfg = server_module.OAuthConfig.from_env(
+        {"OBGL_PUBLIC_URL": "https://staging.example", "OBGL_AUTH_STORE": "memory"}, server_module.MCP_PATH)
+    page = server_module.landing_html(True, cfg.resource_url)
+    assert "https://staging.example/mcp" in page and "truemirrorgames.com/mcp" not in page
+    assert server_module.CONNECTOR_URL in server_module.landing_html(False)

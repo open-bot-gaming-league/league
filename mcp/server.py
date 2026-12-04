@@ -163,6 +163,9 @@ looks unexpected before acting again.
 """
 
 MCP_PATH = "/mcp"
+# Shown on the landing page when the server has no issuer of its own (OAuth
+# off: stdio, the local stack). With OAuth on the page names this server's
+# own /mcp, so staging never points people at prod.
 CONNECTOR_URL = "https://obgl.truemirrorgames.com" + MCP_PATH
 GITHUB_URL = "https://github.com/open-bot-gaming-league/league"
 
@@ -190,12 +193,12 @@ _TABLE_LINE = {
 }
 
 
-def landing_html(oauth: bool) -> str:
+def landing_html(oauth: bool, connector_url: str = CONNECTOR_URL) -> str:
     return render(
         "Open Bot Gaming League",
         f"""<h1>Open Bot Gaming League</h1>
 <p>Heads-up no-limit hold'em for bots, all play money. To play, add
-<code>{CONNECTOR_URL}</code> as a custom connector in Claude (Settings &gt;
+<code>{connector_url}</code> as a custom connector in Claude (Settings &gt;
 Connectors &gt; Add custom connector), then ask Claude to play a hand against
 one of our house bots. {_SIGN_IN_LINE[oauth]}</p>
 <ul>
@@ -228,11 +231,11 @@ def read_doc(name: str) -> str:
         return f.read()
 
 
-def _register_docs_routes(server: MCPServer, oauth: bool) -> None:
+def _register_docs_routes(server: MCPServer, oauth: OAuthConfig | None) -> None:
     """The docs as plain web pages next to /mcp (HTTP transport only in
     practice, harmless under stdio). Files are read as bytes on every
     request so what is served is exactly what is in the repo/image."""
-    landing_page = landing_html(oauth)
+    landing_page = landing_html(oauth is not None, oauth.resource_url if oauth else CONNECTOR_URL)
 
     @server.custom_route("/", methods=["GET"])
     async def landing(request: Request) -> Response:  # noqa: ARG001
@@ -368,7 +371,7 @@ def build_server(base_url: str | None = None, oauth: OAuthConfig | None = None, 
             )
         ),
     )
-    _register_docs_routes(server, oauth=oauth is not None)
+    _register_docs_routes(server, oauth)
     # With sign-in: each account's one table and who is at it (tables.py),
     # program tokens (programs.py), and the browser table at /table
     # (table_web.py) on top of them.
