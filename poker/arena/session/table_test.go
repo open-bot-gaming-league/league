@@ -269,3 +269,26 @@ func TestFaultInLastHand(t *testing.T) {
 		t.Fatalf("%s, %d entries, fault %v, asked %v", res.Stopped, len(res.Entries), res.Entries[4].Fault, r.asked)
 	}
 }
+
+// The cutoff comes before replacements: a defender that faults in the last
+// hand before a Stop is recorded, and no replacement is drawn for a hand
+// that will not be played. A challenger's fault still names the stop.
+func TestStopBeforeReplacing(t *testing.T) {
+	r := &replacements{}
+	ps := six(Random{})
+	ps[3] = &dies{name: "d", at: 1}
+	stop := func(played int) bool { return played >= 1 }
+	res, err := Play(Config{Seed: 3, Players: ps, Replace: r.next, HandCap: 10, Stop: stop})
+	if err != nil || res.Hands != 1 || res.Stopped != "stop" || len(r.asked) != 0 || res.Entries[3].Fault == nil {
+		t.Fatalf("err %v, %d hands (%s), replacements asked %v, fault %v", err, res.Hands, res.Stopped, r.asked, res.Entries[3].Fault)
+	}
+	ps[3] = &dies{name: "d", at: 1}
+	if _, err := Play(Config{Seed: 3, Players: ps, HandCap: 10, Stop: stop}); err != nil {
+		t.Fatalf("no replacement was needed, but: %v", err)
+	}
+	ps[0], ps[3] = &dies{name: "c", at: 1}, Random{}
+	res, err = Play(Config{Seed: 3, Players: ps, Replace: r.next, HandCap: 10, Stop: stop})
+	if err != nil || res.Hands != 1 || res.Stopped != "fault" {
+		t.Fatalf("challenger fault and a stop: err %v, %d hands (%s)", err, res.Hands, res.Stopped)
+	}
+}

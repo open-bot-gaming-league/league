@@ -127,12 +127,20 @@ func Play(cfg Config) (Result, error) {
 	button := rand.New(rand.NewPCG(cfg.Seed, 0)).IntN(n)
 	t.res.Stopped = "cap"
 	for k := 1; k <= cfg.HandCap; k++ {
-		if stop, err := t.standUp(k); stop || err != nil {
-			return t.result(), err
+		// Between hands: a faulted challenger ends the table; then the cutoff;
+		// then, only if another hand is coming, faulted defenders stand up and
+		// are replaced.
+		if c := t.entry(cfg.Challenger); faulted(c.Player) != nil {
+			c.Fault = faulted(c.Player)
+			t.res.Stopped = "fault"
+			break
 		}
 		if k > 1 && cfg.Stop != nil && cfg.Stop(k-1) {
 			t.res.Stopped = "stop"
 			break
+		}
+		if err := t.standUp(k); err != nil {
+			return t.result(), err
 		}
 		stacks := make([]int, n)
 		for i := range stacks { // rebuy in place, between hands
@@ -190,36 +198,38 @@ func (t *table) sit(chair int, p sdk.Bot) {
 	t.rands[chair] = rand.New(rand.NewPCG(t.cfg.Seed, entryStream+uint64(e)))
 }
 
-// standUp, before hand k, stands up every seat that has faulted: a
-// defender is replaced, and a challenger ends the table (stop).
-func (t *table) standUp(k int) (stop bool, err error) {
+// standUp, before hand k, stands up every defender that has faulted and
+// seats a replacement, until each chair's bot has not faulted.
+func (t *table) standUp(k int) error {
 	for i := range t.chair {
 		for tries := 0; ; tries++ {
 			e := t.entry(i)
-			f, ok := e.Player.(Faulter)
-			if !ok || f.Fault() == nil {
+			if e.Fault = faulted(e.Player); e.Fault == nil {
 				break
 			}
-			e.Fault = f.Fault()
-			if e.Challenger {
-				t.res.Stopped = "fault"
-				return true, nil
-			}
 			if t.cfg.Replace == nil {
-				return true, fmt.Errorf("session: before hand %d the defender in chair %d faulted (%v), and the table has no replacements", k, i, e.Fault)
+				return fmt.Errorf("session: before hand %d the defender in chair %d faulted (%v), and the table has no replacements", k, i, e.Fault)
 			}
 			if tries == maxReplace {
-				return true, fmt.Errorf("session: before hand %d, %d replacements in a row for chair %d faulted; the last: %v", k, tries, i, e.Fault)
+				return fmt.Errorf("session: before hand %d, %d replacements in a row for chair %d faulted; the last: %v", k, tries, i, e.Fault)
 			}
 			t.replaced++
 			p, err := t.cfg.Replace(t.replaced)
 			if err != nil {
-				return true, fmt.Errorf("session: replacement %d: %w", t.replaced, err)
+				return fmt.Errorf("session: replacement %d: %w", t.replaced, err)
 			}
 			t.sit(i, p)
 		}
 	}
-	return false, nil
+	return nil
+}
+
+// faulted is p's Fault, if p can fault.
+func faulted(p sdk.Bot) *arena.Fault {
+	if f, ok := p.(Faulter); ok {
+		return f.Fault()
+	}
+	return nil
 }
 
 // result is the table's Result. A seat that faulted in the last hand
@@ -230,8 +240,8 @@ func (t *table) result() Result {
 	for i := range r.Entries {
 		e := &r.Entries[i]
 		e.Net = e.Stack - e.Bought
-		if f, ok := e.Player.(Faulter); ok && e.Fault == nil {
-			e.Fault = f.Fault()
+		if e.Fault == nil {
+			e.Fault = faulted(e.Player)
 		}
 	}
 	return r
