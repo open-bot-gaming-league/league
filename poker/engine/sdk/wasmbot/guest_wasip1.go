@@ -52,7 +52,7 @@ func (h *hostSource) use(gen uint32) {
 }
 
 //go:wasmexport obgl_abi
-func obglABI() int32 { return abi.Version }
+func obglABI() int32 { return guestABI }
 
 //go:wasmexport obgl_buffer
 func obglBuffer() uint32 { return uint32(uintptr(unsafe.Pointer(&buffer[0]))) }
@@ -83,7 +83,7 @@ func obglAct(n uint32) (r uint64) {
 	if n > abi.BufferSize {
 		return fail(fmt.Errorf("wasmbot: a state of %d bytes", n))
 	}
-	s, gen, err := abi.DecodeState(buffer[:n])
+	s, gen, err := decodeState(buffer[:n])
 	if err != nil {
 		return fail(err)
 	}

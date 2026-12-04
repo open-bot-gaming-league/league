@@ -34,7 +34,7 @@ func program(t *testing.T, name string) *arena.Program {
 		if name == "fuelburn" || name == "recurse" {
 			dir = "../testdata/guests/" + name
 		}
-		wasm, err = arena.Build(dir)
+		wasm, err = Build(dir)
 	}
 	if err != nil {
 		t.Fatalf("%s: %v", name, err)
@@ -163,5 +163,25 @@ func TestWasmHeadsUpModuleRefused(t *testing.T) {
 	}
 	if res.Hands != 0 || res.Stopped != "fault" || res.Entries[0].Fault.Kind != arena.FaultABI {
 		t.Fatalf("a heads-up challenger: %d hands (%s), %+v", res.Hands, res.Stopped, res.Entries[0])
+	}
+}
+
+// A Go bot built the default way is a heads-up module: a ring refuses it.
+func TestDefaultBuildIsHeadsUp(t *testing.T) {
+	wasm, err := arena.Build("../guests/dove")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := arena.Compile(wasm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := Seat(p, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	if f := b.Fault(); f == nil || f.Kind != arena.FaultABI {
+		t.Fatalf("a default build at a ring: fault %v", f)
 	}
 }

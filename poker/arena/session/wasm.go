@@ -31,6 +31,13 @@ func Seat(p *arena.Program, data fs.FS) (*arena.Bot, error) {
 	return p.Start(arena.Config{Data: data, Ring: true, Limits: Limits()})
 }
 
+// RingTag is the build tag that makes a Go bot a ring module (package
+// wasmbot); a default build is heads-up, and a ring refuses it.
+const RingTag = "obgl_ring"
+
+// Build compiles the Go bot in package directory dir as a ring module.
+func Build(dir string) ([]byte, error) { return arena.Build(dir, "-tags", RingTag) }
+
 // replaceStream is where a table seed's replacement draws start.
 const replaceStream = 2 << 32
 

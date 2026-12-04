@@ -3,8 +3,8 @@
 //
 //	go run ./session/cmd/table -seed 7 -hands 10
 //
-// With -wasm the seats are wasm bots, each a .wasm file or a Go bot's
-// package directory (built here), and the table prints each seat's arena
+// With -wasm the seats are wasm bots, each a ring module's .wasm file or a
+// Go bot's package directory (built here as a ring module), and the table prints each seat's arena
 // report: fuel, memory and any fault. A defender that faults stands up and
 // a fresh draw from the same six takes its chair.
 //
@@ -95,7 +95,7 @@ func load(names []string) ([]*arena.Program, error) {
 			if strings.HasSuffix(n, ".wasm") {
 				wasm, err = os.ReadFile(n)
 			} else {
-				wasm, err = arena.Build(n)
+				wasm, err = session.Build(n)
 			}
 			if err != nil {
 				return nil, fmt.Errorf("table: %s: %w", n, err)
