@@ -320,3 +320,15 @@ func TestRingShortAllInsAddUpToAFullRaise(t *testing.T) {
 		t.Fatalf("seat 1 bet 100 and now faces 200, a full raise: it may raise again; to act %d, %+v", h.ToAct(), l)
 	}
 }
+
+// Pots at adjacent levels: all-ins of 300 and 301 make a main pot of 900
+// and a 2-chip side pot that only the 301 stack and the caller reached.
+func TestRingSidePotOneChipApart(t *testing.T) {
+	h := newRing(t, []int{300, 301, 20000}, 0, 50, 100, "As Ah Ks Kh 2c 7d Ad Kd 9c 4h 3s")
+	play(t, h, 0, ActBet, 300)
+	play(t, h, 1, ActBet, 301)
+	play(t, h, 2, ActCall, 0)
+	if got := stacks(h); !eq(got, []int{900, 2, 19699}) {
+		t.Fatalf("stacks %v, want [900 2 19699]: aces take the main pot, kings the 2-chip side pot", got)
+	}
+}
