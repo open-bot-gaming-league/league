@@ -36,8 +36,15 @@ import (
 	"github.com/open-bot-gaming-league/league/poker/engine/sdk"
 )
 
-// Version is the ABI version a guest returns from obgl_abi.
-const Version = 1
+// Version is the ABI version a guest returns from obgl_abi. Version 2 is
+// the State of a ring table (Seats and Button); a ring loads only version 2
+// guests.
+const Version = 2
+
+// VersionHeadsUp is the version of a heads-up module, which is sent the
+// State in the heads-up layout (v1.go). The heads-up host loads both
+// versions; a ring loads only Version.
+const VersionHeadsUp = 1
 
 // The import the host provides besides WASI.
 const (
@@ -55,21 +62,33 @@ const (
 	ExportAct    = "obgl_act"
 )
 
-// BufferSize is the guest's exchange buffer. A State takes 4*(24 + 5 events)
-// bytes; 64 KiB holds about 3,000 events, far more than a hand has.
+// BufferSize is the guest's exchange buffer. A State takes
+// 4*(22 + 3 a seat + 5 an event) bytes; 64 KiB holds about 3,000 events,
+// far more than a hand has.
 const BufferSize = 64 << 10
 
-const head = 24 // words before the history
+const (
+	head     = 22 // words before the seats
+	maxSeats = 9
+)
 
 // EncodeState writes s, and the generation of its Rand, into b and
-// returns the bytes used.
+// returns the bytes used. The words, in order: Hand, Seat, Round, the two
+// hole cards, the board's length and five board words, Pot, the Legal
+// (Fold, Check, Call, MinTo, MaxTo), BigBlind, Button, the number of
+// seats, the number of events and the Rand's generation; then each seat's
+// Stack, InRound and Folded; then each event's Seat, Round, Kind, To and
+// Cost. Stack, InRound, OppStack and OppInRound are not sent: the guest
+// reads them from Seats.
 func EncodeState(b []byte, s sdk.State, randGen uint32) (int, error) {
-	n := 4 * (head + 5*len(s.History))
-	if n > len(b) {
+	n := 4 * (head + 3*len(s.Seats) + 5*len(s.History))
+	switch {
+	case n > len(b):
 		return 0, fmt.Errorf("abi: a state of %d bytes does not fit %d", n, len(b))
-	}
-	if len(s.Board) > 5 {
+	case len(s.Board) > 5:
 		return 0, fmt.Errorf("abi: a board of %d cards", len(s.Board))
+	case len(s.Seats) < 2 || len(s.Seats) > maxSeats || s.Seat < 0 || s.Seat >= len(s.Seats):
+		return 0, fmt.Errorf("abi: seat %d of %d", s.Seat, len(s.Seats))
 	}
 	var board [5]int32
 	for i, c := range s.Board {
@@ -78,9 +97,11 @@ func EncodeState(b []byte, s sdk.State, randGen uint32) (int, error) {
 	w := make([]int32, 0, n/4)
 	w = append(w, int32(s.Hand), int32(s.Seat), int32(s.Round), int32(s.Hole[0]), int32(s.Hole[1]), int32(len(s.Board)))
 	w = append(w, board[:]...)
-	w = append(w, int32(s.Pot), int32(s.Stack), int32(s.OppStack), int32(s.InRound), int32(s.OppInRound),
-		bool32(s.Legal.Fold), bool32(s.Legal.Check), int32(s.Legal.Call), int32(s.Legal.MinTo), int32(s.Legal.MaxTo),
-		int32(s.BigBlind), int32(len(s.History)), int32(randGen))
+	w = append(w, int32(s.Pot), bool32(s.Legal.Fold), bool32(s.Legal.Check), int32(s.Legal.Call), int32(s.Legal.MinTo), int32(s.Legal.MaxTo),
+		int32(s.BigBlind), int32(s.Button), int32(len(s.Seats)), int32(len(s.History)), int32(randGen))
+	for _, x := range s.Seats {
+		w = append(w, int32(x.Stack), int32(x.InRound), bool32(x.Folded))
+	}
 	for _, e := range s.History {
 		w = append(w, int32(e.Seat), int32(e.Round), int32(e.Kind), int32(e.To), int32(e.Cost))
 	}
@@ -91,6 +112,8 @@ func EncodeState(b []byte, s sdk.State, randGen uint32) (int, error) {
 }
 
 // DecodeState is EncodeState's inverse; the State's Rand is left nil.
+// Stack and InRound are the seat's own from Seats, and with two seats
+// OppStack and OppInRound the other's.
 func DecodeState(b []byte) (s sdk.State, randGen uint32, err error) {
 	if len(b) < 4*head {
 		return s, 0, fmt.Errorf("abi: a short state (%d bytes)", len(b))
@@ -106,16 +129,25 @@ func DecodeState(b []byte) (s sdk.State, randGen uint32, err error) {
 	for i := range nb {
 		s.Board[i] = sdk.Card(at(6 + i))
 	}
-	s.Pot, s.Stack, s.OppStack, s.InRound, s.OppInRound = at(11), at(12), at(13), at(14), at(15)
-	s.Legal = sdk.Legal{Fold: at(16) != 0, Check: at(17) != 0, Call: at(18), MinTo: at(19), MaxTo: at(20)}
-	s.BigBlind = at(21)
-	nh, randGen := at(22), uint32(at(23))
-	if nh < 0 || 4*(head+5*nh) > len(b) {
-		return s, 0, fmt.Errorf("abi: a history of %d events in %d bytes", nh, len(b))
+	s.Pot = at(11)
+	s.Legal = sdk.Legal{Fold: at(12) != 0, Check: at(13) != 0, Call: at(14), MinTo: at(15), MaxTo: at(16)}
+	s.BigBlind, s.Button = at(17), at(18)
+	ns, nh, randGen := at(19), at(20), uint32(at(21))
+	if ns < 2 || ns > maxSeats || s.Seat < 0 || s.Seat >= ns || nh < 0 || 4*(head+3*ns+5*nh) > len(b) {
+		return s, 0, fmt.Errorf("abi: seat %d of %d and %d events in %d bytes", s.Seat, ns, nh, len(b))
+	}
+	s.Seats = make([]sdk.SeatState, ns)
+	for i := range ns {
+		o := head + 3*i
+		s.Seats[i] = sdk.SeatState{Stack: at(o), InRound: at(o + 1), Folded: at(o+2) != 0}
+	}
+	s.Stack, s.InRound = s.Seats[s.Seat].Stack, s.Seats[s.Seat].InRound
+	if ns == 2 {
+		s.OppStack, s.OppInRound = s.Seats[1-s.Seat].Stack, s.Seats[1-s.Seat].InRound
 	}
 	s.History = make([]sdk.Event, nh)
 	for i := range nh {
-		o := head + 5*i
+		o := head + 3*ns + 5*i
 		s.History[i] = sdk.Event{Seat: at(o), Round: sdk.Round(at(o + 1)), Kind: sdk.Kind(at(o + 2)), To: at(o + 3), Cost: at(o + 4)}
 	}
 	return s, randGen, nil

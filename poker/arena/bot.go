@@ -22,6 +22,10 @@ type Config struct {
 	Data fs.FS
 	// Limits; zero fields take DefaultLimits.
 	Limits Limits
+	// Ring says the bot is to play at a ring table, which only a module of
+	// abi.Version can: one of abi.VersionHeadsUp fails to load (FaultABI).
+	// Heads-up, both load.
+	Ring bool
 }
 
 // FaultKind is what stopped a bot.
@@ -92,6 +96,7 @@ type Bot struct {
 	box   *sandbox
 	act   *wasmtime.Func
 	buf   uint32
+	abi   int32 // the module's ABI version
 	state []byte
 	bank  uint64 // the match budget
 	// The State.Rand of the last decision, and its generation (abi.EncodeState).
@@ -119,13 +124,13 @@ func (p *Program) Start(cfg Config) (*Bot, error) {
 	// spend it on its first decision, and grows FuelPerDecision a decision.
 	b := &Bot{lim: lim, store: store, box: box, state: make([]byte, abi.BufferSize), bank: lim.DecisionFuel}
 	t := time.Now()
-	b.start(rt, p)
+	b.start(rt, p, cfg.Ring)
 	b.rep.StartTime = time.Since(t)
 	b.rep.StartFuel = box.spent
 	return b, nil
 }
 
-func (b *Bot) start(rt *runtime, p *Program) {
+func (b *Bot) start(rt *runtime, p *Program, ring bool) {
 	defer func() {
 		if p := recover(); p != nil {
 			b.die(0, 0, FaultHost, hostPanic{p}.Error())
@@ -163,8 +168,14 @@ func (b *Bot) start(rt *runtime, p *Program) {
 	if !ok {
 		return
 	}
-	if v.(int32) != abi.Version {
-		b.die(0, 0, FaultABI, fmt.Sprintf("ABI version %d; this host speaks %d", v.(int32), abi.Version))
+	switch b.abi = v.(int32); {
+	case b.abi == abi.Version:
+	case b.abi == abi.VersionHeadsUp && !ring:
+	case b.abi == abi.VersionHeadsUp:
+		b.die(0, 0, FaultABI, fmt.Sprintf("ABI version %d is a heads-up bot's; a ring table needs version %d", b.abi, abi.Version))
+		return
+	default:
+		b.die(0, 0, FaultABI, fmt.Sprintf("ABI version %d; this host speaks %d", b.abi, abi.Version))
 		return
 	}
 	if v, ok = call(abi.ExportBuffer); !ok {
@@ -218,7 +229,11 @@ func (b *Bot) ask(s sdk.State) (a sdk.Action, err error) {
 	if s.Rand != b.rand {
 		b.rand, b.randGen = s.Rand, b.randGen+1
 	}
-	n, err := abi.EncodeState(b.state, s, b.randGen)
+	encode := abi.EncodeState
+	if b.abi == abi.VersionHeadsUp {
+		encode = abi.EncodeStateV1
+	}
+	n, err := encode(b.state, s, b.randGen)
 	if err != nil {
 		b.die(b.rep.Decisions, s.Hand, FaultHost, err.Error())
 		return a, nil

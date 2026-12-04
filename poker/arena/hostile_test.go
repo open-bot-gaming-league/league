@@ -289,6 +289,8 @@ func TestExeBuildIsRejected(t *testing.T) {
 }
 
 // watModule is a hand-written guest: the ABI's exports around act's body.
+// The guests here are version 1 (abi.VersionHeadsUp) and read the heads-up
+// layout.
 func watModule(t *testing.T, version, buffer int, act string, extra string) []byte {
 	t.Helper()
 	wasm, err := wasmtime.Wat2Wasm(fmt.Sprintf(`(module
@@ -326,7 +328,7 @@ func TestHandWrittenGuests(t *testing.T) {
 		"bulk copy": {wasm: func(t *testing.T) []byte {
 			return watModule(t, 1, 0, `(drop (memory.grow (i32.const 16384))) (loop $l (memory.copy (i32.const 0) (i32.const 1) (i32.const 0x3ff00000)) (br $l)) `+checkReply, "")
 		}, fault: FaultDecisionFuel},
-		"version 2":  {wasm: func(t *testing.T) []byte { return watModule(t, 2, 0, checkReply, "") }, fault: FaultABI},
+		"version 3":  {wasm: func(t *testing.T) []byte { return watModule(t, 3, 0, checkReply, "") }, fault: FaultABI},
 		"buffer out": {wasm: func(t *testing.T) []byte { return watModule(t, 1, 0x10001, checkReply, "") }, fault: FaultABI},
 		"huge error": {wasm: func(t *testing.T) []byte { return watModule(t, 1, 0, "(i64.const 0x8000000040000000)", "") }, fault: FaultABI},
 		"error reply": {wasm: func(t *testing.T) []byte {

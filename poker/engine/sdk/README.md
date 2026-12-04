@@ -113,6 +113,7 @@ func (myBot) Act(s sdk.State) sdk.Action {
 | `Pot` | chips both seats have put in this hand, blinds and unanswered bets included |
 | `Stack`, `OppStack` | chips behind (not yet put in) |
 | `InRound`, `OppInRound` | chips put in during this betting round, blinds included |
+| `Button`, `Seats` | the button's chair, and every chair's `Stack`, `InRound` and `Folded`, yours included; at a ring table of more than two seats these are the table, and `OppStack` and `OppInRound` are 0 |
 | `Legal` | the moves open to you now (below) |
 | `History` | this hand's moves so far, oldest first: `Event{Seat, Round, Kind, To, Cost}` |
 | `BigBlind` | chips in a big blind (100) |
