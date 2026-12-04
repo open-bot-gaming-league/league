@@ -282,3 +282,41 @@ func TestRingNoMoveWhenNoOneCanBet(t *testing.T) {
 		t.Fatalf("stacks %v, want [0 5765]: aces win the 36-chip pot, 82 uncalled come back", got)
 	}
 }
+
+// An all-in opening bet below the big blind is raised by at least a big
+// blind (Robert's Rules, no-limit rule 2: "if the minimum bet is $100, and a
+// player goes all-in on the flop for $20, a player may fold, call $20, or
+// raise to at least a total of $120").
+func TestRingShortOpeningAllIn(t *testing.T) {
+	h := newRing(t, []int{20000, 130, 20000}, 0, 50, 100, "2c 3d 4h 5s 6c 7d 8h 9s Tc Jd Qh")
+	play(t, h, 0, ActCall, 0)
+	play(t, h, 1, ActCall, 0)
+	play(t, h, 2, ActCheck, 0)
+	play(t, h, 1, ActBet, 30) // all it has left
+	if l := h.Legal(); h.ToAct() != 2 || l.Call != 30 || !l.Wager || l.MinTo != 130 {
+		t.Fatalf("over a 30 all-in opening bet: call 30 or raise to at least 130; to act %d, %+v", h.ToAct(), l)
+	}
+}
+
+// Short all-ins that add up to a full raise reopen the betting for a seat
+// that acted before them (Robert's Rules, no-limit rule 4).
+func TestRingShortAllInsAddUpToAFullRaise(t *testing.T) {
+	// Button 0. Seat 1 bets 100 on the flop, seat 2 is all-in to 150, seat 3
+	// all-in to 200: each short of a full raise, together a full raise over
+	// seat 1's 100.
+	h := newRing(t, []int{20000, 20000, 250, 300}, 0, 50, 100, "2c 3d 4h 5s 6c 7d 8h 9s Tc Jd Qh Ks Ac")
+	play(t, h, 3, ActCall, 0)
+	play(t, h, 0, ActCall, 0)
+	play(t, h, 1, ActCall, 0)
+	play(t, h, 2, ActCheck, 0)
+	play(t, h, 1, ActBet, 100)
+	play(t, h, 2, ActBet, 150)
+	play(t, h, 3, ActBet, 200)
+	if l := h.Legal(); h.ToAct() != 0 || !l.Wager || l.MinTo != 300 {
+		t.Fatalf("seat 0 has not acted on the flop: it may raise, to at least 300; to act %d, %+v", h.ToAct(), l)
+	}
+	play(t, h, 0, ActCall, 0)
+	if l := h.Legal(); h.ToAct() != 1 || !l.Wager || l.MinTo != 300 {
+		t.Fatalf("seat 1 bet 100 and now faces 200, a full raise: it may raise again; to act %d, %+v", h.ToAct(), l)
+	}
+}

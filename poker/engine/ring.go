@@ -24,7 +24,11 @@ import (
 //     round (the big blind to open). All-in is always a legal wager when the
 //     seat has more than the call; short of a full raise it is the only one
 //     (MinTo == MaxTo). A short all-in does not reopen the betting: a seat
-//     that has already acted in the round may then only call or fold.
+//     that has already acted in the round may then only call or fold, unless
+//     the wagers since it last acted add up to a full raise. An all-in
+//     opening bet below the big blind is raised by at least a big blind:
+//     over a 30 all-in at 50/100 the smallest raise is to 130. (Robert's
+//     Rules of Poker, no-limit section, rules 2 to 4.)
 //   - Folds. A seat may fold only when it faces a bet.
 //   - Pots. Each all-in level makes a pot of what every seat put in up to
 //     that level; a pot goes to the best live hand among the seats that
@@ -36,14 +40,14 @@ import (
 
 // RingSeat is one chair in a ring hand.
 type RingSeat struct {
-	Stack    int // chips behind
-	InRound  int // chips put in this betting round, blinds included
-	Put      int // chips put in this hand
-	Hole     [2]Card
-	Folded   bool
-	AllIn    bool
-	toAct    bool // owes an action in this round
-	mayRaise bool // false after a short all-in it has to answer
+	Stack   int // chips behind
+	InRound int // chips put in this betting round, blinds included
+	Put     int // chips put in this hand
+	Hole    [2]Card
+	Folded  bool
+	AllIn   bool
+	toAct   bool // owes an action in this round
+	faced   int  // the bet it last acted at; -1 if it has not acted since the betting last opened
 }
 
 func (s *RingSeat) live() bool   { return !s.Folded }
@@ -107,7 +111,7 @@ func NewRingHand(stacks []int, button, sb, bb int, cards []Card) (*RingHand, err
 		if s <= 0 {
 			return nil, fmt.Errorf("engine: seat %d has %d chips; a seat in the hand needs some", i, s)
 		}
-		h.Seats[i] = RingSeat{Stack: s, Hole: [2]Card{cards[2*i], cards[2*i+1]}, toAct: true, mayRaise: true}
+		h.Seats[i] = RingSeat{Stack: s, Hole: [2]Card{cards[2*i], cards[2*i+1]}, toAct: true, faced: -1}
 	}
 	copy(h.board[:], cards[2*n:])
 	sbSeat := (button + 1) % n
@@ -175,7 +179,8 @@ func (h *RingHand) Legal() TableLegal {
 		l.Check = true
 	}
 	allIn := s.InRound + s.Stack
-	if !s.mayRaise || allIn <= h.bet || h.othersCanBet(h.actor) == 0 {
+	reopened := s.faced < 0 || h.bet-s.faced >= h.minRaise
+	if !reopened || allIn <= h.bet || h.othersCanBet(h.actor) == 0 {
 		return l
 	}
 	l.Wager, l.Raise, l.MaxTo = true, h.bet > 0, allIn
@@ -231,13 +236,13 @@ func (h *RingHand) Play(kind ActionKind, to int) error {
 			h.minRaise = add // a full raise: everyone who can still bet owes an answer and may raise again
 			for j := range h.Seats {
 				if o := &h.Seats[j]; j != i && o.canBet() {
-					o.toAct, o.mayRaise = true, true
+					o.toAct, o.faced = true, -1
 				}
 			}
 		} else {
-			for j := range h.Seats { // a short all-in: those who acted owe an answer but may not re-raise
-				if o := &h.Seats[j]; j != i && o.canBet() && !o.toAct {
-					o.toAct, o.mayRaise = true, false
+			for j := range h.Seats { // a short all-in: those who acted owe an answer; Legal says whether they may raise
+				if o := &h.Seats[j]; j != i && o.canBet() {
+					o.toAct = true
 				}
 			}
 		}
@@ -246,7 +251,7 @@ func (h *RingHand) Play(kind ActionKind, to int) error {
 		return fmt.Errorf("engine: no action kind %d", kind)
 	}
 	a.AllIn = s.AllIn
-	s.toAct = false
+	s.toAct, s.faced = false, h.bet
 	h.Log = append(h.Log, a)
 	h.next(i)
 	return nil
@@ -291,7 +296,7 @@ func (h *RingHand) next(from int) {
 		for j := range h.Seats {
 			s := &h.Seats[j]
 			s.InRound = 0
-			s.toAct, s.mayRaise = s.canBet(), true
+			s.toAct, s.faced = s.canBet(), -1
 			if s.canBet() {
 				betting++
 			}
