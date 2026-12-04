@@ -135,11 +135,15 @@ func stateOf(g *engine.Game, h *engine.TableHand, seat, number int, r *rand.Rand
 		Board: append([]Card(nil), h.Board()...),
 		Pot:   h.Pot(), Stack: g.Stack() - h.Put(seat), OppStack: g.Stack() - h.Put(opp),
 		InRound: h.InRound(seat), OppInRound: h.InRound(opp),
+		Button: SmallBlind, Seats: make([]SeatState, 2),
 		Legal:    Legal{Fold: l.Fold, Check: l.Check, Call: l.Call},
 		History:  make([]Event, len(h.Log)),
 		BigBlind: g.Config.BB, Rand: r,
 	}
 	copy(s.Hole[:], h.Hole(seat))
+	for i := range s.Seats {
+		s.Seats[i] = SeatState{Stack: g.Stack() - h.Put(i), InRound: h.InRound(i)}
+	}
 	if l.Wager {
 		s.Legal.MinTo, s.Legal.MaxTo = l.MinTo, l.MaxTo
 	}

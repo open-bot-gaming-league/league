@@ -59,18 +59,26 @@ func (r Round) String() string { return roundNames[r] }
 
 // State is everything a seat can see when it is to act. Chips are
 // integers; BigBlind chips are one big blind.
+//
+// The same State serves a heads-up match and a ring table of up to nine
+// seats: Seats and Button describe either. OppStack and OppInRound are the
+// heads-up view of the other seat, kept for heads-up bots; at a ring of
+// more than two seats they are 0, and Seats is the whole table.
 type State struct {
-	Hand  int   // which hand this is, from 1: a new number means a new hand
-	Seat  int   // SmallBlind or BigBlind
-	Round Round // the betting round
-	Hole  [2]Card
-	Board []Card // the cards dealt so far: none, 3, 4 or 5, in the order they came
+	Hand   int   // which hand this is, from 1: a new number means a new hand
+	Seat   int   // your chair: heads-up, SmallBlind or BigBlind
+	Button int   // the button's chair: heads-up, SmallBlind
+	Round  Round // the betting round
+	Hole   [2]Card
+	Board  []Card // the cards dealt so far: none, 3, 4 or 5, in the order they came
 
-	Pot        int // chips both seats have put in this hand, blinds and bets not yet called included
+	Pot        int // chips every seat has put in this hand, blinds and bets not yet called included
 	Stack      int // your chips behind: not yet put in
-	OppStack   int
+	OppStack   int // heads-up only
 	InRound    int // chips you have put in during this betting round, blinds included
-	OppInRound int
+	OppInRound int // heads-up only
+	// Seats is every chair, yours included, by chair number.
+	Seats []SeatState
 
 	Legal   Legal   // every move open to you now
 	History []Event // this hand's moves so far, oldest first (posting the blinds is not a move)
@@ -80,6 +88,13 @@ type State struct {
 	// table run: draw from it, not from a global, and a seed replays
 	// the same game.
 	Rand *rand.Rand
+}
+
+// SeatState is one chair of the table as every seat sees it.
+type SeatState struct {
+	Stack   int  // chips behind
+	InRound int  // chips put in during this betting round, blinds included
+	Folded  bool // out of this hand
 }
 
 // Legal is the moves open to the seat to act. Betting is open, with no

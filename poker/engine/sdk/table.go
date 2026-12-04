@@ -355,6 +355,7 @@ func (st *tableState) state(bigBlind int, r *rand.Rand) (State, error) {
 	s := State{
 		Hand: st.Hand, Pot: st.Pot, Stack: st.You.Stack, OppStack: st.Bot.Stack,
 		InRound: st.You.InRound, OppInRound: st.Bot.InRound, BigBlind: bigBlind, Rand: r,
+		Button: SmallBlind, Seats: make([]SeatState, 2),
 		Legal: Legal{Fold: st.Legal.Fold, Check: st.Legal.Check, Call: st.Legal.Call},
 	}
 	switch st.Seat {
@@ -370,6 +371,8 @@ func (st *tableState) state(bigBlind int, r *rand.Rand) (State, error) {
 		return bad("round %q", st.Round)
 	}
 	s.Round = round
+	s.Seats[s.Seat] = SeatState{Stack: s.Stack, InRound: s.InRound}
+	s.Seats[1-s.Seat] = SeatState{Stack: s.OppStack, InRound: s.OppInRound}
 	if st.Legal.Wager != "" {
 		s.Legal.MinTo, s.Legal.MaxTo = st.Legal.MinTo, st.Legal.MaxTo
 	}

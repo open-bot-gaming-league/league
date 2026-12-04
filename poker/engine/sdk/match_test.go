@@ -77,6 +77,11 @@ func (w *watcher) Act(s State) Action {
 	if s.Stack+s.OppStack+s.Pot != 2*start || s.Stack < 0 || s.OppStack < 0 || s.BigBlind != 100 {
 		w.t.Fatalf("chips do not add up: %+v", s)
 	}
+	if s.Button != SmallBlind || len(s.Seats) != 2 ||
+		s.Seats[s.Seat] != (SeatState{Stack: s.Stack, InRound: s.InRound}) ||
+		s.Seats[1-s.Seat] != (SeatState{Stack: s.OppStack, InRound: s.OppInRound}) {
+		w.t.Fatalf("seats %+v, button %d, against %+v", s.Seats, s.Button, s)
+	}
 	if call := s.OppInRound - s.InRound; call != s.Legal.Call || (call > 0) != s.Legal.Fold || (call == 0) != s.Legal.Check {
 		w.t.Fatalf("legal %+v with %d in against %d", s.Legal, s.InRound, s.OppInRound)
 	}

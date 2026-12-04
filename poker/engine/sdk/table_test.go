@@ -149,7 +149,7 @@ func TestTableStateExample(t *testing.T) {
 	var st tableState
 	example := `{"session": "9f", "hand": 12, "step": 3, "seat": "big blind", "round": "flop",
 		"you": {"cards": ["As","Kd"], "stack": 4700, "put": 300, "inRound": 0},
-		"bot": {"stack": 4700, "put": 300, "inRound": 0},
+		"bot": {"stack": 4650, "put": 300, "inRound": 0},
 		"board": ["7c","9d","Kh"], "pot": 600, "over": false,
 		"legal": {"fold": false, "check": true, "wager": "bet", "minTo": 100, "maxTo": 4700},
 		"events": [
@@ -162,8 +162,9 @@ func TestTableStateExample(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := fmt.Sprintf("%d %d %s %v %v %d %d %+v %+v", s.Hand, s.Seat, s.Round, s.Hole, s.Board, s.Pot, s.Stack, s.Legal, s.History)
-	want := "12 1 flop [As Kd] [7c 9d Kh] 600 4700 {Fold:false Check:true Call:0 MinTo:100 MaxTo:4700} " +
+	got := fmt.Sprintf("%d %d %d %s %v %v %d %d %+v %+v %+v", s.Hand, s.Seat, s.Button, s.Round, s.Hole, s.Board, s.Pot, s.Stack, s.Seats, s.Legal, s.History)
+	want := "12 1 0 flop [As Kd] [7c 9d Kh] 600 4700 [{Stack:4650 InRound:0 Folded:false} {Stack:4700 InRound:0 Folded:false}] " +
+		"{Fold:false Check:true Call:0 MinTo:100 MaxTo:4700} " +
 		"[{Seat:0 Round:preflop Kind:raise To:300 Cost:250} {Seat:1 Round:preflop Kind:call To:300 Cost:200}]"
 	if got != want {
 		t.Fatalf("\n got %s\nwant %s", got, want)
