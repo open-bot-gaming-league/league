@@ -48,14 +48,7 @@ func TestPilot1Table(t *testing.T) {
 		meters = append(meters, m)
 		ps = append(ps, m)
 	}
-	for _, a := range animals[:4] {
-		b, err := Seat(program(t, "tgen"), os.DirFS("../guests/tgen/animals/"+a))
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { b.Close() })
-		ps = append(ps, b)
-	}
+	ps = append(ps, animalSeats(t, animals...)...)
 	res, err := Play(Config{Seed: 5, Players: ps, HandCap: 200})
 	if err != nil {
 		t.Fatal(err)
