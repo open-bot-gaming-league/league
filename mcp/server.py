@@ -60,7 +60,7 @@ and score() return the table's address for the user; a move someone else
 made first comes back from act() and next_hand() as the new state with a
 note, and the bot and seat are the user's to pick on the page.
 
-OBGL_RING_URL, if set, points at the six-seat ring table to watch
+OBGL_RING_URL, if set, points at the six-seat ring table, to watch or play
 (poker/arena/cmd/ringtable), served at /table/ring/ with the same sign-in.
 
 OBGL_TABLE_URL points at the table; defaults to

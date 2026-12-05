@@ -436,7 +436,7 @@ sign in at `/table/`, play a step, make (or regenerate) the token under Programs
 ## Ring table (OBGL_RING)
 
 With `OBGL_RING=1` set on the service, the entrypoint also starts the
-six-seat ring table to watch (`poker/arena/cmd/ringtable`) on
+six-seat ring table, to watch or to play at (`poker/arena/cmd/ringtable`), on
 `127.0.0.1:9791`, never exposed outside the container, waits for its
 `/health`, and sets `OBGL_RING_URL` so the MCP server serves it at
 `/table/ring/`, behind the table's sign-in. Without `OBGL_RING` nothing

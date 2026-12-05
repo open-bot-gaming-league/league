@@ -560,18 +560,22 @@ RING_PATH = COOKIE_PATH + "/ring"
 
 
 class RingWeb:
-    """/table/ring/: the six-seat table of bots to watch (the arena's
-    cmd/ringtable and its API.md). Its page and API are proxied as the
-    heads-up table's are, behind the same sign-in: any signed-in account may
-    open tables there from the page, and a table is open to whoever has its
-    id. A program token is not a key to it (403).
+    """/table/ring/: the six-seat table, to watch or to play at (the
+    arena's cmd/ringtable and its API.md). Its page and API are proxied as
+    the heads-up table's are, behind the same sign-in: any signed-in account
+    may open tables there from the page. Every API call names the signed-in
+    account as the owner, replacing any owner the caller sent: a table with
+    a person belongs to the account that opened it, and to another account
+    is no table at all (404); a table only watched is open to whoever has
+    its id. A program token is not a key to it (403).
 
         GET  /table/ring/                the page (sign-in first if needed)
         GET  /table/ring/<file>          the page's files: scripts, card faces, the mark
         GET  /table/ring/api/info        the ring table's api/info
         GET  /table/ring/api/state       ?table=ID
-        POST /table/ring/api/new         {seed}
+        POST /table/ring/api/new         {seed, play}
         POST /table/ring/api/next        {table, hand}
+        POST /table/ring/api/act         {table, hand, step, kind, amount}
     """
 
     def __init__(self, web: TableWeb, client: TableClient) -> None:
@@ -607,10 +611,14 @@ class RingWeb:
                 if party is None or party.kind != BROWSER:
                     raise ApiError(403, "only the ring table page can do this, signed in")
                 if method == "POST":
-                    body = await self.web.json_body(request)
+                    # Every spelling of owner goes: the ring table would read "Owner" as owner.
+                    body = {k: v for k, v in (await self.web.json_body(request)).items() if k.casefold() != "owner"}
+                    body["owner"] = account
                     call = lambda: self.client.request_json("POST", "api/" + name, body=body)  # noqa: E731
                 else:
                     query = {k: request.query_params[k] for k in ("table",) if k in request.query_params}
+                    if name == "state":
+                        query["owner"] = account
                     call = lambda: self.client.request_json("GET", "api/" + name, query=query)  # noqa: E731
                 try:
                     result = await anyio.to_thread.run_sync(call)
@@ -628,6 +636,6 @@ def register_ring_routes(server: MCPServer, ring: RingWeb) -> None:
     """The ring table's routes, its API before the catch-all for its files."""
     for path in (RING_PATH, RING_PATH + "/"):
         server.custom_route(path, methods=["GET"])(ring.page)
-    for method, name in (("GET", "info"), ("GET", "state"), ("POST", "new"), ("POST", "next")):
+    for method, name in (("GET", "info"), ("GET", "state"), ("POST", "new"), ("POST", "next"), ("POST", "act")):
         server.custom_route(f"{RING_PATH}/api/{name}", methods=[method])(ring.api(method, name))
     server.custom_route(RING_PATH + "/{name:path}", methods=["GET"])(ring.asset)
