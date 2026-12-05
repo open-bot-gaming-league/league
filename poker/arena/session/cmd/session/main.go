@@ -52,17 +52,18 @@ func main() {
 	id := flag.String("id", "", "the session's id; empty makes one from the time")
 	out := flag.String("out", "", "the directory to write; empty is sessions/<id>")
 	challenger := flag.String("challenger", "", "the bot the session is for: Name=path or Name=path@datadir")
+	owner := flag.String("owner", "", "the account the session is for, as the league names it (github:<id>)")
 	hands := flag.Int("hands", 0, "each table's hand cap; 0 is the plan's, its share of the session's hands")
 	var pool bots
 	flag.Var(&pool, "bot", "a bot in the defenders' pool, Name=path or Name=path@datadir (repeat it)")
 	flag.Parse()
-	if err := run(*x, *seed, *id, *out, *challenger, *hands, pool); err != nil {
+	if err := run(*x, *seed, *id, *out, *challenger, *owner, *hands, pool); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func run(x int, seed uint64, id, out, challenger string, hands int, specs []string) error {
+func run(x int, seed uint64, id, out, challenger, owner string, hands int, specs []string) error {
 	if challenger == "" {
 		return fmt.Errorf("session: -challenger is required")
 	}
@@ -107,6 +108,7 @@ func run(x int, seed uint64, id, out, challenger string, hands int, specs []stri
 	if err != nil {
 		return err
 	}
+	p.Owner = owner
 	if hands < 0 {
 		return fmt.Errorf("session: -hands %d", hands)
 	} else if hands > 0 {

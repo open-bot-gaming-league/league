@@ -36,10 +36,11 @@ type Entrant struct {
 // will seat, under which limits and seeds. The records say what happened.
 type Plan struct {
 	Session    string      `json:"session"`
-	Seed       uint64      `json:"seed,string"` // a decimal string: JSON numbers do not hold every uint64
-	Runner     string      `json:"runner"`      // the runner's source revision (league.RunnerVersion)
-	Tables     int         `json:"tables"`      // X
-	HandCap    int         `json:"hand_cap"`    // each table's: SessionHands / X, rounded up
+	Owner      string      `json:"owner,omitempty"` // the account the session is for, as the league names it
+	Seed       uint64      `json:"seed,string"`     // a decimal string: JSON numbers do not hold every uint64
+	Runner     string      `json:"runner"`          // the runner's source revision (league.RunnerVersion)
+	Tables     int         `json:"tables"`          // X
+	HandCap    int         `json:"hand_cap"`        // each table's: SessionHands / X, rounded up
 	Setup      int         `json:"setup_s"`
 	Seconds    int         `json:"table_s"` // of play from each table's hand 2
 	Grace      int         `json:"grace_s"`

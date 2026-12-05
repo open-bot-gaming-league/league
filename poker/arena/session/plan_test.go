@@ -117,6 +117,15 @@ func TestPlanJSON(t *testing.T) {
 	if p.SHA() != hexSHA(b) || len(p.SHA()) != 64 {
 		t.Fatal("plan sha")
 	}
+	// The owner is in the plan, and so in its sha; a plan without one says nothing.
+	if strings.Contains(string(b), "owner") {
+		t.Fatal("an empty owner written")
+	}
+	sha := p.SHA()
+	p.Owner = "github:1001"
+	if !strings.Contains(string(p.JSON()), `"owner": "github:1001"`) || p.SHA() == sha {
+		t.Fatalf("owner: %s", p.JSON())
+	}
 }
 
 func TestDataSHA(t *testing.T) {

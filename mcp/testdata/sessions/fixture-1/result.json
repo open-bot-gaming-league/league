@@ -1,7 +1,7 @@
 {
   "v": 1,
   "session": "fixture-1",
-  "plan_sha": "dd3395e5b20129a763c37ad76e120f6fed0fb7486768aafe571c11987e3f22ea",
+  "plan_sha": "79ccad35309a468570d867eebad786934adea8fe95607ebdb748b9f7d3d830a5",
   "runner": "devel",
   "tables": 2,
   "hands": 80,
@@ -12,7 +12,7 @@
   "bb_per_100": 1912.6,
   "se_bb_per_100": 1117.0655227657412,
   "net_bb": 1530.08,
-  "hz": 3625.3945648250674,
+  "hz": 9645.625648472886,
   "stops": {
     "cap": 2
   },
@@ -21,14 +21,14 @@
       "table": 0,
       "hands": 40,
       "net": -19232,
-      "hz": 2068.537982812677,
+      "hz": 4505.552053162742,
       "stop_reason": "cap"
     },
     {
       "table": 1,
       "hands": 40,
       "net": 172240,
-      "hz": 1556.8565820123904,
+      "hz": 5140.073595310144,
       "stop_reason": "cap"
     }
   ]
