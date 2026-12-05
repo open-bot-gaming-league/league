@@ -79,8 +79,10 @@ type Entry struct {
 // Result is how a table went.
 type Result struct {
 	Hands int
-	// Stopped is why no more hands were played: "cap", "stop", or "fault"
-	// (the challenger faulted). A challenger that faults in the hand that
+	// Stopped is why no more hands were played: "cap", "stop", "fault"
+	// (the challenger faulted), or "error" (a move a player was asked for
+	// could not be played, or the table could not seat or deal; Advance
+	// returned the error, and the hand it stopped in is not counted). A challenger that faults in the hand that
 	// reaches the cap leaves "cap"; its Entry has the Fault.
 	Stopped string
 	Entries []Entry // every bot that sat at the table, in the order it sat down
@@ -180,7 +182,8 @@ func NewTable(cfg Config) (*Table, error) {
 	return t, nil
 }
 
-// Done reports whether the table has ended (Result.Stopped says why).
+// Done reports whether the table has ended, an error included
+// (Result.Stopped says why).
 func (t *Table) Done() bool { return t.done }
 
 // Hand is the current hand, or the last one played once it is over; nil
@@ -211,8 +214,11 @@ func (t *Table) Advance() error {
 		return t.err
 	}
 	if t.hand == nil || t.hand.Over() {
-		if t.err = t.between(); t.err != nil || t.done {
-			return t.err
+		if err := t.between(); err != nil {
+			return t.fail(err)
+		}
+		if t.done {
+			return nil
 		}
 	}
 	for !t.hand.Over() {
@@ -223,8 +229,7 @@ func (t *Table) Advance() error {
 		p := t.entry(seat).Player
 		a := p.Act(sdk.RingState(t.hand, t.k, seat, BigBlind, t.rands[seat]))
 		if err := t.play(a); err != nil {
-			t.err = fmt.Errorf("session: hand %d, seat %d (%T): %w", t.k, seat, p, err)
-			return t.err
+			return t.fail(fmt.Errorf("session: hand %d, seat %d (%T): %w", t.k, seat, p, err))
 		}
 	}
 	return nil
@@ -243,6 +248,13 @@ func (t *Table) Submit(chair, hand, step int, a sdk.Action) error {
 		return ErrStale
 	}
 	return t.play(a)
+}
+
+// fail ends the table with err: Done, Stopped "error", and every later
+// Advance or Submit returns err.
+func (t *Table) fail(err error) error {
+	t.err, t.done, t.res.Stopped = err, true, "error"
+	return err
 }
 
 // Result is how the table has gone so far, or went.

@@ -312,13 +312,13 @@ func (p *person) Act(s sdk.State) sdk.Action { return s.CheckOrFold() }
 func TestSubmitMatchesPlay(t *testing.T) {
 	ps := six(Random{})
 	ps[2] = Caller{}
-	want := &recorder{}
-	if _, err := Play(Config{Seed: 7, Players: ps, HandCap: 30, OnHand: want.on}); err != nil {
+	var want, got []HandRecord // whole: each hand's cards, moves and results
+	keep := func(to *[]HandRecord) func(HandRecord) { return func(h HandRecord) { *to = append(*to, h) } }
+	if _, err := Play(Config{Seed: 7, Players: ps, HandCap: 30, OnHand: keep(&want)}); err != nil {
 		t.Fatal(err)
 	}
-	got := &recorder{}
 	ps[2] = &person{here: true}
-	tb, err := NewTable(Config{Seed: 7, Players: ps, HandCap: 30, OnHand: got.on})
+	tb, err := NewTable(Config{Seed: 7, Players: ps, HandCap: 30, OnHand: keep(&got)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -341,7 +341,7 @@ func TestSubmitMatchesPlay(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if waits == 0 || !reflect.DeepEqual(got.hands, want.hands) {
+	if waits == 0 || len(got) != 30 || !reflect.DeepEqual(got, want) {
 		t.Fatalf("%d waits; the hands differ from Play's", waits)
 	}
 }
@@ -402,5 +402,44 @@ func TestSubmitterGone(t *testing.T) {
 	ps[1] = &person{here: true}
 	if _, err := Play(Config{Seed: 7, Players: ps, HandCap: 20}); err == nil {
 		t.Fatal("Play played a table waiting for a move")
+	}
+}
+
+// illegal answers with a move no table allows.
+type illegal struct{}
+
+func (illegal) Act(sdk.State) sdk.Action { return sdk.Action{Kind: sdk.Raise, To: 1} }
+
+// A move that cannot be played ends the table for good: Done, Stopped
+// "error", and every later Advance and Submit gives the same error.
+func TestErrorEndsTable(t *testing.T) {
+	ps := six(Random{})
+	ps[4] = illegal{}
+	tb, err := NewTable(Config{Seed: 7, Players: ps, HandCap: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var first error
+	for range 100 {
+		if first = tb.Advance(); first != nil {
+			break
+		}
+	}
+	if first == nil {
+		t.Fatal("the illegal bot never got to act")
+	}
+	res := tb.Result()
+	if !tb.Done() || res.Stopped != "error" {
+		t.Fatalf("after %v: done %v, stopped %q", first, tb.Done(), res.Stopped)
+	}
+	h, k := tb.Hand()
+	if again := tb.Advance(); again != first {
+		t.Fatalf("Advance again: %v", again)
+	}
+	if again := tb.Submit(h.ToAct(), k, len(h.Log), sdk.Action{Kind: sdk.Fold}); again != first {
+		t.Fatalf("Submit after: %v", again)
+	}
+	if _, err := Play(Config{Seed: 7, Players: ps, HandCap: 50}); err == nil {
+		t.Fatal("Play returned no error")
 	}
 }
