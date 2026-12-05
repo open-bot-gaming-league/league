@@ -5,6 +5,11 @@ on the page; two API clients, each with its own seat code and no sign-in,
 join and play their chairs alongside the owner, each acting only for its
 own and seeing only its own cards; a move from the wrong chair, or a stale
 one, is refused. Skips without `go` on PATH.
+
+The same in a headless browser (ring_ai_check.py, against the real ring
+table): the owner gives a chair on the page, an AI joins with the code, the
+page waits for it and plays its moves, and Take back seats a bot again.
+Skips unless OBGL_BROWSER_PYTHON names a python with Playwright.
 """
 
 import asyncio
@@ -25,6 +30,7 @@ import pytest
 from conftest import USER_A, _free_port, _site
 from oauth.store import MemoryStore
 
+CHECK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ring_ai_check.py")
 ARENA = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "poker", "arena")
 
 
@@ -119,3 +125,11 @@ async def test_two_ais_and_their_owner_at_one_table(real_ring, serve_asgi, free_
                 if st["done"]:
                     break
             assert all(moved.values()), moved
+
+
+@pytest.mark.browser
+@pytest.mark.skipif(shutil.which("go") is None, reason="no go on PATH")
+@pytest.mark.skipif(not os.environ.get("OBGL_BROWSER_PYTHON"), reason="OBGL_BROWSER_PYTHON (a python with playwright) not set")
+def test_the_page_gives_a_chair_to_an_ai(real_ring):
+    r = subprocess.run([os.environ["OBGL_BROWSER_PYTHON"], CHECK, real_ring], capture_output=True, text=True, timeout=300)
+    assert r.returncode == 0, r.stdout + r.stderr

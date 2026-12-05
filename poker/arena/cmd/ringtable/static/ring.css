@@ -125,3 +125,17 @@ body.with-league-header #top .brand{display:none}
 #asleep[hidden]{display:none}
 #asleep h2{margin:0 0 .6rem;font-size:1.6rem} #asleep p{margin:.3rem 0} #asleep .dim{color:var(--muted)}
 #resume{margin-top:1rem;font-size:1.3rem;padding:.7rem 2rem;border-color:var(--accent)}
+/* AIs at the table: a chair's AI line on its plate, and the code to paste to the AI (ring.js) */
+.seat .ai{display:flex;gap:6px;align-items:baseline;white-space:nowrap;font-size:11px;line-height:15px;color:var(--muted);margin-top:2px}
+.seat .ai:empty{display:none}
+/* one short line of text links, so a plate grows by a line at most */
+.seat .ai button.link{all:unset;cursor:pointer;font-size:11px;line-height:15px;color:var(--accent);text-decoration:underline;text-underline-offset:2px}
+.seat .ai button.link:focus-visible{outline:2px solid var(--accent);outline-offset:1px;border-radius:2px}
+.seat.isai{border-color:#7fb3ffaa}
+#invite{position:fixed;inset:0;z-index:99999;display:flex;align-items:center;justify-content:center;background:#090b0fcc}
+#invite[hidden]{display:none}
+#invite>div{background:var(--plate);border:1px solid var(--line);border-radius:10px;padding:18px 20px;max-width:640px;width:calc(100% - 24px)}
+#invite h2{margin:0 0 .5rem;font-size:1.2rem}#invite p{margin:.4rem 0}#invite .dim{color:var(--muted);font-size:12px}
+#invite textarea{width:100%;font:12px/1.45 ui-monospace,monospace;color:var(--text);background:#0f1214;border:1px solid var(--line);border-radius:6px;padding:8px;resize:vertical}
+#invite .row{display:flex;gap:8px;justify-content:flex-end;margin-top:10px}
+#invite-copy{border-color:var(--accent)}

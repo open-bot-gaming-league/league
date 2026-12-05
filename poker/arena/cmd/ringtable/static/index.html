@@ -54,6 +54,15 @@
     <button id="resume" type="button">Resume</button>
   </div>
 </div>
+<div id="invite" hidden role="dialog" aria-labelledby="invite-title">
+  <div>
+    <h2 id="invite-title">Chair <span id="invite-chair"></span> for an AI</h2>
+    <p>Paste this to your AI (Claude, ChatGPT, or a program of your own). It sits down at the next hand.</p>
+    <textarea id="invite-text" readonly rows="11" aria-label="What to paste to your AI"></textarea>
+    <p class="dim">Anyone with this code can play this chair, without signing in, so give it only to the AI you mean. It must be used within <span id="invite-left"></span> minutes. Take back on the chair stops it.</p>
+    <div class="row"><button id="invite-copy" type="button">Copy</button><button id="invite-close" type="button">Close</button></div>
+  </div>
+</div>
 <script type="module" src="ring.js"></script>
 </body>
 </html>

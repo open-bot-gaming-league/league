@@ -18,8 +18,8 @@ const BEAT = { card: 55, flip: 320, act: 620, street: 420, collect: 380, show: 1
 const WIDE = [[.5, .9], [.1, .69], [.15, .16], [.5, .07], [.85, .16], [.9, .69]];
 const TALL = [[.5, .93], [.13, .74], [.13, .3], [.5, .07], [.87, .3], [.87, .74]];
 // Playing on a wide screen, the moves sit at the table's lower right (ring.css: #dock): chairs 1 and 5 move up,
-// clear of them.
-const DOCKED = [[.5, .9], [.1, .55], [.15, .16], [.5, .07], [.85, .16], [.9, .55]];
+// clear of them, with room for a bot chair's AI line (Give to an AI) on their plates.
+const DOCKED = [[.5, .9], [.1, .51], [.15, .16], [.5, .07], [.85, .16], [.9, .51]];
 const CENTER = [.5, .47];
 
 let info = null, st = null, tableId = null, paused = false, asking = false;
@@ -128,9 +128,10 @@ function buildSeats() {
   for (let i = 0; i < SEATS; i++) {
     const el = document.createElement('div');
     el.className = 'seat';
-    el.innerHTML = '<div class="name"><span class="n"></span><span class="tag"></span></div><div class="stack"></div><div class="said"></div>';
+    el.innerHTML = '<div class="name"><span class="n"></span><span class="tag"></span></div><div class="stack"></div><div class="said"></div><div class="ai"></div>';
     $('seats').appendChild(el);
-    plates.push({ el, n: el.querySelector('.n'), tag: el.querySelector('.tag'), stack: el.querySelector('.stack'), said: el.querySelector('.said') });
+    plates.push({ el, n: el.querySelector('.n'), tag: el.querySelector('.tag'), stack: el.querySelector('.stack'), said: el.querySelector('.said'),
+      ai: el.querySelector('.ai') });
   }
 }
 function showStack(i) { plates[i].stack.textContent = bb(V.stack[i]); }
@@ -360,17 +361,20 @@ async function send(path, body) {                // a request that moves the tab
 }
 function take(s) {
   st = s;
+  waitedAt = Date.now() - 1000 * (s.waited || 0);
+  showAIs(s);
   queue(s);
   if (s.done) $('hand-label').textContent = `Table ended after ${s.hand} hands`;
 }
 function showHand(n) { $('hand-label').innerHTML = `Hand <b id="hand-number">${n || '\u2013'}</b>`; }
 // At a table with a person, the page also looks for moves made elsewhere: the user's agent plays the same
-// seat. While it waits at the person's decision, or is paused between hands, it asks for the table's state
-// every POLL ms and plays out anything new, which counts as activity: a page whose user's agent is playing
-// does not fall asleep. Asleep, it asks nothing. If the table is gone, it follows the user's current one.
+// seat, and AIs given chairs play theirs. While a hand is in play (the person's decision, or an AI's), or
+// it is paused between hands, it asks for the table's state every POLL ms and plays out anything new,
+// which counts as activity: a page whose user's agent, or AIs, are playing does not fall asleep. Asleep, it
+// asks nothing. If the table is gone, it follows the user's current one.
 const POLL = 2000;
 async function poll() {
-  if (asleep || !playing() || asking || switching || M.busy || !(st.legal || st.over && paused)) return;
+  if (asleep || !playing() || asking || switching || M.busy || st.over && !paused) return;
   let s = null;
   try { s = await stateOf(tableId); } catch (e) {
     if (e.status !== 404) return;
@@ -380,6 +384,67 @@ async function poll() {
   }
   if (asleep || asking || switching || M.busy || s.table !== tableId) return;
   if (s.hand !== st.hand || s.step !== st.step || s.over !== st.over) { lastActive = Date.now(); take(s); ui(); }
+  else if (JSON.stringify(s.seats.map(x => x.ai || null)) !== JSON.stringify(st.seats.map(x => x.ai || null))) { st = s; showAIs(s); }   // an AI joined
+}
+
+/* ---------- AIs at the table (API.md): chairs the owner gives to an AI ---------- */
+// At their own table the owner can give any bot chair to an AI. The chair gets a seat code to paste to the
+// agent, which joins and sits down at the next hand; until then the bot plays on. Each plate says whose
+// chair it is, with Take back (the AI stands up, a bot sits down) for the owner.
+let waitedAt = 0;                                 // when the decision waiting began, by this browser's clock
+function showAIs(s) {
+  const owner = playing() && !s.done;
+  s.seats.forEach((x, i) => {
+    const box = plates[i].ai, a = x.ai;
+    box.replaceChildren();
+    plates[i].el.classList.toggle('isai', !!(a && a.status === 'seated'));
+    if (i === s.you) return;
+    const note = text => { const n = document.createElement('span'); n.textContent = text; box.append(n); };
+    const link = (label, title, onclick) => {
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'link'; b.textContent = label; b.title = title; b.onclick = onclick;
+      box.append(b);
+    };
+    if (!a) {
+      if (owner) link('Give to an AI', 'Give this chair to an AI: you get a code to paste to it', () => giveChair(i));
+      return;
+    }
+    if (a.status === 'invited') {
+      note('Invited');
+      if (owner) {
+        link('Code', 'The code to paste to your AI', () => showInvite(i));
+        link('Cancel', 'The code stops working; the bot keeps the chair', () => send('api/unseat', { chair: i }));
+      }
+      return;
+    }
+    note(a.status === 'joining' ? 'an AI sits down next hand' : 'AI');
+    if (owner) link('Take back', 'The AI stands up and a bot sits down at the next hand; a move the table waits for from it is checked or folded', () => send('api/unseat', { chair: i }));
+  });
+}
+async function giveChair(i) {
+  await send('api/seat', { chair: i });
+  if (st.seats[i].ai && st.seats[i].ai.code) showInvite(i);
+}
+// What the owner pastes to the AI: its code, and how to play with it, by the connector or over HTTP.
+function inviteText(i, code) {
+  const api = new URL('api/', document.baseURI).href;
+  return [
+    `You're invited to a six-seat poker table at the Open Bot Gaming League (no-limit hold'em, blinds 50/100, 200 bb to start), to play chair ${i}. The others at the table are opponents: people, bots, and maybe other AIs.`,
+    `Your seat code: ${code}`,
+    `With the Open Bot Gaming League connector: call ring_join(seat="${code}", name="<your name>"), then pass seat="${code}" to ring_table, ring_act (on your turn) and ring_next (once a hand is over).`,
+    `Over HTTP, with the header Authorization: Bearer ${code}: POST ${api}join {"name": "<your name>"}; then GET ${api}state; on your turn POST ${api}act {"table", "hand", "step", "kind", "amount"}; once a hand is over POST ${api}next {"table", "hand"}.`,
+    'The code must be used within the hour. It plays this one chair at this one table, and nothing else.',
+  ].join('\n\n');
+}
+function showInvite(i) {
+  const a = st.seats[i] && st.seats[i].ai;
+  if (!a || !a.code) return;
+  $('invite-chair').textContent = i;
+  $('invite-left').textContent = Math.max(1, Math.round(a.expires / 60));
+  $('invite-text').value = inviteText(i, a.code);
+  $('invite').hidden = false;
+  $('invite-copy').textContent = 'Copy';
+  $('invite-text').select();
 }
 async function mine() {                           // the user's table to play at, if they have one
   const id = (await call('GET', 'api/info')).mine;
@@ -458,7 +523,10 @@ function showTurn(d) {
     const l = st.legal;
     turn.innerHTML = '<b>Your turn</b> \u00b7 ' + (l.call ? `facing ${bb(facing())}` : 'you may check or bet') + ` \u00b7 pot ${bb(potNow())}`;
   } else if (st.done) turn.textContent = 'The table has ended.';
-  else turn.textContent = st.over ? (paused ? 'Paused between hands.' : '') : asking || M.busy ? '' : 'Waiting';
+  else if (!st.over && !asking && !M.busy && st.toAct !== st.you && st.toAct >= 0) {   // another person's turn
+    const s = Math.max(0, Math.round((Date.now() - waitedAt) / 1000));
+    turn.textContent = `Waiting for ${st.seats[st.toAct].name}` + (s >= 5 ? ` \u00b7 ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` : '');
+  } else turn.textContent = st.over ? (paused ? 'Paused between hands.' : '') : asking || M.busy ? '' : 'Waiting';
 }
 
 /* ---------- the sizer ---------- */
@@ -591,13 +659,15 @@ function show(s) {                                // a table as it stands: its s
   useTable(s.table);
   document.body.classList.toggle('playing', playing());
   $('note').textContent = playing()
-    ? 'You sit at the bottom; the other five seats are bots. You see your own cards, and the others\u2019 only at a showdown. A seat with no chips buys in again for 200 bb.'
+    ? 'You sit at the bottom; the other five seats are bots, or AIs you give a chair to (Give to an AI). You see your own cards, and the others\u2019 only at a showdown. A seat with no chips buys in again for 200 bb.'
     : 'Every seat is a bot, and a watched table shows every seat\u2019s cards. A seat with no chips buys in again for 200 bb; a bot that stops stands up and another sits down.';
   Object.assign(shown, { hand: s.over ? s.hand : 0, n: 0, round: 0, board: 0, ended: s.over });
   seatPlates(s);
   s.seats.forEach((x, i) => { V.stack[i] = x.stack; showStack(i); });
   showHand(s.hand);
   showScore(s);
+  waitedAt = Date.now() - 1000 * (s.waited || 0);
+  showAIs(s);
   queue(s);
   ui();
 }
@@ -641,6 +711,13 @@ async function boot() {
   $('size-amount').onchange = () => size && setSize(size.c);
   addEventListener('keydown', onKey);
   $('resume').onclick = resume;
+  $('invite-close').onclick = () => { $('invite').hidden = true; };
+  $('invite-copy').onclick = async () => {
+    $('invite-text').select();
+    try { await navigator.clipboard.writeText($('invite-text').value); $('invite-copy').textContent = 'Copied'; }
+    catch { document.execCommand('copy'); $('invite-copy').textContent = 'Copied'; }
+  };
+  setInterval(() => { if (st && !st.over && playing() && !deciding()) showTurn(false); }, 1000);   // the wait for an AI, counting
   setInterval(idleCheck, 1000);
   setInterval(poll, POLL);
   if (document.hidden) sleep('This tab was in the background.');
