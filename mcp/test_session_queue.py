@@ -91,6 +91,7 @@ async def test_add_files_publishes_and_starts(sessionplan):
     assert await store.get("sessions", "s-1") == ix
     assert await store.get("session-secrets", "s-1") == {"secret": "5" * 64, "plan_sha": sha, "owner": ME}
     assert await store.get("account-sessions", ME) == {"ids": ["s-1"]}
+    assert await store.get("session-sweep", "open") == {"s-1": {"restarts": 0, "at": 1.0e9}}  # for the sweep
     (data, attrs), = pub.messages
     m = json.loads(data)
     assert attrs == {"session": "s-1", "plan_sha": sha}

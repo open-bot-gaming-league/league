@@ -37,6 +37,8 @@ with a durable backend, across restarts) is a JSON object filed under a
                       hand-log chunks filed, result, by session id
     account-sessions  an account's session ids, newest first, by account id
     (the last three: made by SessionQueue; filed into by session_worker.py, read by session_store.py)
+    session-sweep     the sessions not yet done or failed (one record, key "open"): added by
+                      SessionQueue, swept by session_sweep.py
 
 Bearer secrets (codes, tokens) are filed by their sha256, never in the
 clear, so a copy of the store is not a copy of anyone's tokens. (Registered
@@ -75,7 +77,7 @@ KINDS = (
     "ranked-tables", "account-ranked", "ranked-queue",
     "account-badges",
     "signin-allowlist",
-    "session-secrets", "sessions", "account-sessions",
+    "session-secrets", "sessions", "account-sessions", "session-sweep",
 )
 
 Record = dict[str, Any]

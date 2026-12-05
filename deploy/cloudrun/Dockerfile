@@ -90,8 +90,9 @@ COPY mcp/bots.py mcp/bot_web.py mcp/bot_files.py mcp/bot_files_gcs.py ./mcp/
 # set, and no deploy sets it; the server imports them either way.
 COPY mcp/session_dir.py mcp/session_web.py ./mcp/
 # Queuing sessions for the session job (mcp/session_queue.py): off unless
-# OBGL_SESSION_PLANS_TOPIC is set; the server imports it either way.
-COPY mcp/session_queue.py ./mcp/
+# OBGL_SESSION_PLANS_TOPIC is set; the server imports it either way. It
+# imports session_sweep.py for the open-sessions record the sweep reads.
+COPY mcp/session_queue.py mcp/session_sweep.py ./mcp/
 COPY mcp/sessions/ ./mcp/sessions/
 COPY --from=arenabuilder /out/botcheck ./arena/bin/botcheck
 COPY --from=arenabuilder /out/sessionplan ./arena/bin/sessionplan

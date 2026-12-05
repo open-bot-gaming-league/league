@@ -10,6 +10,7 @@ It then files, in one store transaction,
     store "sessions"          the session's index, {owner, state "queued",
                               plan, plan_sha, queued_at}
     store "account-sessions"  the owner's session ids, newest first
+    store "session-sweep"     the sessions open, for the sweep (session_sweep.py)
 
 publishes the plan message to the plans topic, and starts one execution
 of the session job (jobs.py). The plan message is one JSON object,
@@ -58,6 +59,7 @@ from typing import Any, Protocol
 import anyio.to_thread
 
 import jobs
+import session_sweep
 from oauth.store import AuthStore
 
 log = logging.getLogger("obgl.sessions")
@@ -213,14 +215,16 @@ class SessionQueue:
             raise RuntimeError(f"sessionplan answered for session {plan.get('session')!r}, owner {plan.get('owner')!r}")
         secret = self.secret()
         index = {"owner": owner, "state": "queued", "plan": plan, "plan_sha": plan_sha, "queued_at": self.clock()}
-        keys = [(SECRETS, sid), (SESSIONS, sid), (ACCOUNTS, owner)]
+        keys = [(SECRETS, sid), (SESSIONS, sid), (ACCOUNTS, owner), (session_sweep.KIND, session_sweep.OPEN)]
 
         def file(got):
             if got[(SESSIONS, sid)] is not None or got[(SECRETS, sid)] is not None:
                 raise QueueError(f"session {sid} is already queued")
             ids = (got[(ACCOUNTS, owner)] or {}).get("ids", [])
             return {(SECRETS, sid): {"secret": secret, "plan_sha": plan_sha, "owner": owner},
-                    (SESSIONS, sid): index, (ACCOUNTS, owner): {"ids": [sid, *ids]}}
+                    (SESSIONS, sid): index, (ACCOUNTS, owner): {"ids": [sid, *ids]},
+                    (session_sweep.KIND, session_sweep.OPEN): session_sweep.opened(got[(session_sweep.KIND, session_sweep.OPEN)],
+                                                                                  sid, index["queued_at"])}
 
         await self.store.transact(keys, file)
         message = json.dumps({"v": 1, "plan": plan, "secret": secret, "modules": modules, "data": data},
