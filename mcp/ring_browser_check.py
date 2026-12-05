@@ -305,7 +305,7 @@ def main():
             page.locator("#play").click()
             wait(lambda: page.evaluate("() => window.ring.idleMs()") == 300000, 5, "a played table's limit is not 5 minutes")
 
-        @step("FITS: playing, on the person's turn: from 1100x600 the table and the moves are on one screen, no scrolling, the moves wholly in view over the table's lower right; below it the moves are under the table; either way clear of every seat")
+        @step("FITS: playing, on the person's turn: from 1100x600 the table and the moves are on one screen, no scrolling, the moves wholly in view over the table's lower right; below it the moves are under the table; either way clear of every seat, and no button's label spilling out of it")
         def _():
             wait(lambda: page.locator("#actions button[data-key=F]").count() == 1, 5, "no Fold button at the person's decision")
             size = page.viewport_size
@@ -328,19 +328,20 @@ def main():
     lowerRight: d.left >= t.left + t.width / 2 && d.top >= t.top + t.height / 2 && d.right <= t.right + 0.5 && d.bottom <= t.bottom + 0.5,
     under: d.top >= t.bottom - 0.5,
     seats: [...document.querySelectorAll('.seat')].filter(s => meet(r(s), d)).map(s => s.querySelector('.n').textContent),
+    spills: [...document.querySelectorAll('#actions button')].filter(e => e.scrollWidth > e.clientWidth + 1).map(e => e.textContent.trim()),
   }; }""")
                     if SHOTS and (w, h) in ((1280, 720), (1920, 1080), (1024, 768)):
                         page.screenshot(path=os.path.join(SHOTS, f"ring-play-{w}x{h}.png"))
                     if (w, h) in DOCKS:
-                        want = {"docked": True, "scrolls": False, "dock": True, "moves": [], "table": True, "lowerRight": True, "under": False, "seats": []}
+                        want = {"docked": True, "scrolls": False, "dock": True, "moves": [], "table": True, "lowerRight": True, "under": False, "seats": [], "spills": []}
                         if got != want:
                             missed.append((w, h, {k: v for k, v in got.items() if v != want[k]}))
                     else:  # under the table: the page may scroll to them, but they cover nothing and none spills out
-                        got = {k: got[k] for k in ("docked", "under", "seats")} | {"moves": page.evaluate("""() => {
+                        got = {k: got[k] for k in ("docked", "under", "seats", "spills")} | {"moves": page.evaluate("""() => {
   const d = document.getElementById('dock').getBoundingClientRect();
   return [...document.querySelectorAll('#dock button, #dock input')].every(e => { const b = e.getBoundingClientRect();
     return b.width > 0 && b.left >= d.left - 0.5 && b.right <= d.right + 0.5 && b.right <= innerWidth + 0.5; }); }""")}
-                        if got != {"docked": False, "under": True, "seats": [], "moves": True}:
+                        if got != {"docked": False, "under": True, "seats": [], "spills": [], "moves": True}:
                             missed.append((w, h, got))
                 assert not missed, missed
             finally:

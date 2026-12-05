@@ -111,6 +111,7 @@ body.with-league-header #top .brand{display:none}
   #actions{gap:6px}
   #actions button{font-size:14px;padding:7px 4px;border-radius:8px;white-space:nowrap;min-width:0}
   #actions button.bet{font-size:clamp(11px,1.45cqw,14px)}  /* the wager on one line, smaller in the narrowest panel (from 1100 px) */
+  #actions button kbd{display:none}  /* no room for a key on each move: the keys are listed under the table */
   #detents{gap:4px}#detents button{padding:3px 2px;font-size:12px;white-space:nowrap}#detents kbd{display:none}
   #trackrow{gap:8px}#track,#size-range{height:26px}
   #size-amount{font-size:14px;width:64px;padding:4px 6px}
