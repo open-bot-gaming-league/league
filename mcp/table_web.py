@@ -69,7 +69,7 @@ from starlette.responses import FileResponse, HTMLResponse, JSONResponse, Redire
 
 import programs
 from oauth.provider import LeagueOAuthProvider, pkce_pair
-from league_header import SITE_FILES, SITE_PATH, SITE_STATIC, with_league_header
+from league_header import SITE_FILES, SITE_PATH, with_league_header
 from oauth.web import league_page
 from pages import render
 from programs import ProgramTokens
@@ -576,7 +576,7 @@ def register_table_routes(server: MCPServer, web: TableWeb) -> None:
         name = request.path_params["name"]
         if name not in SITE_FILES:
             return Response(b"", status_code=404)
-        return FileResponse(SITE_STATIC / name, headers={"Cache-Control": "no-cache"})
+        return FileResponse(SITE_FILES[name], headers={"Cache-Control": "no-cache"})
 
     server.custom_route(SITE_PATH + "/api/header", methods=["GET"])(web.header)
     server.custom_route(SITE_PATH + "/{name}", methods=["GET"])(site_file)

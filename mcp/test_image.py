@@ -40,11 +40,12 @@ def test_the_image_copies_every_module_the_server_and_the_job_import():
 
 def test_the_image_copies_the_files_the_pages_are_served_from():
     """The session pages (session_web.STATIC) and the league's header on
-    every page (league_header.SITE_STATIC) serve files from these folders:
+    every page (league_header.SITE_FILES, its mark from oauth/marks/) serve
+    files from these folders:
     one not copied is a page with no script."""
     with open(DOCKERFILE, encoding="utf-8") as f:
         copies = [l.split() for l in f if l.startswith("COPY ")]
-    for folder in ("sessions", "site"):
+    for folder in ("sessions", "site", "oauth"):
         assert ["COPY", f"mcp/{folder}/", f"./mcp/{folder}/"] in copies, folder
 
 

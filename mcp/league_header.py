@@ -1,7 +1,7 @@
 """The league's header: one component on every page of the site (the
 session pages, the six-seat table, the heads-up table). Its files are
 site/league.js and site/league.css (league.js says what it shows), served
-at /table/site/ (table_web.py). The session pages name them in their own
+at /table/site/ with the league's mark (o13.svg) (table_web.py). The session pages name them in their own
 HTML; the tables' pages are the Go tables' own, so the league's proxy adds
 them (with_league_header). Standard library only: the browser checks use
 it to serve the pages as the league does."""
@@ -10,7 +10,9 @@ from pathlib import Path
 
 SITE_PATH = "/table/site"
 SITE_STATIC = Path(__file__).parent / "site"
-SITE_FILES = ("league.js", "league.css")
+MARK = Path(__file__).parent / "oauth" / "marks" / "o13.svg"  # the league's mark (marks/README.md)
+# What /table/site/<name> serves, by name.
+SITE_FILES = {"league.js": SITE_STATIC / "league.js", "league.css": SITE_STATIC / "league.css", "o13.svg": MARK}
 
 
 def with_league_header(page: bytes, here: str) -> bytes:

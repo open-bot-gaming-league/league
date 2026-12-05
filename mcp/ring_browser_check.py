@@ -28,7 +28,8 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from league_header import SITE_FILES, SITE_PATH, SITE_STATIC, with_league_header  # noqa: E402
+from league_header import SITE_FILES, SITE_PATH, with_league_header  # noqa: E402
+from site_browser_check import header_keeps_focus, press_on_header  # noqa: E402
 
 
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "poker", "arena", "cmd", "ringtable", "static")
@@ -99,7 +100,7 @@ class Fake(BaseHTTPRequestHandler):
             return self.send(200, HEADER)
         if path.startswith(SITE_PATH + "/") and path[len(SITE_PATH) + 1:] in SITE_FILES:
             name = path[len(SITE_PATH) + 1:]
-            return self.send(200, (SITE_STATIC / name).read_bytes(), TYPES[os.path.splitext(name)[1]])
+            return self.send(200, SITE_FILES[name].read_bytes(), TYPES[os.path.splitext(name)[1]])
         if path == "/api/info":
             info = {"seats": 6, "smallBlind": 50, "bigBlind": 100, "buyIn": 20000, "hands": 100000, "pool": NAMES}
             return self.send(200, {**info, **({"mine": Fake.mine} if Fake.mine else {})})
@@ -328,6 +329,15 @@ def main():
                 page.set_viewport_size(size)
                 page.wait_for_timeout(400)
 
+        @step("HEADER-KEYS: at the person's decision, Enter, R, F, C, K and Space on a focused header link send no move")
+        def _():
+            wait(lambda: page.locator("#actions button[data-key=F]").count() == 1, 5, "no Fold button at the person's decision")
+            n = len(Fake.acts)
+            assert press_on_header(page) == "Heads-up table", "the header link did not keep the focus"
+            page.wait_for_timeout(500)
+            assert len(Fake.acts) == n, ("a key on the header sent a move", Fake.acts[n:])
+            assert page.locator("#actions button[data-key=F]").count() == 1, "the decision went away"
+
         @step("KEYS: asleep at the person's own decision, F, a focused Fold and Tab do nothing; awake, F folds")
         def _():
             wait(lambda: page.locator("#actions button[data-key=F]").count() == 1, 5, "no Fold button at the person's decision")
@@ -410,7 +420,7 @@ def main():
             # over those lines by their URL; nothing else may be logged.
             assert not unexpected(), unexpected()
 
-        @step("HEADER: the league's header heads the page: its nav (the six-seat table marked), who is signed in, Sign out; a long name shrinks, Sign out stays in view")
+        @step("HEADER: the league's header heads the page: its nav (the six-seat table marked), who is signed in, Sign out; a redraw keeps the focus; a long name shrinks, Sign out stays in view")
         def _():
             head = page.locator("header.league-header")
             wait(lambda: head.locator(".lg-who").count() == 1, 5, "no league header with who is signed in")
@@ -419,6 +429,8 @@ def main():
             got = page.evaluate("""() => { const h = document.querySelector('header.league-header').getBoundingClientRect(), t = document.getElementById('top').getBoundingClientRect();
   return { first: document.body.firstElementChild.matches('header.league-header'), above: h.bottom <= t.top + 0.5, brand: getComputedStyle(document.querySelector('#top .brand')).display }; }""")
             assert got == {"first": True, "above": True, "brand": "none"}, got
+            got = header_keeps_focus(page)
+            assert got == ["nav-ring", "latest", "+7 bb"], ("a header redraw lost the focus", got)
             got = page.evaluate("""(name) => { const w = document.querySelector('header.league-header .lg-who'); w.textContent = name;
   const b = document.getElementById('league-signout').getBoundingClientRect();
   return { inside: b.width > 0 && b.left >= 0 && b.right <= innerWidth, clipped: w.scrollWidth > w.clientWidth }; }""", 'Alexandria Catherine Montgomery-Williams of the Very Long Display Name')

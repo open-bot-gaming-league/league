@@ -14,7 +14,9 @@ header.league-header a { color: var(--lg-accent); text-decoration: none; }
 header.league-header a:hover { text-decoration: underline; }
 header.league-header .lg-brand { display: flex; align-items: center; gap: 10px; font-weight: 700; letter-spacing: .04em; color: var(--lg-text); }
 header.league-header .lg-brand:hover { text-decoration: none; }
-header.league-header .lg-mark { width: 28px; height: 28px; border-radius: 6px; background: var(--lg-accent); color: #001; display: grid; place-items: center; font-size: 13px; }
+header.league-header .lg-part { display: contents; }
+/* the league's mark, O13 (/table/site/o13.svg), in its gold */
+header.league-header .lg-mark { width: 28px; height: 28px; display: inline-block; background: #f3ce88; -webkit-mask: url(o13.svg) center/contain no-repeat; mask: url(o13.svg) center/contain no-repeat; }
 header.league-header nav { display: flex; gap: 16px; }
 header.league-header nav a.lg-here { color: var(--lg-text); font-weight: 600; }
 header.league-header .lg-stat { display: flex; flex-direction: column; line-height: 1.15; }

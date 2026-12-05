@@ -797,6 +797,7 @@ const setDrawer = open => {
 $('drawer-btn').onclick = () => setDrawer(!document.body.classList.contains('drawer'));
 $('scrim').onclick = () => setDrawer(false);
 document.addEventListener('keydown', e => {
+  if (e.target.closest && e.target.closest('#league-header')) return;   // the league's header: its keys are its own
   if (asleep) return;                             // behind the pause screen the table is not played
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   const el = e.target, k = e.key.toUpperCase();

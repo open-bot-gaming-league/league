@@ -479,7 +479,7 @@ async def test_the_league_header_is_served_to_every_page_and_says_who_is_signed_
             assert r.status_code == 401 and r.json()["signIn"].startswith("/table/signin")
             for name in league_header.SITE_FILES:
                 r = await http.get(f"/table/site/{name}")
-                assert r.status_code == 200 and r.content == (league_header.SITE_STATIC / name).read_bytes(), name
+                assert r.status_code == 200 and r.content == league_header.SITE_FILES[name].read_bytes(), name
             for path in ("/table/site/table_web.py", "/table/site/%2E%2E%2Ftable_web.py", "/table/site/league.html"):
                 assert (await http.get(path)).status_code == 404, path
         async with site.browser(USER_A) as browser:

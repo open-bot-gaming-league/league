@@ -24,6 +24,39 @@ def header(page):
            latest: (h.querySelector('#league-latest a') || {}).getAttribute ? h.querySelector('#league-latest a').getAttribute('href') : null }; }""")
 
 
+# Keys pressed on a focused header link, as the tables' key handlers see them
+# (dispatched, so Enter does not also leave the page).
+HEADER_KEYS = ["Enter", "r", "f", "c", "k", " "]
+
+
+def press_on_header(page):
+    """Focuses the header's last nav link and sends it HEADER_KEYS; returns the
+    focused link's text."""
+    return page.evaluate("""keys => { const a = [...document.querySelectorAll('header.league-header nav a')].pop();
+  a.focus();
+  for (const key of keys) a.dispatchEvent(new KeyboardEvent('keydown', {key, bubbles: true, cancelable: true}));
+  return document.activeElement === a ? a.textContent : null; }""", HEADER_KEYS)
+
+
+def header_keeps_focus(page):
+    """Redraws the header's stats twice (a session page hands its list on with
+    obgl:sessions) with a nav link, then the latest session link, focused:
+    returns the data-key focused after each redraw."""
+    return page.evaluate("""() => {
+  const h = document.querySelector('header.league-header');
+  const list = net => ({sessions: [{id: 'focus-check', state: 'done', started: new Date().toISOString(), hands: 100, net_bb: net, hz: 0, progress: 1}]});
+  const send = net => dispatchEvent(new CustomEvent('obgl:sessions', {detail: list(net)}));
+  const got = [];
+  send(5);
+  h.querySelector('nav a').focus();
+  send(6);
+  got.push(document.activeElement.getAttribute('data-key'));
+  h.querySelector('[data-key=latest]').focus();
+  send(7);
+  got.push(document.activeElement.getAttribute('data-key'), h.querySelector('[data-key=latest]').textContent);
+  return got; }""")
+
+
 def main():
     from playwright.sync_api import sync_playwright
 
@@ -52,6 +85,10 @@ def main():
                     "nav": [["Sessions", "/table/sessions/", True], ["Six-seat table", "/table/ring/", False],
                             ["Heads-up table", "/table/", False]]}
             assert got == want, got
+            # The league's mark, O13, served beside the header and drawn by it.
+            mark = page.evaluate("""async () => { const m = getComputedStyle(document.querySelector('header.league-header .lg-mark'));
+  const r = await fetch('/table/site/o13.svg'); return [(m.maskImage || m.webkitMaskImage).includes('/table/site/o13.svg'), r.status, (await r.text()).startsWith('<svg')]; }""")
+            assert mark == [True, 200, True], mark
             if shots:
                 page.screenshot(path=os.path.join(shots, "sessions-1280.png"))
 

@@ -9,7 +9,8 @@ on stdout ("OK ..." or "FAIL ..."):
 
     PLAY             sign in at /table/ (GitHub): the account's table; its score is the server's; play one hand
                      by clicking, check the score counts it and the history has it; the league's header heads
-                     the page (the heads-up table marked, who is signed in, Sign out)
+                     the page (the heads-up table marked, who is signed in, Sign out); a header redraw keeps
+                     the focus, and keys on a focused header link send no move
     SIZER            at 1280 wide, on a decision with a range of sizes: the detents are the spot's (Min, its sizes
                      as the model prices them, All-in), evenly spaced on the track; a detent button, a slider
                      near a detent (snap) and between two (free, 0.5 bb steps), the bb box (typed, kept to
@@ -64,6 +65,9 @@ import sys
 import time
 
 from playwright.sync_api import sync_playwright
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from site_browser_check import header_keeps_focus, press_on_header  # noqa: E402
 
 BASE = sys.argv[1].rstrip("/")
 SHOTS = sys.argv[2] if len(sys.argv) > 2 else None
@@ -533,6 +537,15 @@ def main():
                     assert page.locator("header.league-header nav a.lg-here").inner_text() == "Heads-up table"
                     assert page.locator("header.league-header .lg-who").inner_text() == "alice" and page.locator("#league-signout").is_visible()
                     assert within_viewport(page, "header.league-header"), "the league's header is not wholly in view"
+                    kept = header_keeps_focus(page)
+                    assert kept[0].startswith("nav-") and kept[1:] == ["latest", "+7 bb"], ("a header redraw lost the focus", kept)
+                    # Keys on a focused header link are the header's: at the person's decision, no move goes.
+                    page.wait_for_selector("#actions button[data-key=F]:not([disabled])", timeout=10000)
+                    moves = []
+                    page.on("request", lambda r: moves.append(r.url) if r.method == "POST" and r.url.endswith("/api/act") else None)
+                    assert press_on_header(page) == "Heads-up table", "the header link did not keep the focus"
+                    page.wait_for_timeout(500)
+                    assert not moves, ("a key on the header sent a move", moves)
                     before = check_score(page)[0]
                     hand = play_hand(page)
                     assert check_score(page)[0] == before + 1, "the score did not count the hand just played"

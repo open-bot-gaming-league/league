@@ -1,6 +1,6 @@
 // The league's header: the same on every page of the site (the session
 // pages, the six-seat table, the heads-up table). Served by the league
-// (site_web.py) at /table/site/league.js; the table pages get it from the
+// (table_web.py) at /table/site/league.js; the table pages get it from the
 // league's proxy, which adds it to their <head>, so the tables' own pages
 // stay the league's guests and know nothing of it.
 //
@@ -10,6 +10,8 @@
 // pages, the six-seat table when it has one, the heads-up table), the
 // account's last 7 days and latest session (from the session list), who is
 // signed in, and Sign out. The script tag's data-here names the page it is on.
+// Keys pressed on it are its own: the tables' key handlers leave them alone.
+// Sessions and the stats show only where the league has session pages.
 (function () {
   "use strict";
   var SITE = "/table/site/api/header";
@@ -41,34 +43,51 @@
     var net = recent.reduce(function (a, s) { return a + s.net_bb; }, 0);
     var live = rows.filter(playing)[0];
     var latest = live
-      ? '<a class="lg-live" href="' + SESSIONS + "/" + encodeURIComponent(live.id) + '"><span class="lg-dot"></span>' +
+      ? '<a class="lg-live" data-key="latest" href="' + SESSIONS + "/" + encodeURIComponent(live.id) + '"><span class="lg-dot"></span>' +
         num(live.hands) + " hands \u00B7 " + num(live.hz) + " Hz \u00B7 " + Math.round(100 * live.progress) + "%</a>"
-      : rows.length ? '<a class="' + cls(rows[0].net_bb) + '" href="' + SESSIONS + "/" + encodeURIComponent(rows[0].id) + '">' +
+      : rows.length ? '<a data-key="latest" class="' + cls(rows[0].net_bb) + '" href="' + SESSIONS + "/" + encodeURIComponent(rows[0].id) + '">' +
         signed(rows[0].net_bb) + " bb</a>" : "\u2014";
     return '<div class="lg-stat"><span class="lg-k">7-day bb/100</span><span class="lg-v">' +
       (hands ? '<span class="' + cls(net) + '">' + signed(net / hands * 100, 1) + "</span>" : "\u2014") + "</span></div>" +
       '<div class="lg-stat"><span class="lg-k">Latest session</span><span class="lg-v" id="league-latest">' + latest + "</span></div>";
   }
 
+  // The header is built once; each part is redrawn only when its text
+  // changes, and a control that had the keyboard's focus has it again after
+  // (a redraw replaces the part's nodes).
+  var PARTS = ["brand", "nav", "stats", "me"];
+  function build() {
+    head = document.createElement("header");
+    head.className = "league-header";
+    head.id = "league-header";
+    head.innerHTML = PARTS.map(function (p) {
+      return (p === "me" ? '<span class="lg-spacer"></span>' : "") + '<span class="lg-part" data-part="' + p + '"></span>';
+    }).join("");
+    document.body.insertBefore(head, document.body.firstChild);
+    document.body.classList.add("with-league-header");
+  }
+  function put(part, html) {
+    var el = head.querySelector('[data-part="' + part + '"]');
+    if (el.dataset.drawn === html) return;
+    var had = document.activeElement, key = had && el.contains(had) ? had.getAttribute("data-key") : null;
+    el.innerHTML = html;
+    el.dataset.drawn = html;
+    var again = key && el.querySelector('[data-key="' + key + '"]');
+    if (again) again.focus();
+  }
+
   function draw() {
-    if (!head) {
-      head = document.createElement("header");
-      head.className = "league-header";
-      head.id = "league-header";
-      document.body.insertBefore(head, document.body.firstChild);
-      document.body.classList.add("with-league-header");
-    }
+    if (!head) build();
     var nav = site ? site.nav : {};
     var who = site && site.account ? site.account.name : "";
-    var html = '<a class="lg-brand" href="' + (nav.sessions ? SESSIONS + "/" : "/table/") + '"><span class="lg-mark">OB</span><span class="lg-name">OBGL</span></a>' +
-      "<nav>" + (nav.sessions ? link("sessions", SESSIONS + "/", "Sessions") : "") +
+    put("brand", '<a class="lg-brand" data-key="brand" href="' + (nav.sessions ? SESSIONS + "/" : "/table/") + '">' +
+      '<span class="lg-mark" aria-hidden="true"></span><span class="lg-name">OBGL</span></a>');
+    put("nav", "<nav>" + (nav.sessions ? link("sessions", SESSIONS + "/", "Sessions") : "") +
       (nav.ring ? link("ring", "/table/ring/", 'Six-seat<span class="lg-long"> table</span>') : "") +
-      link("hu", "/table/", 'Heads-up<span class="lg-long"> table</span>') + "</nav>" +
-      (list ? stats(list.sessions) : "") +
-      '<span class="lg-spacer"></span>' +
-      (site ? '<span class="lg-who" title="' + esc(who) + '">' + esc(who) + "</span>" +
-        '<button type="button" id="league-signout" data-href="' + esc(site.signOut) + '">Sign out</button>' : "");
-    if (head.dataset.drawn !== html) { head.innerHTML = html; head.dataset.drawn = html; }
+      link("hu", "/table/", 'Heads-up<span class="lg-long"> table</span>') + "</nav>");
+    put("stats", list ? stats(list.sessions) : "");
+    put("me", site ? '<span class="lg-who" title="' + esc(who) + '">' + esc(who) + "</span>" +
+      '<button type="button" id="league-signout" data-key="signout" data-href="' + esc(site.signOut) + '">Sign out</button>' : "");
   }
 
   function get(path) {

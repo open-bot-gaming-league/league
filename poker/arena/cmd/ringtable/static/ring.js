@@ -552,6 +552,7 @@ function toDetent(dir) {                          // the next detent up or down 
 // Space pauses between hands; on your turn F folds, C checks or calls, R or Enter bets the size shown, 1-6 pick
 // a size, the arrows move it a small blind (two with Shift), Page Up and Down move it a detent.
 function onKey(e) {
+  if (e.target.closest && e.target.closest('#league-header')) return;   // the league's header: its keys are its own
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   const el = e.target, k = e.key.toUpperCase();
   if (el.tagName === 'INPUT' && el.type === 'number') {          // the box takes its own keys; Enter in it bets
