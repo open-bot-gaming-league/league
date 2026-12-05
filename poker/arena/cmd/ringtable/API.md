@@ -12,6 +12,11 @@ Amounts are chips: the blinds are 50/100, so 100 chips are a big blind.
 Chairs are numbered 0 to 5 clockwise; the button moves one chair a hand.
 Cards are two characters, rank then suit: `As`, `Td`, `2c`.
 
+The page's address names its table: `?table=ID` opens that table (a closed
+one gets a new table), and the page keeps the parameter on the table it
+shows, so the address is a link to it. Behind the league's sign-in (a 401
+with `signIn`) the page signs in and comes back to the same address.
+
 | request | body or query | answer |
 |---|---|---|
 | `GET api/info` | | `{seats, smallBlind, bigBlind, buyIn, hands, pool, mine}`: `hands` is the most a table plays; `pool` the bots' names; `mine`, for an owner, the id of their table to play at, left out if they have none. |

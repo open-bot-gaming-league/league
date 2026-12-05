@@ -57,7 +57,7 @@ import math
 import secrets
 from collections.abc import Callable
 from typing import Any
-from urllib.parse import quote, urlencode
+from urllib.parse import quote, unquote, urlencode
 
 import anyio.to_thread
 from mcp.server.mcpserver import MCPServer
@@ -78,6 +78,8 @@ ACCESS_COOKIE = "obgl_table_at"
 REFRESH_COOKIE = "obgl_table_rt"
 SIGNIN_COOKIE = "obgl_table_signin"
 COOKIE_PATH = "/table"
+# The longest place sign-in returns a browser to (a table link with its query).
+NEXT_MAX = 2048
 ASSETS = ("table.js", "table.css", "cardmotion.js")
 SIGNIN_TTL = 10 * 60
 REFRESH_MAX_AGE = 30 * 24 * 60 * 60
@@ -103,10 +105,21 @@ class ApiError(Exception):
 
 
 def _safe_next(path: str | None) -> str:
-    """Only a path on the table: no open redirect."""
-    if path and path.startswith(COOKIE_PATH + "/") and not path.startswith("//") and "\\" not in path:
+    """Only a path on the table, with its query and fragment if it has
+    them: no open redirect, no . or .. segment (plain or %-encoded: the
+    browser would resolve them off /table/), no control characters, nothing over NEXT_MAX
+    characters (it rides in a cookie). Anything else is the table."""
+    if (path and len(path) <= NEXT_MAX and path.startswith(COOKIE_PATH + "/") and not path.startswith("//")
+            and "\\" not in path and not any(ord(ch) < 0x20 or ord(ch) == 0x7f for ch in path)
+            and not {".", ".."} & set(unquote(path.split("?", 1)[0].split("#", 1)[0]).split("/"))):
         return path
     return COOKIE_PATH + "/"
+
+
+def _here(request: Request) -> str:
+    """The path and query the browser asked for: where sign-in returns it."""
+    q = request.url.query
+    return request.url.path + ("?" + q if q else "")
 
 
 def _b64(obj: dict) -> str:
@@ -293,7 +306,7 @@ class TableWeb:
     async def page(self, request: Request) -> Response:
         account, fresh = await self.signed_in(request)
         if account is None:
-            return RedirectResponse(self.signin_url(request.url.path), status_code=303, headers={"Cache-Control": "no-store"})
+            return RedirectResponse(self.signin_url(_here(request)), status_code=303, headers={"Cache-Control": "no-store"})
         return self._finish(Response(await self._page_html(), media_type="text/html; charset=utf-8", headers=_PAGE_HEADERS), fresh)
 
     async def old_watch_link(self, request: Request) -> Response:  # noqa: ARG002
@@ -592,7 +605,7 @@ class RingWeb:
     async def page(self, request: Request) -> Response:
         account, fresh = await self.web.signed_in(request)
         if account is None:
-            return RedirectResponse(self.web.signin_url(RING_PATH + "/"), status_code=303,
+            return RedirectResponse(self.web.signin_url(_here(request)), status_code=303,
                                     headers={"Cache-Control": "no-store"})
         status, _, body = await anyio.to_thread.run_sync(lambda: self.client.asset(""))
         if status != 200:

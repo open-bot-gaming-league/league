@@ -24,6 +24,7 @@ import pytest
 
 import oauth_testing as ot
 from conftest import USER_A, USER_B
+import table_web
 from table_client import TableClient
 
 
@@ -354,6 +355,28 @@ async def test_the_table_needs_sign_in_but_its_files_do_not(site):
         r = await http.get("/table/signin", params={"next": "https://evil.example/"})
         assert r.status_code == 303
         assert "evil" not in r.cookies.get("obgl_table_signin", "")
+
+
+@pytest.mark.asyncio
+async def test_a_table_link_comes_back_whole_after_sign_in(site):
+    """Any link to the table, its query included, is where sign-in returns
+    the browser: not the bare table, and never off the table."""
+    link = "/table/?session=abc&speed=2"
+    async with httpx2.AsyncClient(base_url=site.base, timeout=30) as http:
+        r = await http.get(link)
+        assert r.status_code == 303
+        loc = urlparse(r.headers["location"])
+        assert loc.path == "/table/signin" and parse_qs(loc.query)["next"] == [link], r.headers["location"]
+        site.fake.userinfo = USER_A
+        assert await ot.table_sign_in(http, site.base, "github", next_path=link) == link
+        # The page's own sign-in may carry the fragment too (the browser keeps it there).
+        http.cookies.clear()
+        assert await ot.table_sign_in(http, site.base, "github", next_path=link + "#speed=4") == link + "#speed=4"
+    # What is not a path on the table, or is too long to carry, is the table.
+    for bad in ("https://evil.example/table/", "//evil.example/", "/tablex/", "/table/\\evil", "/table/\r\nX: y",
+                "/table/?" + "a" * 3000, None, "", "/table/..//evil", "/table/%2e%2e/x", "/table/./", "/table/a/%2E%2E/b"):
+        assert table_web._safe_next(bad) == "/table/", bad
+    assert table_web._safe_next("/table/ring/?table=0123abcd") == "/table/ring/?table=0123abcd"
 
 
 @pytest.mark.asyncio

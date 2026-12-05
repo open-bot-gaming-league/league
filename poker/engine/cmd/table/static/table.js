@@ -494,7 +494,7 @@ async function call(method, path, body) {
   return data;
 }
 const enc = encodeURIComponent;
-function signIn() { location.assign('signin?next=' + enc(location.pathname)); }
+function signIn() { location.assign('signin?next=' + enc(location.pathname + location.search + location.hash)); }   // back to this very link
 function clearTable() {
   M.skip();
   for (const sp of [...M.sprites]) M.remove(sp);

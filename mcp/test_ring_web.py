@@ -11,7 +11,7 @@ import os
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.parse import parse_qs, urlencode, urlparse, urlsplit
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -370,3 +370,16 @@ async def test_the_agents_move_is_for_the_table_it_saw(ring_site):
         s = _payload(await mcp.call_tool("ring_next", {}))  # deals the table there is now, named
         assert s["table"] == newer and s["hand"] == 1
         assert FakeRing.seen[-1][2]["table"] == newer
+
+
+@pytest.mark.asyncio
+async def test_a_ring_table_link_comes_back_whole_after_sign_in(ring_site):
+    link = "/table/ring/?table=0123abcd"
+    async with httpx2.AsyncClient(base_url=ring_site.base, timeout=30) as http:
+        r = await http.get(link)
+        assert r.status_code == 303
+        loc = urlparse(r.headers["location"])
+        assert loc.path == "/table/signin" and parse_qs(loc.query)["next"] == [link], r.headers["location"]
+        assert await ot.table_sign_in(http, ring_site.base, "github", next_path=link) == link
+        page = await http.get(link)
+        assert page.status_code == 200 and '<base href="/table/ring/">' in page.text

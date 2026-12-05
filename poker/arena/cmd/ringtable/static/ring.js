@@ -34,9 +34,26 @@ const signed = c => (c > 0 ? '+' : c < 0 ? '\u2212' : '') + bb(Math.abs(c));
 async function call(method, path, body) {
   const r = await fetch(path, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
   const j = await r.json().catch(() => ({ error: r.statusText }));
-  if (!r.ok) { const e = new Error(j.error || r.statusText); e.status = r.status; throw e; }
+  if (!r.ok) {
+    if (r.status === 401 && j.signIn) signIn(j.signIn);
+    const e = new Error(j.error || r.statusText); e.status = r.status; throw e;
+  }
   return j;
 }
+// Behind the league's sign-in: sign in, then come back to this very link (its ?table= included).
+function signIn(url) {
+  const u = new URL(url, location.href);
+  u.searchParams.set('next', location.pathname + location.search + location.hash);
+  location.assign(u.href);
+}
+// The table this page shows, remembered here and in the address: the address is a link to it.
+function useTable(id) {
+  tableId = id; localStorage.setItem('ringtable', id);
+  const u = new URL(location.href);
+  u.searchParams.set('table', id);
+  history.replaceState(null, '', u.href);
+}
+const stateOf = id => call('GET', 'api/state?table=' + encodeURIComponent(id));
 
 /* ---------- layout ---------- */
 function layout() {
@@ -325,7 +342,7 @@ async function send(path, body) {                // a request that moves the tab
   try {
     take(await call('POST', path, { table: tableId, ...body }));
   } catch (e) {
-    if (e.status === 409) take(await call('GET', 'api/state?table=' + tableId));   // another page moved it on
+    if (e.status === 409) take(await stateOf(tableId));   // another page moved it on
     else if (e.status === 404) other = (playing() && await mine()) || await newTable(playing());
     else { console.error(e); paused = true; showPaused(); $('turn').textContent = e.message; }
   } finally { asking = false; }
@@ -345,7 +362,7 @@ const POLL = 2000;
 async function poll() {
   if (asleep || !playing() || asking || switching || M.busy || !(st.legal || st.over && paused)) return;
   let s = null;
-  try { s = await call('GET', 'api/state?table=' + tableId); } catch (e) {
+  try { s = await stateOf(tableId); } catch (e) {
     if (e.status !== 404) return;
     try { s = await mine(); } catch { return; }   // the next poll tries again
     if (s && !asleep && !asking && !switching) adopt(s);
@@ -357,7 +374,7 @@ async function poll() {
 async function mine() {                           // the user's table to play at, if they have one
   const id = (await call('GET', 'api/info')).mine;
   if (!id) return null;
-  try { return await call('GET', 'api/state?table=' + id); } catch (e) { if (e.status === 404) return null; throw e; }
+  try { return await stateOf(id); } catch (e) { if (e.status === 404) return null; throw e; }
 }
 // Another table in place of this one (the user, or their agent, opened a new one): shown as it stands, and
 // dealt on from there as any table is, unless paused or asleep. Shown alone, a table between hands would wait.
@@ -551,14 +568,13 @@ function onKey(e) {
 /* ---------- a table ---------- */
 async function newTable(play) {
   const s = await call('POST', 'api/new', play ? { play: true } : {});
-  tableId = s.table; localStorage.setItem('ringtable', tableId);
   $('log').innerHTML = '';
   return s;
 }
 function show(s) {                                // a table as it stands: its seats, and a hand in play from its deal
   clearHand();
   st = s;
-  tableId = s.table; localStorage.setItem('ringtable', tableId);
+  useTable(s.table);
   document.body.classList.toggle('playing', playing());
   $('note').textContent = playing()
     ? 'You sit at the bottom; the other five seats are bots. You see your own cards, and the others\u2019 only at a showdown. A seat with no chips buys in again for 200 bb.'
@@ -592,10 +608,11 @@ async function boot() {
   M.start();
   M.onIdle = idle;
   info = await call('GET', 'api/info');
-  tableId = localStorage.getItem('ringtable');
+  // A link's ?table= first, else the table this browser had; one that has closed gets a new table.
+  const want = new URLSearchParams(location.search).get('table') || localStorage.getItem('ringtable');
   let s = null;
-  if (tableId) {
-    try { s = await call('GET', 'api/state?table=' + tableId); } catch (e) { if (e.status !== 404) throw e; }
+  if (want) {
+    try { s = await stateOf(want); } catch (e) { if (e.status !== 404 && e.status !== 400) throw e; }
   }
   show(s || await mine() || await newTable(false));
   $('pause').onclick = togglePause;
