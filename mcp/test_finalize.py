@@ -220,6 +220,29 @@ async def test_a_checking_submission_the_writer_before_transactions_left_off_the
     assert done["state"] == "finalized" and done["table"] == table_id(sid) and await ranked.queue() == [table_id(sid)]
 
 
+class Transacting(MemoryStore):
+    """A store that counts its transactions."""
+
+    transactions = 0
+
+    async def transact(self, keys, change):
+        self.transactions += 1
+        return await super().transact(keys, change)
+
+
+@pytest.mark.asyncio
+async def test_polling_a_queued_submission_takes_no_part_in_a_transaction(tmp_path):
+    """A coach polls a submission being checked every few seconds: while
+    it is on the finalize queue a poll reads the queue and no more, so
+    polls never contend for the queue's one record with the runner."""
+    store = Transacting()
+    bots, _, _ = _league(tmp_path, store=store)
+    sid = await _asked(bots, ALICE)
+    asked = store.transactions
+    for _ in range(3):
+        assert (await bots.status(ALICE, sid))["state"] == "checking"
+    assert store.transactions == asked and await bots.queue.submissions() == [sid]
+
 @pytest.mark.asyncio
 async def test_a_rejected_submission_leaves_no_version_and_no_table(tmp_path):
     bots, ranked, _ = _league(tmp_path)

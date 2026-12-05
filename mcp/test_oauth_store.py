@@ -239,10 +239,11 @@ async def test_file_store_transact_is_all_or_nothing_when_the_file_cannot_be_wri
 async def test_eight_concurrent_transactions_none_lost(open_store):
     """Eight transactions at once, each appending to two records, over
     four store instances where the backend is shared: every append lands
-    in both, in the same order (Firestore runs a refused commit again).
-    Eight, not twenty: Firestore holds a transaction's reads under a lock,
-    and at twenty at once on two documents the emulator's lock timeouts use
-    up TRANSACT_ATTEMPTS (our writers are the server and two jobs)."""
+    in both, in the same order (Firestore runs a refused commit again, and
+    transact() starts over one that gave up). Eight, not more: Firestore
+    holds a transaction's reads under a lock, and at twenty at once on two
+    documents the emulator's lock timeouts make it slow (our writers are
+    the server and two jobs)."""
     first = open_store()
     if isinstance(first, FileStore):
         pytest.skip("a file store is one process's")
@@ -310,6 +311,72 @@ async def test_firestore_rejects_keys_that_are_not_document_ids(fs):
             await fs.get("clients", bad)
     await fs.put("accounts", "github:4242", {"ok": True})  # what real keys look like
     assert await fs.get("accounts", "github:4242") == {"ok": True}
+
+
+@firestore_only
+@pytest.mark.asyncio
+@pytest.mark.parametrize("where", ["commit", "body"])
+async def test_firestore_transact_starts_over_when_it_gives_up(fs, monkeypatch, where):
+    """Contention the client gives up on, in both shapes it comes in: a
+    commit refused TRANSACT_ATTEMPTS times (the client's ValueError
+    wrapping Aborted), or Aborted inside the transaction's body, as a read refused under
+    the lock is (raised as is). transact()
+    runs the whole transaction again; what it files lands once."""
+    from google.api_core import exceptions
+    from google.cloud.firestore_v1.async_transaction import AsyncTransaction
+    import oauth.store
+
+    monkeypatch.setattr(oauth.store, "TRANSACT_ATTEMPTS", 2)
+    refusals = [3]  # commit: two refused (a give-up), then one more in the next transaction
+    if where == "commit":
+        commit = AsyncTransaction._commit
+
+        async def refused(self):
+            if refusals[0]:
+                refusals[0] -= 1
+                raise exceptions.Aborted("contention")
+            return await commit(self)
+
+        monkeypatch.setattr(AsyncTransaction, "_commit", refused)
+    else:
+        refusals[0] = 1
+        write = FirestoreStore._write
+
+        def aborted(transaction, ref, body):
+            if refusals[0]:
+                refusals[0] -= 1
+                raise exceptions.Aborted("Transaction lock timeout")
+            write(transaction, ref, body)
+
+        monkeypatch.setattr(FirestoreStore, "_write", staticmethod(aborted))
+    runs = []
+
+    def append(r):
+        runs.append(1)
+        return {k: {"items": [*(r[k] or {"items": []})["items"], 1]} for k in (A, B)}
+
+    await fs.transact([A, B], append)
+    assert refusals == [0]
+    # Commit: at least four runs (two refused, the give-up, one more refused,
+    # then the one that lands). Can be more: a refusal faked here leaves the
+    # emulator's transaction open with its reads locked, so the next tries
+    # can meet a lock timeout (Aborted) until it lapses: started over too.
+    assert len(runs) >= 4 if where == "commit" else len(runs) == 2
+    assert await fs.get(*A) == await fs.get(*B) == {"items": [1]}
+
+
+@firestore_only
+@pytest.mark.asyncio
+async def test_firestore_transact_does_not_start_over_on_a_refusal_that_is_not_contention(fs):
+    runs = []
+
+    def unread(r):
+        runs.append(1)
+        return {("accounts", "github:other"): {"x": 1}}
+
+    with pytest.raises(ValueError):
+        await fs.transact([A], unread)
+    assert runs == [1]
 
 
 @firestore_only

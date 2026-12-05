@@ -330,7 +330,10 @@ class Bots:
                         return None
                     return {FINALIZE_QUEUE: {**q, "submissions": [*q["submissions"], sid]}}
 
-                if await self.store.transact([("bot-submissions", sid), FINALIZE_QUEUE], requeue):
+                # A plain read first: a poll takes part in a transaction (and its
+                # contention) only for a submission missing from the queue.
+                if (sid not in await self.queue.submissions()
+                        and await self.store.transact([("bot-submissions", sid), FINALIZE_QUEUE], requeue)):
                     await self.queue.added()
                 else:
                     await self.queue.kick()

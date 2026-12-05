@@ -55,6 +55,7 @@ import copy
 import datetime
 import json
 import os
+import random
 import tempfile
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -344,7 +345,14 @@ class FirestoreStore:
                        change: Callable[[dict[Key, Record | None]], Mapping[Key, Record] | None]) -> Mapping[Key, Record]:
         """A Firestore transaction: every record read in it, then the writes,
         committed together; if another writer changed a record read since,
-        the commit is refused and it runs again (up to TRANSACT_ATTEMPTS)."""
+        the commit is refused and it runs again (up to TRANSACT_ATTEMPTS).
+        A transaction that gives up under contention (Aborted, or the
+        client's ValueError wrapping one after TRANSACT_ATTEMPTS) starts
+        over after a short random pause, without limit, as update() does:
+        contention ends, and a give-up raised to a caller is a 500 or a
+        poll that fails."""
+        from google.api_core import exceptions
+
         refs = {k: self._doc(*k) for k in keys}
         filed: dict[Key, Record] = {}
 
@@ -357,8 +365,17 @@ class FirestoreStore:
             filed.clear()
             filed.update(writes)
 
-        await run(self._db().transaction(max_attempts=TRANSACT_ATTEMPTS))
-        return filed
+        tries = 0
+        while True:
+            try:
+                await run(self._db().transaction(max_attempts=TRANSACT_ATTEMPTS))
+            except (exceptions.Aborted, ValueError) as e:
+                if not isinstance(e, exceptions.Aborted) and not isinstance(e.__cause__, exceptions.Aborted):
+                    raise  # not contention: change() refused, or a write it didn't read
+                tries += 1
+                await asyncio.sleep(random.uniform(0, min(TRANSACT_PAUSE_MAX, TRANSACT_PAUSE * 2 ** tries)))
+                continue
+            return filed
 
     @staticmethod
     def _write(transaction, ref, body: dict[str, Any]) -> None:
@@ -394,7 +411,9 @@ class FirestoreStore:
             return value
 
 
-TRANSACT_ATTEMPTS = 20  # a Firestore transaction's tries under contention before it gives up (raises)
+TRANSACT_ATTEMPTS = 20  # a Firestore transaction's tries under contention before it gives up (then transact() starts it over)
+TRANSACT_PAUSE = 0.02  # s: transact()'s first pause before starting over, at random up to this, doubling
+TRANSACT_PAUSE_MAX = 1.0  # s: and its longest
 
 
 def _adc_project() -> str | None:
