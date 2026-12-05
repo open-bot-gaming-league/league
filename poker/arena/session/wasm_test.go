@@ -31,7 +31,7 @@ func program(t *testing.T, name string) *arena.Program {
 		wasm, err = wasmtime.Wat2Wasm(wat)
 	} else {
 		dir := "../guests/" + name
-		if name == "fuelburn" || name == "recurse" || name == "seats" {
+		if name == "fuelburn" || name == "recurse" || name == "seats" || name == "steady" {
 			dir = "../testdata/guests/" + name
 		}
 		wasm, err = Build(dir)
@@ -184,5 +184,36 @@ func TestDefaultBuildIsHeadsUp(t *testing.T) {
 	defer b.Close()
 	if f := b.Fault(); f == nil || f.Kind != arena.FaultABI {
 		t.Fatalf("a default build at a ring: fault %v", f)
+	}
+}
+
+// A ring seat gains the Lightweight class's fuel at each decision: a bot
+// that spends 60 million on every one plays on at a ring seat, and runs
+// dry under the arena's default 20 million.
+func TestRingSeatFuel(t *testing.T) {
+	p := program(t, "steady")
+	ring := seats(t, "steady", "steady", "steady", "steady", "steady", "steady")
+	res, err := Play(Config{Seed: 3, Players: ring, HandCap: 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range res.Entries {
+		if e.Fault != nil {
+			t.Fatalf("chair %d at a ring seat: %v", e.Chair, e.Fault)
+		}
+	}
+	lean, err := p.Start(arena.Config{Ring: true, Limits: arena.Limits{StartFuel: StartFuel, StartTimeout: StartTimeout}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lean.Close()
+	ps := seats(t, "steady", "steady", "steady", "steady", "steady")
+	ps = append(ps, lean)
+	res, err = Play(Config{Seed: 3, Players: ps, Challenger: 5, HandCap: 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f := res.Entries[5].Fault; f == nil || f.Kind != arena.FaultMatchFuel {
+		t.Fatalf("at the default fuel: %v", f)
 	}
 }
