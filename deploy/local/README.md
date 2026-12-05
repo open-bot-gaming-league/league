@@ -122,3 +122,12 @@ manifest.
   passes it. A sha whose Dockerfile has no such `ARG` (before the /version commit) has no
   `/version` route either, and image.py says so.
 - `served.json` is the repo's example file; the deployed image's matches it when the image was built from the same sha (see the manifest).
+
+## Emulators (sessions through Pub/Sub)
+
+`emulators.sh start|env|smoke|stop` runs the local stand-ins for the cloud services a session goes
+through: the Pub/Sub and Firestore emulators (the firebase CLI's; they need Java) and fake-gcs-server for
+Cloud Storage, all on 127.0.0.1, for a `demo-` project only (no Google account, no gcloud). `start`
+prints the env to use (`PUBSUB_EMULATOR_HOST`, `FIRESTORE_EMULATOR_HOST`, `STORAGE_EMULATOR_HOST`,
+`GOOGLE_CLOUD_PROJECT`); `smoke` publishes, pulls and acks a message and puts and gets an object. The
+first start downloads the Pub/Sub emulator into the firebase CLI's cache.
