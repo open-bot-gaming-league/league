@@ -18,13 +18,16 @@
 #   OBGL_EMU_DIR       where the config, logs and pids go (default: $TMPDIR/obgl-emulators)
 #   OBGL_EMU_PROJECT   the project id the emulators answer for (default: demo-obgl;
 #                      a demo- project can never reach a real one)
-#   OBGL_EMU_PUBSUB, OBGL_EMU_FIRESTORE, OBGL_EMU_GCS   ports (8086, 8085, 4443)
+#   OBGL_EMU_PUBSUB, OBGL_EMU_FIRESTORE, OBGL_EMU_FIRESTORE_WS, OBGL_EMU_GCS
+#                      ports (8086, 8087, 9152, 4443): set all four to run two
+#                      stacks at once
 set -u
 
 DIR=${OBGL_EMU_DIR:-${TMPDIR:-/tmp}/obgl-emulators}
 PROJECT=${OBGL_EMU_PROJECT:-demo-obgl}
 PUBSUB=${OBGL_EMU_PUBSUB:-8086}
-FIRESTORE=${OBGL_EMU_FIRESTORE:-8085}
+FIRESTORE=${OBGL_EMU_FIRESTORE:-8087}
+FIRESTORE_WS=${OBGL_EMU_FIRESTORE_WS:-9152}
 GCS=${OBGL_EMU_GCS:-4443}
 FIREBASE=${OBGL_FIREBASE:-firebase}
 FAKE_GCS=${OBGL_FAKE_GCS:-fake-gcs-server}
@@ -38,7 +41,7 @@ case "$PROJECT" in
   demo-?*) ;;
   *) die "OBGL_EMU_PROJECT must start with demo- (an emulator-only project), not $PROJECT" ;;
 esac
-for p in "$PUBSUB" "$FIRESTORE" "$GCS"; do
+for p in "$PUBSUB" "$FIRESTORE" "$FIRESTORE_WS" "$GCS"; do
   case "$p" in '' | *[!0-9]*) die "a port must be a number: $p" ;; esac
 done
 
@@ -52,6 +55,14 @@ env_lines() {
 
 # up URL: whether something answers at URL.
 up() { curl -s -o /dev/null --max-time 1 "$1"; }
+
+# taken PORT: whether anything listens on 127.0.0.1:PORT, HTTP or not.
+taken() {
+  python3 -c 'import socket, sys
+s = socket.socket()
+s.settimeout(1)
+sys.exit(0 if s.connect_ex(("127.0.0.1", int(sys.argv[1]))) == 0 else 1)' "$1"
+}
 
 # wait_up NAME URL PIDFILE: until URL answers, or the process has exited, or 120 s.
 wait_up() {
@@ -68,13 +79,14 @@ start() {
   command -v java >/dev/null || die "no java on PATH (the firebase emulators need it)"
   command -v "$FIREBASE" >/dev/null || die "no firebase CLI ($FIREBASE): npm install firebase-tools, or set OBGL_FIREBASE"
   command -v "$FAKE_GCS" >/dev/null || die "no fake-gcs-server ($FAKE_GCS), or set OBGL_FAKE_GCS"
-  for p in "$PUBSUB" "$FIRESTORE" "$GCS"; do
-    if up "http://127.0.0.1:$p/"; then die "port $p is already in use (stop the emulators, or pick other ports)"; fi
+  command -v python3 >/dev/null || die "no python3 on PATH (start checks its ports with it)"
+  for p in "$PUBSUB" "$FIRESTORE" "$FIRESTORE_WS" "$GCS"; do
+    if taken "$p"; then die "port $p is already in use (stop the emulators, or pick other ports)"; fi
   done
   mkdir -p "$DIR/gcs" || die "cannot make $DIR"
   cat > "$DIR/firebase.json" <<EOF
 {"emulators": {"pubsub": {"host": "127.0.0.1", "port": $PUBSUB},
-               "firestore": {"host": "127.0.0.1", "port": $FIRESTORE},
+               "firestore": {"host": "127.0.0.1", "port": $FIRESTORE, "websocketPort": $FIRESTORE_WS},
                "ui": {"enabled": false}, "hub": {"host": "127.0.0.1", "port": 0},
                "logging": {"host": "127.0.0.1", "port": 0}}}
 EOF
