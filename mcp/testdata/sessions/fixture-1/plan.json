@@ -1,0 +1,66 @@
+{
+  "session": "fixture-1",
+  "seed": "7",
+  "runner": "devel",
+  "tables": 2,
+  "hand_cap": 40,
+  "setup_s": 10,
+  "table_s": 60,
+  "grace_s": 10,
+  "limits": {
+    "memory_bytes": 2147483648,
+    "start_fuel": 120000000000,
+    "start_timeout_ms": 30000,
+    "fuel_per_decision": 100000000,
+    "decision_fuel": 1000000000,
+    "decision_timeout_ms": 5000
+  },
+  "challenger": {
+    "name": "Jaguar",
+    "module_sha": "e52028969a483b0e419c55b521351b0cb2a4eb39827b6e0af9c543114d62a443",
+    "data_sha": "cd4753fab5752f72f1e42bd7cf4fdeb6fd2d467b2b1a9f42ca1beb5a648182c8"
+  },
+  "pool": [
+    {
+      "name": "Badger",
+      "module_sha": "e52028969a483b0e419c55b521351b0cb2a4eb39827b6e0af9c543114d62a443",
+      "data_sha": "6fc76c72dd3b3cc5c6e89c850f417ad3dbfc4b1f2552e345c34738e8ebcd7db1"
+    },
+    {
+      "name": "Cheetah",
+      "module_sha": "e52028969a483b0e419c55b521351b0cb2a4eb39827b6e0af9c543114d62a443",
+      "data_sha": "59fa7545bea37b494894027b91cc03b199e81c7baa8b3d6444e4707057b038c5"
+    },
+    {
+      "name": "Anglerfish",
+      "module_sha": "e52028969a483b0e419c55b521351b0cb2a4eb39827b6e0af9c543114d62a443",
+      "data_sha": "baf03c2851185db5695679b2c9270ac5987870f16719e87529acc9ff494ae244"
+    }
+  ],
+  "table": [
+    {
+      "table": 0,
+      "seed": "14412639460919037218",
+      "seats": [
+        2,
+        2,
+        0,
+        1,
+        -1,
+        1
+      ]
+    },
+    {
+      "table": 1,
+      "seed": "820630610448538829",
+      "seats": [
+        0,
+        0,
+        2,
+        1,
+        1,
+        -1
+      ]
+    }
+  ]
+}

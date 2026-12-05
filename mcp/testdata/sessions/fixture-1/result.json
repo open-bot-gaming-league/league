@@ -1,0 +1,35 @@
+{
+  "v": 1,
+  "session": "fixture-1",
+  "plan_sha": "dd3395e5b20129a763c37ad76e120f6fed0fb7486768aafe571c11987e3f22ea",
+  "runner": "devel",
+  "tables": 2,
+  "hands": 80,
+  "net": 153008,
+  "sumsq": "8178962716",
+  "bought": 80000,
+  "rebuys": 2,
+  "bb_per_100": 1912.6,
+  "se_bb_per_100": 1117.0655227657412,
+  "net_bb": 1530.08,
+  "hz": 3625.3945648250674,
+  "stops": {
+    "cap": 2
+  },
+  "table": [
+    {
+      "table": 0,
+      "hands": 40,
+      "net": -19232,
+      "hz": 2068.537982812677,
+      "stop_reason": "cap"
+    },
+    {
+      "table": 1,
+      "hands": 40,
+      "net": 172240,
+      "hz": 1556.8565820123904,
+      "stop_reason": "cap"
+    }
+  ]
+}

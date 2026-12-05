@@ -1,0 +1,370 @@
+"""A session directory, read for the session pages (session_web.py): the
+files the arena's session runner writes as it plays (poker/arena/session:
+cmd/session, Dir), one directory a session under a root.
+
+    <root>/<id>/plan.json         the plan, written before any table starts
+    <root>/<id>/tables/<t>.json   table t's latest record, replaced whole
+    <root>/<id>/hands/<t>.jsonl   table t's hand log, a line a hand, appended
+    <root>/<id>/result.json       the merged result, once every table is done
+
+Everything here is read from those files and nothing else, so what a page
+shows is what the runner wrote. A session still playing is read as it
+stands: its records are its tables' latest, and its hand logs may end in a
+line half-written, which is left for the next read. The stats are the
+after-action report's boards, from the hand logs; a finished session's
+files never change, so they are kept until the files do.
+"""
+
+from __future__ import annotations
+
+import datetime
+import json
+import os
+import re
+import threading
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+VERSION = 1  # the records' and hand lines' "v" this reader knows
+BIG_BLIND = 100  # chips: the arena's session.BigBlind
+SEATS = 6
+# A seat's position by its distance from the button, round the table.
+POSITIONS = ("BTN", "SB", "BB", "UTG", "HJ", "CO")
+_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
+
+
+class SessionDir:
+    """The sessions under root: each a directory holding a plan.json."""
+
+    def __init__(self, root: str | os.PathLike, clock: Callable[[], float] = time.time) -> None:
+        self.root = Path(root)
+        self.clock = clock
+        self._lock = threading.Lock()
+        self._cache: dict[str, _Kept] = {}
+
+    def _dir(self, session_id: str) -> Path | None:
+        if not _ID.match(session_id):
+            return None
+        d = self.root / session_id
+        return d if (d / "plan.json").is_file() else None
+
+    def ids(self) -> list[str]:
+        """Every session's id, the newest first (by when its plan was written)."""
+        try:
+            entries = list(self.root.iterdir())
+        except FileNotFoundError:
+            return []
+        found = [(p.stat().st_mtime, p.name) for p in entries
+                 if _ID.match(p.name) and (p / "plan.json").is_file()]
+        return [name for _, name in sorted(found, reverse=True)]
+
+    def session(self, session_id: str) -> dict | None:
+        """The session as it stands: its plan, its tables' latest records
+        (by table), its result if it has one, its state and when it started;
+        None if there is no such session."""
+        d = self._dir(session_id)
+        if d is None:
+            return None
+        plan = _read_json(d / "plan.json")
+        if plan is None:
+            return None
+        tables, last_write = [], 0.0
+        for t in range(int(plan.get("tables", 0))):
+            rec = _read_json(d / "tables" / f"{t}.json")
+            if rec is not None and rec.get("v") == VERSION:
+                tables.append(rec)
+                last_write = max(last_write, _mtime(d / "tables" / f"{t}.json"))
+        result = _read_json(d / "result.json")
+        return {"id": session_id, "plan": plan, "tables": tables, "result": result,
+                "state": _state(plan, tables, result, last_write, self.clock()), "started": _mtime_iso(d / "plan.json"),
+                "progress": progress(plan, tables), "table_progress": [table_progress(plan, r) for r in tables]}
+
+    def summary(self, session_id: str) -> dict | None:
+        """A session's row in the list: what it is, how far it got, how the
+        challenger did so far, and its chips line."""
+        s = self.session(session_id)
+        if s is None:
+            return None
+        plan, tables, result = s["plan"], s["tables"], s["result"]
+        hands = sum(r.get("hands", 0) for r in tables)
+        net = sum(r.get("chal", {}).get("net", 0) for r in tables)
+        row = {"id": s["id"], "state": s["state"], "started": s["started"],
+               "challenger": plan.get("challenger", {}).get("name"), "tables": plan.get("tables"),
+               "hand_cap": plan.get("hand_cap"), "hands": hands, "net_bb": _bb(net),
+               "hz": sum(r.get("wall", {}).get("hz", 0) for r in tables),
+               "progress": s["progress"], "bb_per_100": None, "se_bb_per_100": None,
+               "chips": self.stats(session_id)["chips"]["total"]}
+        if result is not None:
+            row.update(hands=result["hands"], net_bb=result["net_bb"], hz=result["hz"],
+                       bb_per_100=result["bb_per_100"], se_bb_per_100=result["se_bb_per_100"])
+        elif hands:
+            row["bb_per_100"] = net / BIG_BLIND / hands * 100
+        return row
+
+    def stats(self, session_id: str, points: int = 120) -> dict | None:
+        """The after-action boards (Boards), from the hand logs. A session's
+        boards are kept between reads, and each read adds only the lines
+        appended since (the logs only grow); a log that shrank or was
+        replaced is read again from the start."""
+        d = self._dir(session_id)
+        if d is None:
+            return None
+        with self._lock:
+            kept = self._cache.get(session_id)
+            if kept is None or kept.dir != d:
+                kept = self._cache[session_id] = _Kept(d)
+            return kept.read(self.session(session_id)["tables"], points)
+
+
+class _Kept:
+    """One session's boards and how far into each hand log they have read."""
+
+    def __init__(self, d: Path) -> None:
+        self.dir = d
+        self.boards = Boards([])
+        self.at: dict[str, tuple[int, int]] = {}  # log name: (inode, bytes read)
+        self.out: tuple[tuple, dict] | None = None
+
+    def read(self, records: list[dict], points: int) -> dict:
+        logs = sorted((self.dir / "hands").glob("*.jsonl"))
+        stats = {f.name: f.stat() for f in logs}
+        if any(n not in stats or stats[n].st_ino != ino or stats[n].st_size < at for n, (ino, at) in self.at.items()):
+            self.boards, self.at, self.out = Boards([]), {}, None
+        self.boards.records(records)
+        for f in logs:
+            if not self.boards.knows(int(f.stem)):
+                continue  # no record yet says who the challenger is there
+            ino, at = self.at.get(f.name, (stats[f.name].st_ino, 0))
+            if stats[f.name].st_size > at:
+                for line in _hand_lines(f, at):
+                    self.boards.add(line[0])
+                    at = line[1]
+            self.at[f.name] = (ino, at)
+        key = (tuple(sorted(self.at.items())), points)
+        if self.out is None or self.out[0] != key:
+            self.out = (key, self.boards.done(points))
+        return self.out[1]
+
+
+def table_progress(plan: dict, r: dict) -> float:
+    """How far a table has got, 0 to 1: done when it has stopped, else the
+    further of its hands toward the cap and its minute of play, so a table
+    the minute will stop is not shown far from its end."""
+    if r["state"] in ("done", "failed"):
+        return 1.0
+    played = r.get("wall", {}).get("elapsed_ms", 0) / (1000 * plan["table_s"]) if plan.get("table_s") else 0.0
+    return min(1.0, max(r.get("hands", 0) / plan["hand_cap"] if plan.get("hand_cap") else 0.0, played))
+
+
+def progress(plan: dict, tables: list[dict]) -> float:
+    """How far the session has got, 0 to 1: its tables' progress, a table
+    with no record yet at 0."""
+    n = plan.get("tables") or 0
+    return sum(table_progress(plan, r) for r in tables) / n if n else 0.0
+
+
+def run_log(s: dict) -> list[dict]:
+    """The session's log: a line for each thing its records say happened,
+    in order, each naming the record field it comes from. The same lines
+    show while it plays (from the records so far) and after."""
+    plan, lines = s["plan"], []
+
+    def line(table: int | None, hand: int, text: str, field: str) -> None:
+        lines.append({"table": table, "hand": hand, "text": text, "field": field})
+
+    line(None, 0, f"Plan: {plan['tables']} tables of up to {plan['hand_cap']} hands, "
+         f"{plan['challenger']['name']} against {len(plan.get('pool', []))} bots", "plan")
+    for r in s["tables"]:
+        t = r["table"]
+        wall = r.get("wall", {})
+        if r["state"] != "loading":
+            line(t, 0, f"Table {t}: its bots loaded in {wall.get('load_ms', 0) / 1000:.1f} s", "wall.load_ms")
+        if r.get("hands", 0) >= 1:
+            line(t, 1, f"Table {t}: hand 1 played", "hands")
+        if wall.get("clock0"):
+            line(t, 1, f"Table {t}: the minute of play starts", "wall.clock0")
+        for e in r.get("entries", []):
+            if e.get("from", 1) > 1:
+                line(t, e["from"], f"Table {t}: {e['name']} sits in at chair {e['chair']}", "entries.from")
+            if e.get("fault"):
+                line(t, max(e.get("to", 0), 0), f"Table {t}: {e['name']} stood up: {e['fault']}", "entries.fault")
+        if r["state"] in ("done", "failed"):
+            why = r.get("stop_reason", "")
+            text = f"Table {t}: stopped after {r['hands']} hands ({_STOPS.get(why, why)})"
+            if r.get("error"):
+                text += f": {r['error']}"
+            line(t, r["hands"], text, "stop_reason")
+    if s["result"] is not None:
+        res = s["result"]
+        line(None, res["hands"], f"Done: {res['hands']} hands, {res['bb_per_100']:+.1f} ± "
+             f"{res['se_bb_per_100']:.1f} bb/100", "result")
+    head, rest = lines[:1], lines[1:]
+    rest.sort(key=lambda x: (x["hand"], x["table"] if x["table"] is not None else -1))
+    return head + rest
+
+
+_STOPS = {"cap": "its hand cap", "clock": "its minute of play", "session_deadline": "the session's deadline",
+          "fault": "the challenger stood up", "host": "the host stopped it", "error": "an error"}
+
+
+class Boards:
+    """The after-action boards, a hand at a time:
+
+    chips      the challenger's net in big blinds after each hand, a line a
+               table and their total (hand k of every table counted at k),
+               each at most `points` long (the last hand always kept);
+    opponents  each defender by name: the hands it sat in at the
+               challenger's table, and the most copies of it seated at once
+               (a bot can fill more than one chair); per chair it sat in a
+               hand (seat_hands), how often it played (put chips in by
+               choice, before the flop: VPIP) and raised before the flop
+               (PFR); the hands it played against the challenger (a copy
+               and the challenger both put chips in by choice: a call, bet
+               or raise in any round, not a blind alone); its own net, and
+               the challenger's net against it: each hand's chips go from
+               those who lost them to those who won them, a loser's loss
+               shared among the winners as their winnings are, so these
+               sum to the challenger's net;
+    positions  the challenger's hands and net by its seat from the button.
+
+    It knows a table's challenger from the table's records, given first and
+    again as they change (a hand line names its seats' entries). A store
+    of sessions can feed it the same records and lines.
+    """
+
+    def __init__(self, records: list[dict]) -> None:
+        self.chal: dict[int, set[int]] = {}
+        self.records(records)
+        self.nets: dict[int, list[int]] = {}
+        self.opp: dict[str, dict[str, int]] = {}
+        self.pos = {p: {"hands": 0, "net": 0} for p in POSITIONS}
+
+    def records(self, records: list[dict]) -> None:
+        for r in records:
+            self.chal[r["table"]] = {i for i, e in enumerate(r.get("entries", [])) if e.get("challenger")}
+
+    def knows(self, table: int) -> bool:
+        return bool(self.chal.get(table))
+
+    def add(self, h: dict) -> None:
+        if h.get("v") != VERSION:
+            return
+        chal = self.chal.get(h["table"], set())
+        mine = [s for s in h["seats"] if s["entry"] in chal]
+        if not mine:
+            return
+        me = mine[0]
+        net = me["won"] - me["put"]
+        run = self.nets.setdefault(h["table"], [])
+        run.append((run[-1] if run else 0) + net)
+        p = self.pos[POSITIONS[(me["chair"] - h["button"]) % SEATS]]
+        p["hands"] += 1
+        p["net"] += net
+        gained = sum(max(s["won"] - s["put"], 0) for s in h["seats"])
+        chose = {e["seat"] for e in h["events"] if e["round"] == 0 and e["kind"] in ("call", "raise", "bet")}
+        acted = {e["seat"] for e in h["events"] if e["kind"] in ("call", "raise", "bet")}  # chips in by choice
+        raised = {e["seat"] for e in h["events"] if e["round"] == 0 and e["kind"] in ("raise", "bet")}
+        copies: dict[str, int] = {}
+        together: set[str] = set()
+        for s in h["seats"]:
+            if s is me:
+                continue
+            o = self.opp.setdefault(s["name"], {"hands": 0, "copies": 0, "seat_hands": 0, "vpip": 0, "pfr": 0,
+                                                "together": 0, "net": 0, "challenger_net": 0})
+            copies[s["name"]] = copies.get(s["name"], 0) + 1
+            o["seat_hands"] += 1
+            o["vpip"] += s["chair"] in chose
+            o["pfr"] += s["chair"] in raised
+            o["net"] += s["won"] - s["put"]
+            if s["chair"] in acted and me["chair"] in acted:
+                together.add(s["name"])
+            theirs = s["won"] - s["put"]
+            if net * theirs < 0:  # one lost what the other won: its share of the hand's flow
+                o["challenger_net"] += (net if net > 0 else -theirs) * abs(theirs if net > 0 else net) / gained
+        for name, n in copies.items():
+            o = self.opp[name]
+            o["hands"] += 1
+            o["copies"] = max(o["copies"], n)
+            o["together"] += name in together
+
+    def done(self, points: int) -> dict:
+        tables = {t: _thin(run, points) for t, run in sorted(self.nets.items())}
+        longest = max((len(run) for run in self.nets.values()), default=0)
+        total = [sum(run[min(k, len(run) - 1)] for run in self.nets.values() if run) for k in range(longest)]
+        bb = lambda pts: [[k, _bb(v)] for k, v in pts]  # noqa: E731
+        opponents = [{"name": n, **{k: (_bb(v) if k.endswith("net") else v) for k, v in o.items()}}
+                     for n, o in sorted(self.opp.items())]
+        return {"chips": {"tables": {str(t): bb(pts) for t, pts in tables.items()}, "total": bb(_thin(total, points))},
+                "hands": sum(len(run) for run in self.nets.values()),
+                "opponents": opponents,
+                "positions": [{"position": p, "hands": v["hands"], "net_bb": _bb(v["net"])}
+                              for p, v in self.pos.items()]}
+
+
+def _bb(chips: int) -> float:
+    """Chips in big blinds, to the chip."""
+    return round(chips / BIG_BLIND, 2)
+
+
+def _thin(run: list[int], points: int) -> list[tuple[int, int]]:
+    """At most `points` of run as (hand, value), hand from 1, evenly spaced,
+    the last hand always among them."""
+    n = len(run)
+    if n == 0:
+        return []
+    step = max(1, -(-n // points))
+    keep = list(range(step - 1, n, step))
+    if keep[-1] != n - 1:
+        keep.append(n - 1)
+    return [(k + 1, run[k]) for k in keep]
+
+
+# How long after its last table's record a session may still be merging
+# its tables into result.json; past it with no result, the run stopped.
+ENDING_S = 30
+
+
+def _state(plan: dict, tables: list[dict], result: dict | None, last_write: float, now: float) -> str:
+    """running; ending (every table has stopped and the result is not
+    written yet); done (it is); unpublished (still no result ENDING_S after
+    the last record: what stopped the run, the files do not say)."""
+    if result is not None:
+        return "done"
+    if len(tables) == plan.get("tables") and all(r["state"] in ("done", "failed") for r in tables):
+        return "ending" if now - last_write < ENDING_S else "unpublished"
+    return "running"
+
+
+def _read_json(path: Path) -> Any:
+    try:
+        return json.loads(path.read_bytes())
+    except (FileNotFoundError, ValueError):
+        return None
+
+
+def _hand_lines(path: Path, at: int):
+    """(line, offset after it) for each whole line from byte at on; a last
+    line without its newline is being written and is left."""
+    with open(path, "rb") as f:
+        f.seek(at)
+        for raw in f:
+            if not raw.endswith(b"\n"):
+                return
+            at += len(raw)
+            try:
+                yield json.loads(raw), at
+            except ValueError:
+                continue  # not a line the runner wrote whole (the log was rewritten in place): passed over
+
+
+def _mtime(path: Path) -> float:
+    try:
+        return path.stat().st_mtime
+    except FileNotFoundError:
+        return 0.0
+
+
+def _mtime_iso(path: Path) -> str:
+    return datetime.datetime.fromtimestamp(path.stat().st_mtime, datetime.UTC).isoformat(timespec="seconds")
