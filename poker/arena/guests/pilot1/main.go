@@ -4,6 +4,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 
 	"github.com/open-bot-gaming-league/league/poker/arena/guests/pilot1/nn"
@@ -24,8 +25,21 @@ func init() {
 		if err != nil {
 			return nil, err
 		}
-		return nn.New(net), nil
+		return sixMax{nn.New(net)}, nil
 	})
+}
+
+// sixMax ends the bot at a table of more than six chairs, which its
+// encoding cannot show: it exits, so the host stands it up, rather than
+// play from a state it misreads.
+type sixMax struct{ *nn.Bot }
+
+func (b sixMax) Act(s sdk.State) sdk.Action {
+	if len(s.Seats) > nn.MaxSeats {
+		fmt.Fprintf(os.Stderr, "pilot1 plays tables of at most %d chairs, not %d\n", nn.MaxSeats, len(s.Seats))
+		os.Exit(3)
+	}
+	return b.Bot.Act(s)
 }
 
 func main() {}
