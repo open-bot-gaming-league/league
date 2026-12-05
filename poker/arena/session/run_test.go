@@ -1,0 +1,371 @@
+package session
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/open-bot-gaming-league/league/poker/arena"
+	"github.com/open-bot-gaming-league/league/poker/engine/sdk"
+)
+
+// fakeClock is a session's clock that moves only when a test's bots move it.
+type fakeClock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func newClock() *fakeClock { return &fakeClock{t: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)} }
+
+func (c *fakeClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+func (c *fakeClock) add(d time.Duration) {
+	c.mu.Lock()
+	c.t = c.t.Add(d)
+	c.mu.Unlock()
+}
+
+// ticking is a bot whose every decision takes d on the clock; started
+// notes the clock when each hand's first decision of its came.
+type ticking struct {
+	sdk.Bot
+	c       *fakeClock
+	d       time.Duration
+	started map[int]time.Time
+}
+
+func (b *ticking) Act(s sdk.State) sdk.Action {
+	if _, ok := b.started[s.Hand]; !ok && b.started != nil {
+		b.started[s.Hand] = b.c.Now()
+	}
+	b.c.add(b.d)
+	return b.Bot.Act(s)
+}
+
+// Fault is the bot's, if it can have one.
+func (b *ticking) Fault() *arena.Fault {
+	if f, ok := b.Bot.(Faulter); ok {
+		return f.Fault()
+	}
+	return nil
+}
+
+// calls is a Sink that keeps everything, in order, and checks that a
+// record never counts hands the log has not had.
+type calls struct {
+	mu      sync.Mutex
+	t       *testing.T
+	order   []string
+	plan    Plan
+	records map[int][]TableRecord
+	lines   map[int][]HandLine
+	fail    error
+}
+
+func newCalls(t *testing.T) *calls {
+	return &calls{t: t, records: map[int][]TableRecord{}, lines: map[int][]HandLine{}}
+}
+
+func (s *calls) Plan(p Plan) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.order, s.plan = append(s.order, "plan"), p
+	return nil
+}
+
+func (s *calls) Hands(t int, ls []HandLine) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.lines[t] = append(s.lines[t], ls...)
+	return s.fail
+}
+
+func (s *calls) Record(r TableRecord) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.order = append(s.order, "record")
+	if n := len(s.lines[r.Table]); n != r.Hands {
+		s.t.Errorf("table %d record %d counts %d hands, the log has %d", r.Table, r.Seq, r.Hands, n)
+	}
+	s.records[r.Table] = append(s.records[r.Table], r)
+	return s.fail
+}
+
+func plan(t *testing.T, x int) Plan {
+	t.Helper()
+	ch, pool := testPool()
+	p, err := NewPlan("s", 5, x, ch, pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// seatTicking seats Random bots that take d a decision on c.
+func seatTicking(c *fakeClock, d time.Duration) func(int, Entrant) (sdk.Bot, error) {
+	return func(int, Entrant) (sdk.Bot, error) { return &ticking{Bot: Random{}, c: c, d: d}, nil }
+}
+
+// The plan goes to the sink before any record; every record carries its
+// sha and the table's seed; seq counts up; the first record says loading
+// and the last done.
+func TestRunWritesThePlanFirst(t *testing.T) {
+	p, c, s := plan(t, 3), newClock(), newCalls(t)
+	p.HandCap = 40 // the tables share the clock: each moves it for all, so they stop at the cap
+	recs, err := Run(context.Background(), p, Options{Seat: seatTicking(c, time.Millisecond), Sink: s, Clock: c})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.order[0] != "plan" || !reflect.DeepEqual(s.plan, p) {
+		t.Fatalf("first call %s", s.order[0])
+	}
+	for i, rs := range s.records {
+		for j, r := range rs {
+			if r.PlanSHA != p.SHA() || r.Seed != p.Table[i].Seed || r.Seq != j+1 || r.V != Version || r.Runner != p.Runner {
+				t.Fatalf("table %d record %d: %+v", i, j, r)
+			}
+		}
+		if rs[0].State != "loading" || rs[len(rs)-1].State != "done" || !reflect.DeepEqual(rs[len(rs)-1], recs[i]) {
+			t.Fatalf("table %d: first %s, last %s", i, rs[0].State, rs[len(rs)-1].State)
+		}
+	}
+}
+
+// The minute starts at hand 2, and the cut comes only between hands: no
+// hand starts a minute or more after hand 2 was dealt, and the hand that
+// does would be the next.
+func TestRunCutsBetweenHandsAfterTheMinute(t *testing.T) {
+	p, c, s := plan(t, 1), newClock(), newCalls(t)
+	started := map[int]time.Time{}
+	seat := func(_ int, e Entrant) (sdk.Bot, error) {
+		b := &ticking{Bot: Random{}, c: c, d: 300 * time.Millisecond}
+		if e.Name == p.Challenger.Name {
+			b.started = started
+		}
+		return b, nil
+	}
+	recs, err := Run(context.Background(), p, Options{Seat: seat, Sink: s, Clock: c})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := recs[0]
+	clock0, _ := time.Parse(time.RFC3339Nano, r.Wall.Clock0)
+	if r.Stop != "clock" || r.Hands < 10 || r.Wall.ElapsedMS < 60_000 || len(s.lines[0]) != r.Hands {
+		t.Fatalf("stopped %s after %d hands, %d ms, %d lines", r.Stop, r.Hands, r.Wall.ElapsedMS, len(s.lines[0]))
+	}
+	for k, at := range started {
+		if k > 1 && at.Sub(clock0) >= time.Minute {
+			t.Fatalf("hand %d began %v after hand 2", k, at.Sub(clock0))
+		}
+	}
+	mid := s.records[0][len(s.records[0])/2]
+	if hz := float64(mid.Hands) / (float64(mid.Wall.ElapsedMS)/1000 + 1); mid.Wall.Hz < hz/2 || mid.Wall.Hz > hz*2 {
+		t.Fatalf("%.2f Hz in the middle, about %.2f on average", mid.Wall.Hz, hz)
+	}
+	if len(s.records[0]) < 10 { // about one a second, at the end of a hand
+		t.Fatalf("%d records in a minute", len(s.records[0]))
+	}
+	if s.records[0][1].State != "hand1" || s.records[0][len(s.records[0])-2].State != "running" {
+		t.Fatalf("states %s, %s", s.records[0][1].State, s.records[0][len(s.records[0])-2].State)
+	}
+}
+
+// Hand 1 is never cut and always counts: a first hand that runs past the
+// session's deadline is played to its end, and the table stops after it.
+func TestRunNeverCutsHandOne(t *testing.T) {
+	p, c, s := plan(t, 1), newClock(), newCalls(t)
+	recs, err := Run(context.Background(), p, Options{Seat: seatTicking(c, 20*time.Second), Sink: s, Clock: c})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := recs[0]; r.Hands != 1 || r.Stop != "session_deadline" || r.Chal.Hands != 1 || len(s.lines[0]) != 1 {
+		t.Fatalf("%+v", r)
+	}
+}
+
+// A replacement's load is setup, not play, before hand 2 or after it: the
+// minute stops while it loads, so a slow load doesn't eat into the table's
+// play, and the record says how long the loads took.
+func TestRunReplacementLoadIsNotPlay(t *testing.T) {
+	for _, at := range []int{1, 3} {
+		p, c, s := plan(t, 1), newClock(), newCalls(t)
+		seats := 0
+		seat := func(_ int, e Entrant) (sdk.Bot, error) {
+			seats++
+			var b sdk.Bot = Random{}
+			switch {
+			case seats == Seats+1: // the first replacement loads slowly
+				c.add(7 * time.Second)
+			case seats <= Seats && e.Name != p.Challenger.Name:
+				b = &dies{name: e.Name, at: at}
+			}
+			return &ticking{Bot: b, c: c, d: 300 * time.Millisecond}, nil
+		}
+		recs, err := Run(context.Background(), p, Options{Seat: seat, Sink: s, Clock: c})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := recs[0]
+		clock0, _ := time.Parse(time.RFC3339Nano, r.Wall.Clock0)
+		end, _ := time.Parse(time.RFC3339Nano, r.Wall.UpdatedAt)
+		if seats <= Seats || r.Stop != "clock" || r.Wall.ReplaceMS < 7000 || end.Sub(clock0) < 67*time.Second ||
+			r.Wall.ElapsedMS < 60_000 || r.Wall.ElapsedMS > end.Sub(clock0).Milliseconds()-7000 {
+			t.Fatalf("faults in hand %d: %d seated, stopped %s; replace_ms %d, elapsed_ms %d, %v from clock0 to the end",
+				at, seats, r.Stop, r.Wall.ReplaceMS, r.Wall.ElapsedMS, end.Sub(clock0))
+		}
+	}
+}
+
+// A table played again to the hands it recorded comes out the same: the
+// hand log byte for byte, the record but for what depends on the clock
+// (wall, seq), on the cap (hand_cap, plan_sha) and why it stopped.
+func TestRunReplaysToTheRecordedHand(t *testing.T) {
+	p := plan(t, 1)
+	run := func(p Plan) (TableRecord, []byte) {
+		c, dir := newClock(), Dir(t.TempDir())
+		recs, err := Run(context.Background(), p, Options{Seat: seatTicking(c, 200*time.Millisecond), Sink: dir, Clock: c})
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.ReadFile(filepath.Join(string(dir), "hands", "0.jsonl"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return recs[0], b
+	}
+	first, log1 := run(p)
+	p.HandCap = first.Hands
+	again, log2 := run(p)
+	if first.Stop != "clock" || again.Stop != "cap" || string(log1) != string(log2) {
+		t.Fatalf("stopped %s then %s; logs alike %v", first.Stop, again.Stop, string(log1) == string(log2))
+	}
+	norm := func(r TableRecord) string {
+		r.Wall, r.Seq, r.HandCap, r.PlanSHA, r.Stop = Wall{}, 0, 0, "", ""
+		for i := range r.Entries {
+			r.Entries[i].Wall = EntryWall{}
+		}
+		b, _ := json.Marshal(r)
+		return string(b)
+	}
+	if norm(first) != norm(again) {
+		t.Fatalf("records differ:\n%s\n%s", norm(first), norm(again))
+	}
+}
+
+// A second session into the first one's directory fails before any table
+// starts, and the first session's hand log is left as it was.
+func TestRunRefusesAUsedDirectory(t *testing.T) {
+	p, dir := plan(t, 1), Dir(t.TempDir())
+	p.HandCap = 5
+	c := newClock()
+	if _, err := Run(context.Background(), p, Options{Seat: seatTicking(c, time.Millisecond), Sink: dir, Clock: c}); err != nil {
+		t.Fatal(err)
+	}
+	log := filepath.Join(string(dir), "hands", "0.jsonl")
+	before, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seated := 0
+	seat := func(int, Entrant) (sdk.Bot, error) { seated++; return nil, errors.New("seated") }
+	if _, err := Run(context.Background(), p, Options{Seat: seat, Sink: dir, Clock: c}); err == nil || seated != 0 {
+		t.Fatalf("second run: %v, %d seats asked for", err, seated)
+	}
+	if after, _ := os.ReadFile(log); string(after) != string(before) {
+		t.Fatal("the first session's hand log changed")
+	}
+}
+
+// Tables play at once: four tables of bots that each take real time take
+// about as long as one, not four times as long.
+func TestRunTablesInParallel(t *testing.T) {
+	seat := func(int, Entrant) (sdk.Bot, error) { return slow{}, nil }
+	took := func(x int) time.Duration {
+		p := plan(t, x)
+		p.HandCap = 25
+		start := time.Now()
+		recs, err := Run(context.Background(), p, Options{Seat: seat, Sink: newCalls(t)})
+		if err != nil || recs[x-1].Hands != 25 {
+			t.Fatalf("%v, %+v", err, recs[x-1])
+		}
+		return time.Since(start)
+	}
+	one, four := took(1), took(4)
+	if four > 2*one+200*time.Millisecond {
+		t.Fatalf("one table %v, four %v", one, four)
+	}
+}
+
+// slow takes a millisecond of real time a decision.
+type slow struct{}
+
+func (slow) Act(s sdk.State) sdk.Action {
+	time.Sleep(time.Millisecond)
+	return s.CheckOrCall()
+}
+
+// A challenger that stops for good ends its own table, whose hands count;
+// the other tables play on.
+func TestRunFaultEndsOnlyItsTable(t *testing.T) {
+	p, c, s := plan(t, 3), newClock(), newCalls(t)
+	p.HandCap = 40
+	seat := func(tb int, e Entrant) (sdk.Bot, error) {
+		if tb == 1 && e.Name == p.Challenger.Name {
+			return &ticking{Bot: &dies{name: "c", at: 5}, c: c, d: time.Millisecond}, nil
+		}
+		return &ticking{Bot: Random{}, c: c, d: time.Millisecond}, nil
+	}
+	recs, err := Run(context.Background(), p, Options{Seat: seat, Sink: s, Clock: c})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := recs[1]; r.Stop != "fault" || r.Hands != 5 || r.Chal.Hands != 5 {
+		t.Fatalf("table 1: %s after %d hands (%d counted)", r.Stop, r.Hands, r.Chal.Hands)
+	}
+	for _, i := range []int{0, 2} {
+		if recs[i].Stop != "cap" || recs[i].Hands != 40 {
+			t.Fatalf("table %d: %s after %d hands", i, recs[i].Stop, recs[i].Hands)
+		}
+	}
+	var ch EntryRecord
+	for _, e := range recs[1].Entries {
+		if e.Challenger {
+			ch = e
+		}
+	}
+	if ch.Fault == "" || ch.Name != p.Challenger.Name || ch.Module != p.Challenger.Module {
+		t.Fatalf("challenger entry %+v", ch)
+	}
+}
+
+// A seat the host cannot start fails its table, which says why; the sink
+// failing stops the session with its error.
+func TestRunFailures(t *testing.T) {
+	p, c := plan(t, 2), newClock()
+	seat := func(tb int, e Entrant) (sdk.Bot, error) {
+		if tb == 0 {
+			return nil, errors.New("no host")
+		}
+		return &ticking{Bot: Random{}, c: c, d: time.Millisecond}, nil
+	}
+	p.HandCap = 40
+	recs, err := Run(context.Background(), p, Options{Seat: seat, Sink: newCalls(t), Clock: c})
+	if err != nil || recs[0].State != "failed" || recs[0].Stop != "error" || recs[0].Error == "" || recs[1].State != "done" {
+		t.Fatalf("%v: %+v / %+v", err, recs[0], recs[1])
+	}
+	s := newCalls(t)
+	s.fail = errors.New("disk full")
+	if _, err := Run(context.Background(), p, Options{Seat: seatTicking(c, time.Second), Sink: s, Clock: c}); err == nil {
+		t.Fatal("the sink failed and Run did not say so")
+	}
+}

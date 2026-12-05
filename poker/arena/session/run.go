@@ -1,0 +1,288 @@
+package session
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"sync"
+	"time"
+
+	"github.com/open-bot-gaming-league/league/poker/arena"
+	"github.com/open-bot-gaming-league/league/poker/engine/sdk"
+)
+
+// Clock is the time a session runs by: the wall clock, or a test's.
+type Clock interface{ Now() time.Time }
+
+type wall struct{}
+
+func (wall) Now() time.Time { return time.Now() }
+
+// Options are how a session runs.
+type Options struct {
+	// Seat starts entrant e for a seat at table t. A bot that cannot load
+	// should come back with a Fault (Seat does), not an error: an error is
+	// the host's, and fails the table.
+	Seat func(t int, e Entrant) (sdk.Bot, error)
+	Sink Sink
+	// Clock is the wall clock if nil. Every is how often a table writes
+	// its record while it plays: 1 s if zero.
+	Clock Clock
+	Every time.Duration
+}
+
+// Reporter is a bot whose sandbox reports on it, as arena.Bot does.
+type Reporter interface{ Report() arena.Report }
+
+// Run plays a session: it writes the plan, then plays every table at once,
+// one goroutine each, to its hand cap, its minute of play from hand 2, the
+// session's deadline (launch + setup + table + grace seconds) or ctx's
+// end, each checked only between hands. Every table writes its record
+// when it starts loading, when it deals hand 1, while it plays, and when it
+// ends. The answer is each table's last record, in table order; an error
+// is the sink's or the plan's, and every table has stopped by then.
+func Run(ctx context.Context, p Plan, o Options) ([]TableRecord, error) {
+	if o.Clock == nil {
+		o.Clock = wall{}
+	}
+	if o.Every == 0 {
+		o.Every = time.Second
+	}
+	if len(p.Table) != p.Tables || p.Tables < 1 {
+		return nil, fmt.Errorf("session: the plan has %d tables of %d", len(p.Table), p.Tables)
+	}
+	if err := o.Sink.Plan(p); err != nil {
+		return nil, err
+	}
+	sha := p.SHA()
+	deadline := o.Clock.Now().Add(time.Duration(p.Setup+p.Seconds+p.Grace) * time.Second)
+	out, errs := make([]TableRecord, p.Tables), make([]error, p.Tables)
+	var wg sync.WaitGroup
+	for i, tp := range p.Table {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			r := &runner{p: p, tp: tp, o: o, sha: sha, ctx: ctx, deadline: deadline}
+			out[i], errs[i] = r.run()
+		}()
+	}
+	wg.Wait()
+	return out, errors.Join(errs...)
+}
+
+// runner is one table of a session.
+type runner struct {
+	p        Plan
+	tp       TablePlan
+	o        Options
+	sha      string
+	ctx      context.Context
+	deadline time.Time
+
+	seated   []Entrant // each entry's entrant, in the order it sat down
+	bots     []sdk.Bot
+	t        *Table
+	tally    tally
+	lines    []HandLine // played, not yet in the sink
+	seq      int
+	rec      TableRecord
+	loadMS   int64
+	clock0   time.Time     // when hand 1 ended: the minute of play from hand 2 starts
+	paused   time.Duration // replacements' loads since clock0: not play
+	replaced time.Duration // every replacement's load
+	stop     string        // why Stop stopped the table
+	written  time.Time
+	recent   []mark // hands and when, the last 5 s
+	err      error  // the sink's
+}
+
+type mark struct {
+	at    time.Time
+	hands int
+}
+
+func (r *runner) run() (TableRecord, error) {
+	defer func() {
+		for _, b := range r.bots {
+			if c, ok := b.(io.Closer); ok {
+				c.Close()
+			}
+		}
+	}()
+	r.rec = TableRecord{V: Version, Session: r.p.Session, Table: r.tp.Table, PlanSHA: r.sha, Runner: r.p.Runner,
+		Seed: r.tp.Seed, HandCap: r.p.HandCap, State: "loading", Entries: []EntryRecord{}}
+	r.write(false)
+	start := r.o.Clock.Now()
+	players := make([]sdk.Bot, len(r.tp.Seats))
+	for c, e := range r.tp.Seats {
+		ent := r.p.Challenger
+		if e >= 0 {
+			ent = r.p.Pool[e]
+		}
+		b, err := r.seat(ent)
+		if err != nil {
+			return r.fail(err)
+		}
+		players[c] = b
+	}
+	r.loadMS = r.o.Clock.Now().Sub(start).Milliseconds()
+	r.rec.State = "hand1"
+	r.write(false)
+	t, err := NewTable(Config{Seed: r.tp.Seed, Players: players, Challenger: r.tp.Challenger(), HandCap: r.p.HandCap,
+		Replace: r.replace, Stop: r.cut, OnHand: r.hand})
+	if err != nil {
+		return r.fail(err)
+	}
+	r.t = t
+	for !t.Done() && r.err == nil {
+		if err := t.Advance(); err != nil {
+			return r.fail(err)
+		}
+	}
+	if r.err != nil {
+		return r.rec, r.err
+	}
+	r.rec.State, r.rec.Stop = "done", t.Result().Stopped
+	if r.rec.Stop == "stop" {
+		r.rec.Stop = r.stop
+	}
+	r.write(true)
+	return r.rec, r.err
+}
+
+// seat starts e and keeps it as the next entry's entrant.
+func (r *runner) seat(e Entrant) (sdk.Bot, error) {
+	b, err := r.o.Seat(r.tp.Table, e)
+	if err != nil {
+		return nil, fmt.Errorf("session: table %d: seating %s: %w", r.tp.Table, e.Name, err)
+	}
+	r.seated, r.bots = append(r.seated, e), append(r.bots, b)
+	return b, nil
+}
+
+// replace seats the k-th replacement. The minute stops while it loads:
+// loading is setup wherever it comes, and the minute is for play.
+func (r *runner) replace(k int) (sdk.Bot, error) {
+	start := r.o.Clock.Now()
+	b, err := r.seat(r.p.Pool[Draw(r.tp.Seed, k, len(r.p.Pool))])
+	took := r.o.Clock.Now().Sub(start)
+	r.replaced += took
+	if !r.clock0.IsZero() {
+		r.paused += took
+	}
+	return b, err
+}
+
+// playedFor is the table's play since hand 1 ended: the minute so far.
+func (r *runner) playedFor(now time.Time) time.Duration { return now.Sub(r.clock0) - r.paused }
+
+// cut is the table's Stop: asked before every hand after the first. The
+// table's minute of play from hand 2 starts as hand 1 ends, and stops
+// while a replacement loads (see replace).
+func (r *runner) cut(played int) bool {
+	now := r.o.Clock.Now()
+	if played == 1 {
+		r.clock0 = now
+		r.rec.State = "running"
+	}
+	switch {
+	case r.err != nil:
+		r.stop = "error"
+	case r.ctx.Err() != nil:
+		r.stop = "host"
+	case !now.Before(r.deadline):
+		r.stop = "session_deadline"
+	case r.playedFor(now) >= time.Duration(r.p.Seconds)*time.Second:
+		r.stop = "clock"
+	default:
+		return false
+	}
+	return true
+}
+
+// hand takes a finished hand into the sums and the log, and writes the
+// record if it is time.
+func (r *runner) hand(h HandRecord) {
+	c := r.tp.Challenger()
+	r.tally.add(h.Net[c])
+	r.lines = append(r.lines, handLine(r.p.Session, r.tp.Table, h, func(e int) string { return r.seated[e].Name }))
+	if h.Hand == 1 || r.o.Clock.Now().Sub(r.written) >= r.o.Every {
+		r.write(false)
+	}
+}
+
+// fail ends the table on an error that is not the sink's.
+func (r *runner) fail(err error) (TableRecord, error) {
+	r.rec.State, r.rec.Stop, r.rec.Error = "failed", "error", err.Error()
+	r.write(true)
+	return r.rec, r.err
+}
+
+// write brings the record up to date and gives the sink the hands played
+// since the last write, then the record. After a sink error nothing more
+// is written, and the table stops at the next hand.
+func (r *runner) write(last bool) {
+	if r.err != nil {
+		return
+	}
+	now := r.o.Clock.Now()
+	r.seq++
+	r.rec.Seq = r.seq
+	r.rec.Wall = Wall{LoadMS: r.loadMS, ReplaceMS: r.replaced.Milliseconds(), UpdatedAt: now.UTC().Format(time.RFC3339Nano)}
+	if !r.clock0.IsZero() {
+		r.rec.Wall.Clock0 = r.clock0.UTC().Format(time.RFC3339Nano)
+		r.rec.Wall.ElapsedMS = r.playedFor(now).Milliseconds()
+	}
+	if r.t != nil {
+		res := r.t.Result()
+		r.rec.Hands = res.Hands
+		r.recent = append(r.recent, mark{now, res.Hands})
+		for len(r.recent) > 1 && now.Sub(r.recent[1].at) >= 5*time.Second { // keep one mark from 5 s ago or more
+			r.recent = r.recent[1:]
+		}
+		if first := r.recent[0]; now.After(first.at) {
+			r.rec.Wall.Hz = float64(res.Hands-first.hands) / now.Sub(first.at).Seconds()
+		}
+		r.rec.Entries = r.rec.Entries[:0]
+		for i, e := range res.Entries {
+			r.rec.Entries = append(r.rec.Entries, r.entry(i, e, last))
+			if e.Challenger {
+				r.rec.Chal = r.tally.sums(e)
+			}
+		}
+	}
+	if err := r.o.Sink.Hands(r.tp.Table, r.lines); err != nil {
+		r.err = err
+		return
+	}
+	r.lines = r.lines[:0]
+	if err := r.o.Sink.Record(r.rec); err != nil {
+		r.err = err
+	}
+	r.written = now
+}
+
+// entry is entry i of the table, with its sandbox's report if it has one.
+func (r *runner) entry(i int, e Entry, last bool) EntryRecord {
+	x := EntryRecord{Chair: e.Chair, Name: r.seated[i].Name, Module: r.seated[i].Module, Challenger: e.Challenger,
+		From: e.From, To: e.To, Stack: e.Stack, Bought: e.Bought, Rebuys: e.Rebuys, Net: e.Net}
+	if e.Fault != nil {
+		x.Fault, x.FaultWall = e.Fault.String(), e.Fault.Kind == arena.FaultDeadline
+	}
+	rep, ok := e.Player.(Reporter)
+	if !ok {
+		return x
+	}
+	a := rep.Report()
+	x.Decisions, x.Played, x.Illegal, x.Errors = a.Decisions, a.Played, a.Illegal, a.Errors
+	x.StartFuel, x.Fuel, x.MaxFuel, x.Memory, x.FirstError = a.StartFuel, a.Fuel, a.MaxDecisionFuel, a.MemoryBytes, a.FirstError
+	x.Wall = EntryWall{StartMS: a.StartTime.Milliseconds(), DecisionMS: a.DecisionTime.Milliseconds(), ReadMS: a.ReadTime.Milliseconds()}
+	if last {
+		x.Output = string(a.Output)
+	}
+	if x.Fault == "" && a.Fault != nil { // stopped in the last hand: it would stand up after it
+		x.Fault, x.FaultWall = a.Fault.String(), a.Fault.Kind == arena.FaultDeadline
+	}
+	return x
+}
