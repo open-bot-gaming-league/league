@@ -16,14 +16,15 @@ failed step and exits 1.
 Chrome: $OBGL_BROWSER_CHROME, else Playwright's own.
 """
 
+import collections
 import json
 import os
 import sys
 import threading
 import time
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from playwright.sync_api import sync_playwright
 
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "poker", "arena", "cmd", "ringtable", "static")
 TYPES = {".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml"}
@@ -127,7 +128,24 @@ class Fake(BaseHTTPRequestHandler):
         self.send(404, {"error": "no route"})
 
 
+def unexpected_errors(errors, expected):
+    """The browser errors logged, (text, the URL each is about), less
+    Chrome's one 'status of 404' line for each 404 the page got for a table
+    closed on purpose (expected: those 404s, counted by URL). Matched by URL,
+    not by when it was logged: Chrome can deliver the line long after the
+    step that caused it."""
+    left, used = [], collections.Counter()
+    for text, url in errors:
+        if "status of 404" in text and used[url] < expected[url]:
+            used[url] += 1
+        else:
+            left.append(text)
+    return left
+
+
 def main():
+    from playwright.sync_api import sync_playwright  # here: unexpected_errors is tested without a browser
+
     srv = ThreadingHTTPServer(("127.0.0.1", 0), Fake)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     base = "http://127.0.0.1:%d/" % srv.server_address[1]
@@ -136,10 +154,27 @@ def main():
         chrome = os.environ.get("OBGL_BROWSER_CHROME")
         browser = p.chromium.launch(**({"executable_path": chrome} if chrome else {}))
         page = browser.new_page(viewport={"width": 1280, "height": 800})
-        requests, errors = [], []
+        requests, errors = [], []  # errors: (text, the URL it is about: the resource for a failed load)
+        gone, expected = set(), collections.Counter()  # tables closed on purpose; per URL, its 404s for one of them
         page.on("request", lambda r: "/api/" in r.url and requests.append(r.url))
-        page.on("pageerror", lambda e: errors.append(str(e)))
-        page.on("console", lambda m: m.type == "error" and errors.append(m.text))
+        page.on("pageerror", lambda e: errors.append((str(e), "")))
+        page.on("console", lambda m: m.type == "error" and errors.append((m.text, m.location.get("url", ""))))
+
+        def asked_for(req):  # the table a request names: ?table= or a JSON body's "table"
+            t = urllib.parse.parse_qs(urllib.parse.urlsplit(req.url).query).get("table", [None])[0]
+            if t is None and req.post_data:
+                try:
+                    t = json.loads(req.post_data).get("table")
+                except ValueError:
+                    pass
+            return t
+
+        def on_response(r):
+            if r.status == 404 and asked_for(r.request) in gone:
+                expected[r.url] += 1
+        page.on("response", on_response)
+
+        unexpected = lambda: unexpected_errors(errors, expected)
         asleep = lambda: page.locator("#asleep").is_visible()
 
         def wait(cond, seconds, what):
@@ -326,13 +361,12 @@ def main():
             t = "t%d" % (len(Fake.hands) + 1)  # what the user's agent opening a new table does: the old one closes
             Fake.hands[t], Fake.you[t], Fake.mine = 0, 0, t
             del Fake.hands[old]
-            n = len(errors)
+            gone.add(old)
             wait_nudged(lambda: Fake.hands[t] >= 1, 6, "the page did not deal the user's new table")
             assert page.evaluate("() => localStorage.getItem('ringtable')") == t
-            # Chrome logs the old table's 404, which is how the page learns it has gone; nothing else may be logged.
-            seen = errors[n:]
-            assert all("status of 404" in e for e in seen), seen
-            del errors[n:]
+            # Chrome logs the old table's 404, which is how the page learns it has gone: unexpected() passes
+            # over those lines by their URL; nothing else may be logged.
+            assert not unexpected(), unexpected()
 
         @step("ACCOUNT: a long signed-in name shrinks to an ellipsis; Sign out stays whole in the header")
         def _():
@@ -350,9 +384,10 @@ def main():
                 failed.append(name)
                 print("FAIL", name, "-", type(e).__name__, str(e).splitlines()[0] if str(e) else "", flush=True)
                 break
-        if errors:
+        left = unexpected()
+        if left:
             failed.append("errors")
-            print("FAIL browser errors:", errors[:3], flush=True)
+            print("FAIL browser errors:", left[:3], flush=True)
         browser.close()
     srv.shutdown()
     sys.exit(1 if failed else 0)

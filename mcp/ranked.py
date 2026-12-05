@@ -140,6 +140,10 @@ class RankedTables:
         await self.kick()
         return await self._view(tid, table)
 
+    async def of_submission(self, submission: str) -> dict | None:
+        """The table filed for a submission's version (its view), or None."""
+        return await self.view(table_id(submission))
+
     async def view(self, tid: str) -> dict | None:
         """A table as its account's list shows it, or None."""
         table = await self.store.get("ranked-tables", tid)

@@ -73,7 +73,8 @@ def bots_from_env(env: Mapping[str, str], store: AuthStore, public_url: str,
     if env.get("OBGL_BOT_SUBMITS_PER_HOUR"):
         limits = replace(limits, per_hour=int(env["OBGL_BOT_SUBMITS_PER_HOUR"]))
     queue = FinalizeQueue(store, starter=starter_from_env(env, "OBGL_FINALIZE_JOB"))
-    return Bots(store, files, GoBotCheck(command), limits, on_finalized=ranked.enqueue if ranked else None, queue=queue)
+    return Bots(store, files, GoBotCheck(command), limits, on_finalized=ranked.enqueue if ranked else None,
+                table_of=ranked.of_submission if ranked else None, queue=queue)
 
 
 def with_url(table: dict) -> dict:

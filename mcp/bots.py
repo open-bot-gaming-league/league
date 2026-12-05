@@ -10,6 +10,8 @@ program token (programs.py), on the table's API (bot_web.py has the routes).
                      version, bot, table once finalized, ...}
                      state: open (uploading) -> checking (queued to be checked)
                             -> finalized (a version) | rejected (problems)
+                     (finalized but its ranked table not yet noted on it: shown
+                     as checking, so a client sees the version and table together)
                             | superseded (the account started another)
     account-bots     account id -> {versions: [{name, version, submission,
                      created_at, wasm, data_files, data_bytes}], open: submission id | None,
@@ -181,13 +183,17 @@ class Bots:
     def __init__(self, store: AuthStore, files: BotFiles, check: WasmCheck,
                  limits: Limits = Limits(), clock: Callable[[], float] = time.time,
                  on_finalized: Callable[[str, dict], Awaitable[dict]] | None = None,
+                 table_of: Callable[[str], Awaitable[dict | None]] | None = None,
                  queue: FinalizeQueue | None = None) -> None:
         """on_finalized(account, version) is called with each version filed
-        (ranked.py queues its table) and returns the table ({id, ...}).
+        (ranked.py queues its table) and returns the table ({id, ...});
+        table_of(submission id) the table filed for it (whether or not its
+        queuing finished), or None (ranked.py).
         queue: where submissions wait to be checked (default: one in the
         store that starts no job: a runner in this process checks them)."""
         self.store, self.files, self.wasm_check, self.limits, self.clock = store, files, check, limits, clock
         self.on_finalized = on_finalized
+        self.table_of = table_of  # a submission id -> its ranked table if one is filed ({id, ...}), or None
         self.queue = queue if queue is not None else FinalizeQueue(store, clock)
         self._locks: dict[str, anyio.Lock] = {}
 
@@ -289,12 +295,15 @@ class Bots:
             return await self._status(sid, sub)
 
     async def status(self, account: str, sid: str) -> dict:
-        """The submission now. One being checked starts the check's runner
-        if none is on it (the start when it was queued may have failed)."""
+        """The submission now. One with work left (its check, or its ranked
+        table) is put back on the queue if it is not on it (a record the
+        runner before this one took off at MAX_STARTS without its table:
+        the runner settles it now) and starts the runner if none is on it
+        (the start when it was queued may have failed)."""
         async with self._lock(account):
             sub = await self._own(account, sid)
-            if sub["state"] == "checking":
-                await self.queue.kick()
+            if self.pending(sub):
+                await self.queue.add(sid)  # on it already: adds nothing, and starts the runner if needed
             return await self._status(sid, sub)
 
     async def finalize(self, account: str, sid: str) -> dict:
@@ -343,7 +352,27 @@ class Bots:
         if sub is None:
             return False
         return sub["state"] == "checking" or (sub["state"] == "finalized" and "table" not in sub
-                                              and self.on_finalized is not None)
+                                              and not sub.get("table_given_up") and self.on_finalized is not None)
+
+    async def settle_table(self, sid: str) -> str | None:
+        """The runner stops trying to queue a finalized submission's ranked
+        table (finalize.py, after MAX_STARTS). If a start got as far as filing
+        the table (stopped part way through queuing it, or after, before
+        noting it), the queuing is finished (on_finalized does again only
+        what is not yet done) and the table noted on it: its id returned. If
+        none got that far, it shows as finalized from now on, without a
+        table, and None."""
+        sub = await self.store.get("bot-submissions", sid)
+        table = None
+        if sub is not None and self.table_of is not None and await self.table_of(sid) is not None:
+            table = await self.on_finalized(sub["account"], sub["bot"])
+        if table is not None:
+            await self.store.update("bot-submissions", sid,
+                                    lambda s: None if s is None else {**_settled(s), "table": table["id"]})
+            return table["id"]
+        await self.store.update("bot-submissions", sid,
+                                lambda s: None if s is None else {**_settled(s), "table_given_up": True})
+        return None
 
     async def check(self, sid: str) -> None:
         """Check a queued submission (every file read back, sizes and sha256
@@ -435,9 +464,13 @@ class Bots:
         if started:
             sub["sessions"] = sessions
             await self.store.put("bot-submissions", sid, sub)
-        out = {"id": sid, "name": sub["name"], "state": sub["state"], "created_at": sub["created_at"],
+        # Finalized but its ranked table not yet noted on it: shown as still checking (the runner is on it), so
+        # whoever sees it finalized sees its table too (`bot submit` stops asking at the first answer that is
+        # not checking).
+        shown = "checking" if sub["state"] == "finalized" and self.pending(sub) else sub["state"]
+        out = {"id": sid, "name": sub["name"], "state": shown, "created_at": sub["created_at"],
                "wasm": sub["wasm"], "data": sub["data"], "uploads": uploads}
-        for k in ("version", "problems", "expires_at", "requested_at", "bot", "table"):
+        for k in ("problems", "expires_at", "requested_at") + (("version", "bot", "table") if shown == sub["state"] else ()):
             if k in sub:
                 out[k] = sub[k]
         return out

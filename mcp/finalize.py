@@ -64,7 +64,11 @@ class Finalizer:
                 await self.bots.reject(sid, sub, [f"the check was interrupted {sub['attempts']} times without "
                                                   f"finishing: submit the bot again"])
             else:
-                log.error("finalize: %s: its ranked table was not queued after %d starts", sid, sub["attempts"])
+                if await self.bots.settle_table(sid) is None:
+                    log.error("finalize: %s: its ranked table was not queued after %d starts", sid, sub["attempts"])
+                else:
+                    log.warning("finalize: %s: its ranked table was filed; its queuing finished and noted on it after %d starts",
+                                sid, sub["attempts"])
             await self.bots.queue.remove(sid)
             return True
         seen = (sub.get("lease_until"), sub.get("attempts", 0))
