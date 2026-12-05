@@ -187,7 +187,7 @@ func TestDefaultBuildIsHeadsUp(t *testing.T) {
 	}
 }
 
-// A ring seat gains the Lightweight class's fuel at each decision: a bot
+// A ring seat's budget gains 100 million fuel at each decision: a bot
 // that spends 60 million on every one plays on at a ring seat, and runs
 // dry under the arena's default 20 million.
 func TestRingSeatFuel(t *testing.T) {

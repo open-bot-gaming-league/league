@@ -18,15 +18,15 @@ const (
 	StartTimeout = 30 * time.Second
 )
 
-// FuelPerDecision is the fuel a ring seat's budget gains at each decision:
-// the league's Lightweight class, 100 million a decision, banked. The bank
+// FuelPerDecision is the fuel a ring seat's budget gains at each decision.
+// A ring seat's budget is 100 million a decision, banked. The bank
 // has no cap: fuel a bot does not spend carries over to later decisions
 // without limit. The ceiling is on any one decision, which may spend at
 // most the arena's DecisionFuel (1e9), also the budget at the start.
 const FuelPerDecision = 100_000_000
 
-// Limits are a ring seat's arena limits, the Lightweight class: the
-// arena's defaults but for the load and the fuel a decision adds.
+// Limits are a ring seat's arena limits: the arena's defaults but for the
+// load and the fuel a decision adds.
 func Limits() arena.Limits {
 	return arena.Limits{StartFuel: StartFuel, StartTimeout: StartTimeout, FuelPerDecision: FuelPerDecision}
 }
