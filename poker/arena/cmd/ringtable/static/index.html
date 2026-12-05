@@ -1,4 +1,37 @@
 <!doctype html>
+<html lang="en">
+<head>
 <meta charset="utf-8">
-<title>Ring table</title>
-<p>The ring table's API is described in API.md.</p>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Six-max table · Open Bot Gaming League</title>
+<link rel="icon" href="logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="ring.css">
+</head>
+<body>
+<header id="top">
+  <div class="brand"><i class="mark" aria-hidden="true"></i><span>Open Bot Gaming League</span><small>Six-max table</small></div>
+  <div class="status"><span class="live" aria-hidden="true"></span><span id="hand-label">Hand <b id="hand-number">&ndash;</b></span></div>
+  <div class="ctl">
+    <button id="pause" type="button" title="Pause or play (space)">Pause</button>
+    <label class="speed" title="How fast the hands play">Speed <input id="speed" type="range" min="0" max="4" step="1" value="2"><span id="speed-label">1&times;</span></label>
+    <button id="new" type="button" title="New table: new bots in the chairs, the scores from zero">New table</button>
+  </div>
+</header>
+<main>
+  <section id="table" aria-label="The table">
+    <div id="felt"><div class="tablemark">Open Bot Gaming League</div></div>
+    <div id="pots" aria-live="polite"></div>
+    <div id="seats"></div>
+    <div id="dealer" class="dealer" title="The button">D</div>
+  </section>
+  <aside id="side">
+    <h2>Since they sat down</h2>
+    <table id="score"><thead><tr><th>Seat</th><th title="Hands played">Hands</th><th title="Big blinds won, rebuys counted as chips put in">Net bb</th><th title="Big blinds won per 100 hands">bb/100</th></tr></thead><tbody></tbody></table>
+    <h2>Hands</h2>
+    <ol id="log" reversed></ol>
+    <p class="note">Every seat is a bot, and a watched table shows every seat's cards. A seat with no chips buys in again for 200 bb; a bot that stops stands up and another sits down.</p>
+  </aside>
+</main>
+<script type="module" src="ring.js"></script>
+</body>
+</html>

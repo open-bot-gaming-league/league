@@ -1,0 +1,56 @@
+:root{--base:#090b0f;--felt:#15191c;--felt-light:#2b3032;--rim:#8e6946;--plate:#171b1f;--surface:#1d2227;--line:#4d5356;--accent:#e6ac70;--warm:#f3ce88;--muted:#acb4b6;--text:#e9ecec}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--base);color:var(--text);font:14px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+button{font:inherit;color:var(--text);background:var(--surface);border:1px solid #77817a7a;border-radius:6px;padding:5px 12px;cursor:pointer}
+button:hover{border-color:var(--accent)}
+#top{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:10px 20px;border-bottom:1px solid #a8885b30;background:linear-gradient(90deg,#101317,#080a0c);flex-wrap:wrap}
+.brand{display:flex;align-items:center;gap:10px;font-weight:700;letter-spacing:.02em}
+.brand small{color:var(--muted);font-weight:400;padding-left:6px;border-left:1px solid var(--line)}
+.mark{width:30px;height:30px;display:inline-block;background:var(--warm);-webkit-mask:url(logo.svg) center/contain no-repeat;mask:url(logo.svg) center/contain no-repeat}
+.status{color:var(--muted)}.status b{color:var(--text)}
+.live{height:7px;width:7px;border-radius:50%;background:#5cdfac;box-shadow:0 0 13px #5cdfac;display:inline-block;margin-right:7px}
+.paused .live{background:#777;box-shadow:none}
+.ctl{display:flex;gap:12px;align-items:center}
+.speed{display:flex;align-items:center;gap:6px;color:var(--muted)}
+.speed input{width:90px;accent-color:var(--accent)}
+main{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:18px;padding:16px 20px;max-width:1500px;margin:0 auto}
+#table{position:relative;aspect-ratio:16/10;min-height:360px;user-select:none;overflow:hidden}
+#felt{position:absolute;left:12%;right:12%;top:15%;bottom:16%;border-radius:47%/43%;background:radial-gradient(ellipse at 50% 35%,var(--felt-light),var(--felt) 66%);border:4px solid var(--rim);box-shadow:0 0 0 7px #282725,0 0 0 8px #555759,0 20px 38px #000b,inset 0 0 90px #0006,inset 0 0 0 2px #e7b57a2a}
+#felt:after{content:'';position:absolute;inset:14px;border-radius:inherit;border:1px solid #dcc09522}
+.tablemark{position:absolute;top:24%;left:50%;transform:translateX(-50%);font:600 12px system-ui,sans-serif;letter-spacing:.25em;text-transform:uppercase;color:#c2b3a038;white-space:nowrap}
+.seat{position:absolute;z-index:20;transform:translate(-50%,-50%);min-width:150px;max-width:180px;padding:8px 12px;background:var(--plate);border:1px solid var(--line);border-top:1px solid #9d74504d;border-radius:5px;box-shadow:0 6px 17px #000a;transition:opacity .25s,border-color .25s}
+.seat .name{font-weight:700;font-size:13px;display:flex;justify-content:space-between;gap:8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.seat .stack{color:var(--muted);font-size:12px;margin-top:2px}
+.seat .said{color:var(--accent);font-size:12px;font-weight:700;min-height:17px;margin-top:2px;white-space:nowrap}
+.seat.folded{opacity:.5}.seat.folded .said{color:#c3c7ca}
+.seat.acting{border-color:var(--accent);box-shadow:0 6px 17px #000a,0 0 0 3px #e6ac7024}
+.seat.won{border-color:var(--warm)}.seat.won .said{color:var(--warm)}
+.seat .tag{font-weight:400;color:var(--muted);font-size:11px}
+.dealer{position:absolute;z-index:15;left:0;top:0;width:22px;height:22px;border-radius:50%;background:var(--warm);color:#201912;font:700 11px system-ui,sans-serif;display:grid;place-items:center;box-shadow:0 2px 6px #0009;transition:transform .5s cubic-bezier(.3,1.3,.5,1)}
+.card{position:absolute;left:0;top:0;perspective:600px;will-change:transform}
+.card .flip{position:relative;width:100%;height:100%;transform-style:preserve-3d}
+.card .face{position:absolute;inset:0;backface-visibility:hidden;border-radius:5%;overflow:hidden;box-shadow:0 3px 9px #0007;background:#fff}
+.card .face img{width:100%;height:100%;display:block}
+.card .back{transform:rotateY(180deg)}
+.card.dead{opacity:.35;transition:opacity .3s}
+.chips{position:absolute;left:0;top:0;z-index:12;display:flex;align-items:center;gap:5px;color:#f1ede7;background:#25262a;border:1px solid #b2977550;border-radius:40px;padding:3px 9px 3px 4px;font:700 12px system-ui,sans-serif;box-shadow:0 4px 9px #0006;white-space:nowrap;will-change:transform}
+.chips i{width:12px;height:12px;border-radius:50%;background:#b9794c;border:2px solid #eacba7;box-shadow:0 0 0 1px #263039}
+.chips.pot{background:#101216;border-color:#8a92774a}
+#pots{position:absolute;left:50%;top:69%;transform:translateX(-50%);z-index:11;display:flex;gap:8px;white-space:nowrap}
+#pots .pot{padding:4px 10px;border-radius:8px;background:#101216;border:1px solid #8a92774a;color:var(--muted);font-size:12px}
+#pots .pot b{color:var(--text);padding-left:5px}
+#pots .pot.side{background:#57341d8c;border-color:#cd945c7a}
+#side{background:var(--plate);border:1px solid var(--line);border-radius:8px;padding:12px 14px;max-height:calc(100vh - 110px);overflow:auto}
+#side h2{font-size:12px;text-transform:uppercase;letter-spacing:.12em;color:var(--muted);margin:4px 0 8px}
+#score{width:100%;border-collapse:collapse;font-size:13px;margin-bottom:14px}
+#score th{text-align:right;font-weight:400;color:var(--muted);font-size:11px;padding:2px 4px}
+#score td{text-align:right;padding:3px 4px;border-top:1px solid #ffffff10}
+#score th:first-child,#score td:first-child{text-align:left}
+.pos{color:#7fd6a8}.neg{color:#e58c7a}
+#log{margin:0;padding-left:30px;font-size:12px;color:var(--muted)}
+#log li{margin:3px 0}#log li b{color:var(--text);font-weight:600}
+.cardname{font-weight:700;color:var(--text)}.cardname.r{color:#ff8f87}.cardname.d{color:#7fb3ff}.cardname.c{color:#7fd6a8}
+.note{font-size:11px;color:var(--muted);border-top:1px solid #ffffff10;padding-top:8px;margin-top:12px}
+@media (max-width:980px){main{grid-template-columns:1fr}#side{max-height:none}}
+@media (max-width:640px){#top{padding:8px 10px}main{padding:8px}#table{aspect-ratio:3/4}.seat{min-width:92px;max-width:110px;padding:5px 7px}.seat .name{font-size:11px}.seat .stack,.seat .said{font-size:10px}.brand small{display:none}.tablemark{display:none}#felt{left:8%;right:8%;top:12%;bottom:14%}}
+@media (prefers-reduced-motion:reduce){.dealer,.seat{transition:none}}

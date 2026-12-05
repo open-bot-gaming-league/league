@@ -3,9 +3,11 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -314,5 +316,31 @@ func TestEventKinds(t *testing.T) {
 	}
 	if want := []string{"raise", "call", "call", "call", "check", "bet", "raise"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("%v, want %v", got, want)
+	}
+}
+
+// The page and every file it loads are in the binary: its scripts, the
+// card faces for every card the engine names, the back and the mark.
+func TestPageServed(t *testing.T) {
+	page, err := fs.Sub(static, "static")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(newServer(pool(), 10, 4, time.Hour).handler(page))
+	defer ts.Close()
+	paths := []string{"/", "/ring.js", "/ring.css", "/cardmotion.js", "/logo.svg", "/cards/back.svg"}
+	for c := range engine.Card(52) {
+		n := c.String()
+		paths = append(paths, "/cards/"+n[:1]+strings.ToUpper(n[1:])+".svg")
+	}
+	for _, p := range paths {
+		res, err := http.Get(ts.URL + p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != 200 {
+			t.Errorf("%s: %d", p, res.StatusCode)
+		}
 	}
 }
