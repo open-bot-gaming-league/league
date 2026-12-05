@@ -85,7 +85,7 @@ wait_healthy "$TABLE_ADDR" "$TABLE_PID" table
 # Each open table holds six instances; OBGL_RING_TABLES caps how many.
 if [ "${OBGL_RING:-}" = 1 ]; then
   RING_ADDR=127.0.0.1:9791
-  RING_BOTS="${OBGL_RING_BOTS:-Pilot1=./arena/ring/pilot1.wasm@./table/data/pilot1 Badger=./arena/ring/tgen.wasm@./arena/ring/animals/badger Anglerfish=./arena/ring/tgen.wasm@./arena/ring/animals/anglerfish Jaguar=./arena/ring/tgen.wasm@./arena/ring/animals/jaguar Cheetah=./arena/ring/tgen.wasm@./arena/ring/animals/cheetah}"
+  RING_BOTS="${OBGL_RING_BOTS:-Orca=./arena/ring/pilot1.wasm@./table/data/pilot1 Badger=./arena/ring/tgen.wasm@./arena/ring/animals/badger Anglerfish=./arena/ring/tgen.wasm@./arena/ring/animals/anglerfish Jaguar=./arena/ring/tgen.wasm@./arena/ring/animals/jaguar Cheetah=./arena/ring/tgen.wasm@./arena/ring/animals/cheetah}"
   set --
   for b in $RING_BOTS; do
     set -- "$@" -bot "$b"

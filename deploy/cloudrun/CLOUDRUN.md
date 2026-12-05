@@ -443,7 +443,7 @@ six-seat ring table, to watch or to play at (`poker/arena/cmd/ringtable`), on
 starts and `/table/ring/` is not served.
 
 Its pool is `OBGL_RING_BOTS`, space-separated `Name=module.wasm@datadir`
-entries; by default the neural player (`guests/pilot1`) and the rules
+entries; by default the neural player (`guests/pilot1`, seated as Orca) and the rules
 engine's four characters (`guests/tgen`, configs under
 `./arena/ring/animals/`), all built into the image as ring modules under
 `./arena/ring/`. The neural player's weights are not published; they are

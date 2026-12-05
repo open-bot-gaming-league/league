@@ -3,7 +3,7 @@
 // so the page sets the pace, and a person may take chair 0. The page and
 // its API are described in API.md.
 //
-//	ringtable -addr :8090 -bot Badger=guests/tgen@guests/tgen/animals/badger -bot Pilot1=pilot1.wasm@weights
+//	ringtable -addr :8090 -bot Badger=guests/tgen@guests/tgen/animals/badger -bot Orca=pilot1.wasm@weights
 //
 // A -bot is Name=path, where path is a .wasm ring module or a Go bot package
 // directory (built here); Name=path@dir also gives the bot the files in dir
