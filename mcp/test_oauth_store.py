@@ -334,6 +334,11 @@ async def test_firestore_transact_starts_over_when_it_gives_up(fs, monkeypatch, 
         async def refused(self):
             if refusals[0]:
                 refusals[0] -= 1
+                # As the server does with a commit it refuses: the transaction
+                # ends there and its reads are let go. (A fresh one stands in
+                # for it, holding nothing, for the client's give-up to roll back.)
+                await self._rollback()
+                await self._begin()
                 raise exceptions.Aborted("contention")
             return await commit(self)
 
@@ -357,12 +362,57 @@ async def test_firestore_transact_starts_over_when_it_gives_up(fs, monkeypatch, 
 
     await fs.transact([A, B], append)
     assert refusals == [0]
-    # Commit: at least four runs (two refused, the give-up, one more refused,
-    # then the one that lands). Can be more: a refusal faked here leaves the
-    # emulator's transaction open with its reads locked, so the next tries
-    # can meet a lock timeout (Aborted) until it lapses: started over too.
-    assert len(runs) >= 4 if where == "commit" else len(runs) == 2
+    # Commit: two refused (the give-up), one more refused, one that lands.
+    assert len(runs) == (4 if where == "commit" else 2)
     assert await fs.get(*A) == await fs.get(*B) == {"items": [1]}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shape", ["gave-up", "aborted"])
+async def test_firestore_transact_starts_over_without_limit_and_its_pause_doubles_to_a_second(monkeypatch, shape):
+    """No emulator: the Firestore client stubbed to give up 1,100 times
+    running, in either shape. transact() starts over every time and files
+    the records the once; the bound on each pause is 20 ms, doubling, then
+    one second for good."""
+    pytest.importorskip("google.api_core")
+    from types import SimpleNamespace
+
+    from google.api_core import exceptions
+    import oauth.store
+
+    gave_up, runs, written, bounds = 1100, [], [], []
+
+    def transactional(body):
+        async def run(transaction):
+            runs.append(1)
+            if len(runs) <= gave_up:
+                if shape == "aborted":
+                    raise exceptions.Aborted("Transaction lock timeout")
+                raise ValueError("Failed to commit transaction in 20 attempts.") from exceptions.Aborted("contention")
+            await body(transaction)
+        return run
+
+    async def get(transaction=None):
+        return None
+
+    async def sleep(seconds):
+        pass
+
+    store = object.__new__(FirestoreStore)
+    store._firestore = SimpleNamespace(async_transactional=transactional)
+    store._db = lambda: SimpleNamespace(transaction=lambda **_: SimpleNamespace())
+    store._doc = lambda kind, key: SimpleNamespace(get=get)
+    store._live = lambda snapshot: snapshot
+    monkeypatch.setattr(FirestoreStore, "_write", staticmethod(lambda transaction, ref, body: written.append(body)))
+    monkeypatch.setattr(oauth.store.asyncio, "sleep", sleep)
+    monkeypatch.setattr(oauth.store.random, "uniform", lambda low, high: bounds.append((low, high)) or high)
+
+    assert await store.transact([A], lambda r: {A: {"ok": True}}) == {A: {"ok": True}}
+    assert len(runs) == gave_up + 1 and len(written) == 1
+    highs = [high for _, high in bounds]
+    assert len(bounds) == gave_up and {low for low, _ in bounds} == {0}
+    assert highs[:7] == pytest.approx([0.02, 0.04, 0.08, 0.16, 0.32, 0.64, 1.0])
+    assert set(highs[6:]) == {1.0}
 
 
 @firestore_only

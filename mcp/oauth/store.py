@@ -365,15 +365,15 @@ class FirestoreStore:
             filed.clear()
             filed.update(writes)
 
-        tries = 0
+        pause = TRANSACT_PAUSE
         while True:
             try:
                 await run(self._db().transaction(max_attempts=TRANSACT_ATTEMPTS))
             except (exceptions.Aborted, ValueError) as e:
                 if not isinstance(e, exceptions.Aborted) and not isinstance(e.__cause__, exceptions.Aborted):
                     raise  # not contention: change() refused, or a write it didn't read
-                tries += 1
-                await asyncio.sleep(random.uniform(0, min(TRANSACT_PAUSE_MAX, TRANSACT_PAUSE * 2 ** tries)))
+                await asyncio.sleep(random.uniform(0, pause))
+                pause = min(TRANSACT_PAUSE_MAX, pause * 2)
                 continue
             return filed
 
@@ -412,7 +412,7 @@ class FirestoreStore:
 
 
 TRANSACT_ATTEMPTS = 20  # a Firestore transaction's tries under contention before it gives up (then transact() starts it over)
-TRANSACT_PAUSE = 0.02  # s: transact()'s first pause before starting over, at random up to this, doubling
+TRANSACT_PAUSE = 0.02  # s: transact()'s first pause before starting over is at random up to this; the bound doubles
 TRANSACT_PAUSE_MAX = 1.0  # s: and its longest
 
 
