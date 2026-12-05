@@ -15,6 +15,9 @@ expiry), /revoke. What is ours:
   `finish_upstream()`: it picks the account, mints our authorization code
   bound to it, and returns the URL that sends the browser back to the MCP
   client's redirect_uri.
+- With the sign-in allowlist on (allowlist.py), `finish_upstream()`
+  admits only listed accounts, before filing any account record, and
+  `exchange_refresh_token()` checks again; an unreadable list refuses.
 - Codes, access and refresh tokens are opaque random strings we mint and
   file in the store by their sha256. Access tokens carry the account id
   as `subject`, so the SDK binds each MCP session to the account that
@@ -46,6 +49,7 @@ from mcp.server.auth.provider import (
 )
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 
+from .allowlist import Allowlist, AllowlistUnavailable
 from .idp import UpstreamError, UpstreamIdP
 from .store import AuthStore
 
@@ -97,6 +101,17 @@ class SignInError(Exception):
     their client to start again."""
 
 
+class NotInvited(Exception):
+    """The allowlist is on and this account is not on it. Carries what the
+    invite-only page shows."""
+
+    def __init__(self, provider: str, account_id: str, display_name: str) -> None:
+        super().__init__(f"{account_id} ({display_name}) is not on the sign-in allowlist")
+        self.provider = provider
+        self.account_id = account_id
+        self.display_name = display_name
+
+
 class LeagueOAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshToken, AccessToken]):
     """The SDK protocol (subclassed explicitly, so its default refusal of
     the SEP-990 identity-assertion grant, which we do not offer, applies)
@@ -109,9 +124,11 @@ class LeagueOAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, Re
         issuer_url: str,
         resource_url: str,
         idps: Sequence[UpstreamIdP] = (),
+        allowlist: Allowlist | None = None,
         clock: Callable[[], float] = time.time,
     ) -> None:
         self.store = store
+        self.allowlist = allowlist if allowlist is not None else Allowlist(store, on=False)
         self.issuer_url = issuer_url.rstrip("/")
         self.resource_url = resource_url
         self.idps = {idp.name: idp for idp in idps}
@@ -200,6 +217,12 @@ class LeagueOAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, Re
             identity = await self.idps[idp_name].identify(code=code, code_verifier=upstream["code_verifier"])
         except UpstreamError:
             return self._error_redirect(record, "server_error", f"sign-in with {idp_name} failed")
+        # Checked before the account is filed, so someone not on the list
+        # leaves no record. AllowlistUnavailable propagates: the page
+        # refuses, and nobody signs in while the list can't be read.
+        candidate = f"{idp_name}:{identity.provider_user_id}"
+        if not await self.allowlist.admits(candidate):
+            raise NotInvited(idp_name, candidate, identity.display_name)
         account_id = await self._upsert_account(idp_name, identity.provider_user_id, identity.display_name)
         return await self._issue_code(record, account_id)
 
@@ -302,9 +325,19 @@ class LeagueOAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, Re
     async def exchange_refresh_token(
         self, client: OAuthClientInformationFull, refresh_token: RefreshToken, scopes: list[str]
     ) -> OAuthToken:
+        # The allowlist is checked again here, so removing an account takes
+        # effect within an access token's life. An account no longer listed
+        # loses the pair; an unreadable list refuses without touching it.
+        try:
+            admitted = await self.allowlist.admits(str(refresh_token.subject or ""))
+        except AllowlistUnavailable:
+            raise TokenError("invalid_grant", "sign-in is unavailable") from None
         record = await self.store.take("refresh", _hash(refresh_token.token))
         if record is None:
             raise TokenError("invalid_grant", "refresh token already used")
+        if not admitted:
+            await self.store.delete("access", record["access_key"])
+            raise TokenError("invalid_grant", "this account is not on the sign-in allowlist")
         await self.store.delete("access", record["access_key"])
         return await self._issue_tokens(client.client_id, scopes, record["subject"], record["resource"])
 

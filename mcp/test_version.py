@@ -29,11 +29,11 @@ def test_version_returns_the_sha_from_the_environment(monkeypatch):
     r = _get_version(monkeypatch, SHA)
     assert r.status_code == 200
     assert r.headers["content-type"].startswith("application/json")
-    assert r.json() == {"sha": SHA}
+    assert r.json() == {"sha": SHA, "signin_allowlist": False}
 
 
 def test_version_says_unknown_when_nobody_set_it(monkeypatch):
     for unset in (None, ""):
         r = _get_version(monkeypatch, unset)
         assert r.status_code == 200
-        assert r.json() == {"sha": "unknown"}
+        assert r.json() == {"sha": "unknown", "signin_allowlist": False}

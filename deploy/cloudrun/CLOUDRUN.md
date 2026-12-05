@@ -233,6 +233,7 @@ delete an account, see "Deleting an account" below.
 | `OBGL_GITHUB_CLIENT_ID`, `OBGL_GITHUB_CLIENT_SECRET` | Secret Manager | both or neither; neither = no GitHub button |
 | `OBGL_GOOGLE_CLIENT_ID`, `OBGL_GOOGLE_CLIENT_SECRET` | Secret Manager | same, for Google |
 | `OBGL_GITHUB_REDIRECT_URI`, `OBGL_GOOGLE_REDIRECT_URI` | unset | default `<OBGL_PUBLIC_URL>/login/<github\|google>/callback`; the path must be exactly that |
+| `OBGL_SIGNIN_ALLOWLIST` | unset; a deploy that limits sign-in sets it (`1`) | present, with ANY value (empty, whitespace and `0` included) = only accounts on the list can sign in ("Sign-in allowlist" below); absent = anyone can. Refused at startup without `OBGL_PUBLIC_URL`, and when the environment holds a name that looks like a misspelling of it |
 
 ### Storage: Firestore
 
@@ -280,6 +281,44 @@ Create, in `PROJECT`:
 Check: after a sign-in, `oauth_accounts` and `oauth_clients` hold
 documents (the Firestore console's data view). Deploy the same image
 again; the connector still works without signing in again.
+
+### Sign-in allowlist
+
+A deployment that is not for everyone (a test service) sets
+`OBGL_SIGNIN_ALLOWLIST`. Then only listed accounts can finish signing in;
+anyone else, after signing in at GitHub or Google, gets an "invite only"
+page that shows their account id, and no account record is made for
+them. The check runs at every sign-in (the connector's and the browser
+table's: both go through `/login`) and at every refresh-token exchange,
+so removing an account ends its connector session within the access
+token's hour. Program tokens it already made and its table session are
+not ended: delete the account ("Deleting an account") for that.
+
+The list is the Firestore document `oauth_signin-allowlist/list` with one
+field, `record`, of type **string**, holding JSON:
+`{"accounts":{}}` (empty: nobody), or
+`{"accounts":{"github:<numeric user id>":"<login>"}}` with one entry per
+account. That is the whole document; it can be typed in the Firestore
+console as is. A GitHub account is matched by its numeric id; the name is
+only shown. It is read at every check, so a change takes effect at the
+next sign-in or refresh, with no deploy or restart. It fails closed: with the setting on,
+a missing, unreadable or malformed list refuses every sign-in ("Sign-in
+is unavailable", 503), and an empty list lets nobody in.
+`/version` reports `"signin_allowlist": true` when the setting is on, and
+the sign-in page says "Invite only": `deploy/local/smoke.py --allowlist on`
+checks the first after a deploy (`--allowlist off` on a deploy that must
+stay open).
+
+Edit the list with `deploy/cloudrun/allowlist.py` (a dry run unless
+`--write`), with the project's credentials:
+
+```
+python3 deploy/cloudrun/allowlist.py --project PROJECT init --write            # seed an empty list (before the first deploy that sets the setting)
+python3 deploy/cloudrun/allowlist.py --project PROJECT add github LOGIN --write # looks the login up for its numeric id
+python3 deploy/cloudrun/allowlist.py --project PROJECT add google:SUB NAME --write  # the id the invite-only page showed
+python3 deploy/cloudrun/allowlist.py --project PROJECT remove github:ID --write
+python3 deploy/cloudrun/allowlist.py --project PROJECT show
+```
 
 ### Deleting an account
 

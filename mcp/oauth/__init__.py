@@ -15,6 +15,8 @@ Environment (HTTP transport only):
     OBGL_AUTH_FILE      the file store's path (default $OBGL_STATE_DIR/oauth.json)
     OBGL_GITHUB_CLIENT_ID / _CLIENT_SECRET / _REDIRECT_URI    see idp.py
     OBGL_GOOGLE_CLIENT_ID / _CLIENT_SECRET / _REDIRECT_URI
+    OBGL_SIGNIN_ALLOWLIST  present (any value, even empty) = only listed accounts can
+                        sign in; absent = anyone can -- see allowlist.py
 """
 
 from __future__ import annotations
@@ -25,6 +27,8 @@ from urllib.parse import urlparse
 
 from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, RevocationOptions
 
+from . import allowlist
+from .allowlist import Allowlist
 from .idp import UpstreamIdP, idps_from_env
 from .provider import LeagueOAuthProvider
 from .store import AuthStore, MemoryStore, store_from_env
@@ -39,6 +43,7 @@ class OAuthConfig:
     mcp_path: str  # the MCP endpoint's path; public_url + mcp_path is the token audience
     store: AuthStore = field(default_factory=MemoryStore)
     idps: Sequence[UpstreamIdP] = ()
+    allowlist_on: bool = False  # OBGL_SIGNIN_ALLOWLIST (allowlist.py)
 
     def __post_init__(self) -> None:
         self.public_url = self.public_url.rstrip("/")
@@ -53,6 +58,7 @@ class OAuthConfig:
     @classmethod
     def from_env(cls, env: Mapping[str, str], mcp_path: str) -> OAuthConfig | None:
         public_url = env.get("OBGL_PUBLIC_URL")
+        allowlist.check_env(env, oauth_on=bool(public_url))
         if not public_url:
             # A deployed image sets OBGL_REQUIRE_AUTH=1, so a deploy that
             # forgets the issuer stops here instead of serving /mcp with
@@ -66,11 +72,16 @@ class OAuthConfig:
             mcp_path=mcp_path,
             store=store_from_env(env),
             idps=idps_from_env(env, public_url),
+            allowlist_on=allowlist.enabled(env),
         )
 
     def provider(self) -> LeagueOAuthProvider:
         return LeagueOAuthProvider(
-            self.store, issuer_url=self.public_url, resource_url=self.resource_url, idps=self.idps
+            self.store,
+            issuer_url=self.public_url,
+            resource_url=self.resource_url,
+            idps=self.idps,
+            allowlist=Allowlist(self.store, on=self.allowlist_on),
         )
 
     def auth_settings(self) -> AuthSettings:

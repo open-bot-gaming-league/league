@@ -660,7 +660,10 @@ def build_server(base_url: str | None = None, oauth: OAuthConfig | None = None, 
         # what is running without a deploy log. Cloud Run: baked into
         # the image by the Dockerfile's OBGL_GIT_SHA build arg; local:
         # deploy/local/run.sh. "unknown" = nobody set it (a bare run).
-        return JSONResponse({"sha": os.environ.get("OBGL_GIT_SHA") or "unknown"})
+        # signin_allowlist: whether only listed accounts can sign in
+        # (oauth/allowlist.py), so a deploy can be checked from outside.
+        return JSONResponse({"sha": os.environ.get("OBGL_GIT_SHA") or "unknown",
+                             "signin_allowlist": provider is not None and provider.allowlist.on})
 
     return server
 

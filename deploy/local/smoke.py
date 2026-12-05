@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """smoke.py: prove a running Open Bot Gaming League stack answers, over HTTP only.
 
-  smoke.py --url http://127.0.0.1:9792 --repo DIR [--sha SHA] [--require oauth,version,docs] [--sign-in IDP] [--stay-on-base]
+  smoke.py --url http://127.0.0.1:9792 --repo DIR [--sha SHA] [--require oauth,version,docs] [--allowlist on|off] [--sign-in IDP] [--stay-on-base]
 
 Needs the `mcp` package (run it with the venv python run.sh built, or any
 venv with mcp==2.3.0). Checks, printing one line each:
@@ -16,7 +16,8 @@ venv with mcp==2.3.0). Checks, printing one line each:
            and the Mcp-Session-Id header), then, with the MCP client:
            table(), one act() on its first legal action, and (a sha with
            any-size betting) one off-menu raise by kind and amount, played to the end
-  version  GET /version == {"sha": SHA}        (only if --sha)
+  version  GET /version has "sha": SHA          (only if --sha)
+  allowlist GET /version has "signin_allowlist": true / false  (only if --allowlist on|off)
   docs     GET /docs/AGENTS.md == DIR/docs/AGENTS.md, byte for byte; and GET /docs/privacy
            and /docs/terms are 200 text/html (the pages the sign-in screens link to)
   table    GET /table/api/info is 200 and lists the bots (public: no sign-in). Then the
@@ -287,6 +288,8 @@ def main():
     ap.add_argument("--sha")
     ap.add_argument("--require", default="")
     ap.add_argument("--sign-in", metavar="IDP", help="sign in with this IdP's button (only a server wired to a test IdP allows it)")
+    ap.add_argument("--allowlist", choices=("on", "off"),
+                    help="GET /version must report the sign-in allowlist on (staging) or off (prod)")
     ap.add_argument("--stay-on-base", action="store_true",
                     help="the table check follows redirects to the OAuth issuer on --url's origin")
     a = ap.parse_args()
@@ -313,6 +316,12 @@ def main():
         asyncio.run(play(base, token))
     else:
         print("mcp      skipped: needs a signed-in account (--sign-in against a server wired to a test IdP)")
+
+    if a.allowlist:
+        status, _, body = get(base + "/version")
+        got = json.loads(body).get("signin_allowlist") if status == 200 else None
+        check("allowlist", got is (a.allowlist == "on"),
+              f"GET /version signin_allowlist -> {got!r} (want {a.allowlist})")
 
     if a.sha:
         status, _, body = get(base + "/version")

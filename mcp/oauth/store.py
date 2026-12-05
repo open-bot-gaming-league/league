@@ -29,6 +29,8 @@ with a durable backend, across restarts) is a JSON object filed under a
     ranked-queue      the tables waiting or playing, in order (one record, key "queue")
     (the last three belong to mcp/ranked.py)
     account-badges    the badges an account's ranked tables earned, by account id (mcp/badges.py)
+    signin-allowlist  the accounts that may sign in, when the allowlist is on (one record, key "list";
+                      oauth/allowlist.py)
 
 Bearer secrets (codes, tokens) are filed by their sha256, never in the
 clear, so a copy of the store is not a copy of anyone's tokens. (Registered
@@ -65,6 +67,7 @@ KINDS = (
     "bot-submissions", "account-bots", "finalize-queue",
     "ranked-tables", "account-ranked", "ranked-queue",
     "account-badges",
+    "signin-allowlist",
 )
 
 Record = dict[str, Any]

@@ -24,8 +24,9 @@ from starlette.responses import HTMLResponse, RedirectResponse, Response
 
 from pages import legal_link
 
+from .allowlist import AllowlistUnavailable
 from .idp import callback_path
-from .provider import LeagueOAuthProvider, SignInError
+from .provider import LeagueOAuthProvider, NotInvited, SignInError
 
 logger = logging.getLogger(__name__)
 
@@ -123,6 +124,28 @@ def _expired(e: SignInError) -> HTMLResponse:
     )
 
 
+def _not_invited(e: NotInvited) -> HTMLResponse:
+    logger.info("sign-in refused: %s is not on the allowlist", e.account_id)  # the id only: no name in the logs
+    return _page(
+        "Invite only",
+        "<h1>This server is invite only</h1>"
+        f'<p class="who">You signed in as <strong>{html.escape(e.display_name)}</strong>, '
+        "which is not on its list.</p>"
+        f'<p class="small">If you were invited, send us this id: <strong>{html.escape(e.account_id)}</strong></p>',
+        status=403,
+    )
+
+
+def _unavailable(e: AllowlistUnavailable) -> HTMLResponse:
+    logger.error("sign-in refused, allowlist unavailable: %s", e)
+    return _page(
+        "Sign-in unavailable",
+        "<h1>Sign-in is unavailable</h1>"
+        '<p class="who">Nobody can sign in here right now. Try again later.</p>',
+        status=503,
+    )
+
+
 def _redirect(url: str) -> RedirectResponse:
     # 303: the browser follows a POST's answer with a GET.
     return RedirectResponse(url, status_code=303, headers={"Cache-Control": "no-store"})
@@ -146,9 +169,11 @@ def sign_in_page(provider: LeagueOAuthProvider, request_id: str, client_name: st
         buttons.append('<p class="small">Sign-in is not set up on this server.</p>')
     buttons.append(_button("/login/cancel", request_id, "Cancel", "cancel"))
     privacy = f'<p class="small">{html.escape(PRIVACY_NOTE)}</p>' if PRIVACY_NOTE else ""
+    invite = '<p class="small">Invite only: only listed accounts can sign in here.</p>' if provider.allowlist.on else ""
     return (
         "<h1>Sign in to play</h1>"
-        f'<p class="who"><strong>{who}</strong> wants to play Bot Poker for you. After you choose, '
+        + invite
+        + f'<p class="who"><strong>{who}</strong> wants to play Bot Poker for you. After you choose, '
         f"you go back to <strong>{html.escape(redirect_host)}</strong>.</p>"
         + "".join(buttons)
         + privacy
@@ -196,6 +221,10 @@ def register_login_routes(server: MCPServer, provider: LeagueOAuthProvider) -> N
                 )
             except SignInError as e:
                 return _expired(e)
+            except NotInvited as e:
+                return _not_invited(e)
+            except AllowlistUnavailable as e:
+                return _unavailable(e)
             return _redirect(url)
 
     for name in provider.idps:
