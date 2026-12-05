@@ -494,6 +494,14 @@ async function call(method, path, body) {
   return data;
 }
 const enc = encodeURIComponent;
+// Who is signed in: the felt's top right on a wide window; on a phone (table.css's drawer query) the felt's top row
+// is the bot's cards and plate, so the same line heads the drawer.
+const PHONE = matchMedia('(max-width:760px),(max-height:500px)');
+function placeAccount() {
+  const a = $('account');
+  if (PHONE.matches) $('side').prepend(a); else $('felt').append(a);
+}
+PHONE.addEventListener('change', placeAccount);
 function signIn() { location.assign('signin?next=' + enc(location.pathname + location.search + location.hash)); }   // back to this very link
 function clearTable() {
   M.skip();
@@ -830,7 +838,10 @@ new ResizeObserver(layout).observe(felt);         // the window, and the dock ch
     if (league) {
       if (!league.account) { signIn(); return; }
       $('league').hidden = false;
+      $('account').hidden = false;                  // the header: who is signed in, and Sign out
       $('account-name').textContent = league.account.name;
+      $('account').title = 'Signed in as ' + league.account.name;
+      placeAccount();
       if (league.ranked) showRanked();
     }
     net = true;

@@ -11,6 +11,10 @@ button:hover{border-color:var(--accent)}
 .live{height:7px;width:7px;border-radius:50%;background:#5cdfac;box-shadow:0 0 13px #5cdfac;display:inline-block;margin-right:7px}
 .paused .live{background:#777;box-shadow:none}
 .ctl{display:flex;gap:12px;align-items:center}
+.account{color:var(--text);white-space:nowrap;max-width:260px;display:flex;align-items:baseline;gap:5px;min-width:0}.account[hidden]{display:none}.account .dim{color:var(--muted);flex:none}
+/* a long name shrinks to an ellipsis; Sign out always shows */
+#account-name{min-width:0;overflow:hidden;text-overflow:ellipsis}.account button{flex:none}
+button.link{background:none;border:0;padding:0 2px;color:var(--accent);text-decoration:underline}
 .speed{display:flex;align-items:center;gap:6px;color:var(--muted)}
 .speed input{width:90px;accent-color:var(--accent)}
 main{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:18px;padding:16px 20px;max-width:1500px;margin:0 auto}

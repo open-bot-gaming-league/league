@@ -422,13 +422,17 @@ class TableWeb:
 
     async def info(self, request: Request, account: str | None, party: Party | None) -> dict:
         info = await self._call(self.client.info)
-        who = None
-        if account is not None:
-            rec = await self.provider.account(account) or {}
-            who = {"name": rec.get("display_name") or "you"}
-        info["league"] = {"account": who, "signIn": self.signin_url(COOKIE_PATH + "/"), "signOut": COOKIE_PATH + "/signout",
-                          "ranked": self.ranked}
+        info["league"] = {"account": await self.who(account), "signIn": self.signin_url(COOKIE_PATH + "/"),
+                          "signOut": COOKIE_PATH + "/signout", "ranked": self.ranked}
         return info
+
+    async def who(self, account: str | None) -> dict | None:
+        """The signed-in player as the pages show them in their header:
+        {name}, or None when no one is signed in."""
+        if account is None:
+            return None
+        rec = await self.provider.account(account) or {}
+        return {"name": rec.get("display_name") or "you"}
 
     async def state(self, request: Request, account: str, party: Party) -> dict:
         q = request.query_params
@@ -592,7 +596,7 @@ class RingWeb:
 
         GET  /table/ring/                the page (sign-in first if needed)
         GET  /table/ring/<file>          the page's files: scripts, card faces, the mark
-        GET  /table/ring/api/info        the ring table's api/info
+        GET  /table/ring/api/info        the ring table's api/info + `league` ({account: {name}, signOut})
         GET  /table/ring/api/state       ?table=ID
         POST /table/ring/api/new         {seed, play}
         POST /table/ring/api/next        {table, hand}
@@ -662,6 +666,9 @@ class RingWeb:
                     raise ApiError(404, "no such table to play at: a program token plays its owner's table, "
                                         "api/info's mine (the table named has closed, or is only watched)")
                 result = await self.play(account, method, name, body, table)
+                if name == "info" and isinstance(result, dict):
+                    # Who is signed in, for the page's header, as the heads-up table's api/info has it.
+                    result["league"] = {"account": await self.web.who(account), "signOut": COOKIE_PATH + "/signout"}
                 response = JSONResponse(result, headers=headers)
             except ApiError as e:
                 response = JSONResponse(e.body, status_code=e.status, headers={**headers, **e.headers})

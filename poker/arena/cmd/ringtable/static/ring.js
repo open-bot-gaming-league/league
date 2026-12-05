@@ -46,6 +46,17 @@ function signIn(url) {
   u.searchParams.set('next', location.pathname + location.search + location.hash);
   location.assign(u.href);
 }
+// Behind the league's sign-in: who is signed in, in the header, and Sign out.
+function showAccount(league) {
+  if (!league || !league.account) return;
+  $('account').hidden = false;
+  $('account-name').textContent = league.account.name;
+  $('account').title = 'Signed in as ' + league.account.name;
+  $('sign-out').onclick = async () => {
+    await fetch(league.signOut, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }).catch(() => {});
+    location.reload();                              // signed out: the page asks for sign-in again, for this same link
+  };
+}
 // The table this page shows, remembered here and in the address: the address is a link to it.
 function useTable(id) {
   tableId = id; localStorage.setItem('ringtable', id);
@@ -608,6 +619,7 @@ async function boot() {
   M.start();
   M.onIdle = idle;
   info = await call('GET', 'api/info');
+  showAccount(info.league);
   // A link's ?table= first, else the table this browser had; one that has closed gets a new table.
   const want = new URLSearchParams(location.search).get('table') || localStorage.getItem('ringtable');
   let s = null;

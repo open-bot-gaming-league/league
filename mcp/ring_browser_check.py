@@ -334,6 +334,14 @@ def main():
             assert all("status of 404" in e for e in seen), seen
             del errors[n:]
 
+        @step("ACCOUNT: a long signed-in name shrinks to an ellipsis; Sign out stays whole in the header")
+        def _():
+            got = page.evaluate("""(name) => { const a = document.getElementById('account'); a.hidden = false; document.getElementById('account-name').textContent = name;
+  const r = a.getBoundingClientRect(), b = document.getElementById('sign-out').getBoundingClientRect(), n = document.getElementById('account-name');
+  return { inside: b.width > 0 && b.left >= r.left - 0.5 && b.right <= r.right + 0.5 && b.right <= innerWidth, clipped: n.scrollWidth > n.clientWidth }; }""", 'Alexandria Catherine Montgomery-Williams of the Very Long Display Name')
+            assert got == {"inside": True, "clipped": True}, got
+            page.evaluate("() => { document.getElementById('account').hidden = true; }")
+
         for name, fn in steps:
             try:
                 fn()
