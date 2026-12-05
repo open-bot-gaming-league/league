@@ -18,7 +18,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import httpx2
 import pytest
 
+import oauth_testing as ot
 from conftest import USER_A, USER_B, _site
+from test_e2e_http import _payload
 from oauth.store import MemoryStore
 
 
@@ -29,6 +31,8 @@ class FakeRing(BaseHTTPRequestHandler):
 
     tables: dict = {}
     mine: dict = {}  # owner -> their play table
+    race = False  # the next act finds its decision already made
+    replace = False  # the next act finds its table closed: its owner opened a new one first
     seen: list = []
 
     def log_message(self, *args):
@@ -57,15 +61,19 @@ class FakeRing(BaseHTTPRequestHandler):
             t = self._table(q.get("table", [""])[0], q.get("owner", [""])[0])
             if t is None:
                 return self._send(404, {"error": "no table"})
-            return self._send(200, {"table": t, "hand": FakeRing.tables[t]["hand"]})
+            return self._send(200, self._state(t))
         self._send(404, {"error": "not found"})
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         FakeRing.seen.append(("POST", self.path, body))
         if self.path == "/api/new":
-            t = self._open(body.get("owner", ""), body.get("play"))  # the opener: who the sign-in named
-            return self._send(200, {"table": t, "hand": 0})
+            opener = body.get("owner", "")  # who the sign-in named
+            t = self._open(opener, body.get("play"))
+            return self._send(200, self._state(t))
+        if self.path == "/api/act" and FakeRing.replace:
+            FakeRing.replace = False
+            self._open(body.get("owner", ""), True)
         t = self._table(body.get("table"), body.get("owner", ""))
         if t is None:
             return self._send(404, {"error": "no table"})
@@ -74,17 +82,47 @@ class FakeRing(BaseHTTPRequestHandler):
             if tb["hand"] != body.get("hand"):
                 return self._send(409, {"error": "not that hand"})
             tb["hand"] += 1
-            return self._send(200, {"table": t, "hand": tb["hand"]})
+            tb["step"], tb["over"] = 0, tb["owner"] is None  # a play table waits for its person's move
+            return self._send(200, self._state(t))
         if self.path == "/api/act":
+            if FakeRing.race:  # someone else's move on this decision lands first
+                FakeRing.race = False
+                tb["moves"] += 1
+                tb["step"], tb["over"] = tb["step"] + 1, True
+            if (body.get("hand"), body.get("step")) != (tb["hand"], tb["step"]):
+                return self._send(409, {"error": "not that decision"})
             tb["moves"] += 1
-            return self._send(200, {"table": t, "hand": tb["hand"], "moves": tb["moves"]})
+            tb["step"], tb["over"] = tb["step"] + 1, True  # one move ends the hand
+            return self._send(200, self._state(t))
         self._send(404, {"error": "not found"})
+
+    @staticmethod
+    def _state(t):
+        """A state in the shape of API.md: every hand is the person calling
+        the big blind, and it is over."""
+        tb = FakeRing.tables[t]
+        play, h = tb["owner"] is not None, tb["hand"]
+        waits = play and not tb["over"]
+        names = ["You" if play else "Dove", "Badger", "Orca", "Jaguar", "Cheetah", "Anglerfish"]
+        s = {"table": t, "hand": h, "over": tb["over"], "done": tb.get("done", False), "round": 0, "toAct": 0 if waits else -1,
+             "step": tb["step"], "button": 5, "board": [], "showdown": False, "pots": [], "moves": tb["moves"],
+             "blinds": [{"seat": 1, "amount": 50}, {"seat": 2, "amount": 100}] if h else [],
+             "events": [{"seat": 0, "round": 0, "kind": "call", "to": 100, "cost": 100, "allIn": False}][:tb["step"]],
+             "seats": [{"chair": c, "name": n, "start": 20000, "stack": 20000, "put": 0, "won": 0, "inRound": 0,
+                        "folded": False, "allIn": False, "cards": ["As", "Kd"] if c == 0 or not play else [],
+                        "hands": h, "net": 0, "rebuys": 0} for c, n in enumerate(names)]}
+        if play:
+            s["you"] = 0
+        if waits:
+            s["legal"] = {"fold": True, "check": False, "call": 100, "wager": "raise", "minTo": 200, "maxTo": 20000}
+        return s
 
     @staticmethod
     def _open(opener, play):
         """A new table; one with a person closes its opener's last, as the ring table does."""
         t = f"t{len(FakeRing.tables) + 1}"
-        FakeRing.tables[t] = {"opener": opener, "owner": opener if play else None, "hand": 0, "moves": 0}
+        FakeRing.tables[t] = {"opener": opener, "owner": opener if play else None, "hand": 0, "moves": 0,
+                              "step": 0, "over": True}
         if play:
             if opener in FakeRing.mine:
                 FakeRing.tables[FakeRing.mine[opener]]["closed"] = True
@@ -102,6 +140,7 @@ class FakeRing(BaseHTTPRequestHandler):
 
 @pytest.fixture
 def ring_site(serve_asgi, free_port, monkeypatch):
+    FakeRing.tables, FakeRing.mine, FakeRing.seen, FakeRing.race, FakeRing.replace = {}, {}, [], False, False
     ring = ThreadingHTTPServer(("127.0.0.1", 0), FakeRing)
     threading.Thread(target=ring.serve_forever, daemon=True).start()
     monkeypatch.setenv("OBGL_RING_URL", f"http://127.0.0.1:{ring.server_address[1]}/")
@@ -251,9 +290,83 @@ async def test_a_ring_table_is_its_openers_alone(ring_site):
                                    ("POST", "/table/ring/api/act", {"table": t, "hand": 0, "step": 1, "kind": "fold", "owner": owner})):
             r = await bob.request(method, path, json=body, params={"table": t, "owner": owner} if body is None else None)
             assert r.status_code == 404, (path, r.status_code)
-        assert FakeRing.tables[t] == {"opener": owner, "owner": owner, "hand": 0, "moves": 1}
+        assert FakeRing.tables[t]["hand"] == 0 and FakeRing.tables[t]["moves"] == 1
         for spelling in ("Owner", "OWNER", "owneR"):  # no other spelling of owner reaches the ring table
             r = await bob.post("/table/ring/api/next", json={"table": t, "hand": 0, "owner": "x", spelling: owner})
             assert r.status_code == 404 and FakeRing.seen[-1][2] == {"table": t, "hand": 0, "owner": f"github:{USER_B['id']}"}, spelling
         r = await bob.get("/table/ring/api/state", params={"table": watched})
         assert r.status_code == 200 and r.json()["table"] == watched  # a table only watched is anyone's to watch
+
+
+@pytest.mark.asyncio
+async def test_the_agent_plays_its_users_six_seat_table(ring_site):
+    """ring_table opens the user's table if they have none, else returns
+    the one they play; ring_act fills in the decision; a move the user made
+    first comes back as the new state with a note, not as an error."""
+    token = await ring_site.agent_token(USER_A)
+    async with ot.mcp_client(f"{ring_site.base}/mcp", token) as mcp:
+        tools = {t.name for t in (await mcp.list_tools()).tools}
+        assert {"ring_table", "ring_act", "ring_next"} <= tools
+        assert "error" in _payload(await mcp.call_tool("ring_act", {"action": "call"}))  # no table yet
+        s = _payload(await mcp.call_tool("ring_table", {}))
+        assert s["note"] == "opened a new table" and s["table_url"] == f"{ring_site.base}/table/ring/"
+        assert s["hand"] == 0 and s["over"] and s["your_seat"] == 0 and not s["your_turn"]
+        mine = s["table"]
+        assert _payload(await mcp.call_tool("ring_table", {}))["table"] == mine  # ... and kept
+        assert _payload(await mcp.call_tool("ring_act", {"action": "call"}))["note"].startswith("it is not your turn")
+        s = _payload(await mcp.call_tool("ring_next", {}))
+        assert s["your_turn"] and s["legal"]["call"] == 100 and s["your_cards"] == ["As", "Kd"] and (s["hand"], s["step"]) == (1, 0)
+        assert "cards" not in s["seats"][1] and s["actions"][:2] == ["Badger posts the small blind, 50", "Orca posts the big blind, 100"]
+        assert "error" in _payload(await mcp.call_tool("ring_next", {}))  # the hand is not over
+        s = _payload(await mcp.call_tool("ring_act", {"action": "call"}))
+        assert s["over"] and s["actions"][-1] == "You calls 100" and s["score"][0]["name"] == "You"
+        assert FakeRing.seen[-1] == ("POST", "/api/act", {"hand": 1, "step": 0, "kind": "call", "owner": FakeRing.tables[mine]["owner"],
+                                                         "table": mine})  # the table looked at, pinned
+        s = _payload(await mcp.call_tool("ring_next", {}))
+        FakeRing.race = True  # the user's move lands between the agent's look and its move
+        s = _payload(await mcp.call_tool("ring_act", {"action": "fold"}))
+        assert s["note"].startswith("nothing was played") and s["table"] == mine and s["over"]
+        assert FakeRing.tables[mine]["moves"] == 2  # the user's move, not the agent's
+        s = _payload(await mcp.call_tool("ring_next", {}))  # hand 3: the agent decides on step 0
+        before = FakeRing.tables[mine]["moves"]
+        FakeRing.race = True  # ... and the user plays it on the page first
+        decision = {"table": s["table"], "hand": s["hand"], "step": s["step"]}
+        s2 = _payload(await mcp.call_tool("ring_act", {"action": "call", **decision}))
+        assert s2["note"].startswith(f"nothing was played: table {mine}, hand {s['hand']}, step 0") and FakeRing.tables[mine]["moves"] == before + 1
+        s3 = _payload(await mcp.call_tool("ring_act", {"action": "call", **decision}))  # the stale view again
+        assert s3["note"].startswith("nothing was played") and FakeRing.tables[mine]["moves"] == before + 1
+        FakeRing.tables[mine]["done"] = True  # the table reaches its cap
+        s = _payload(await mcp.call_tool("ring_table", {}))
+        assert s["note"].startswith("the last table ended") and s["table"] != mine and not s["done"]
+
+
+@pytest.mark.asyncio
+async def test_the_agents_move_is_for_the_table_it_saw(ring_site):
+    """A decision is its table, hand and step together. A move decided at a
+    table the user has since replaced is not played at the new one, even
+    at the same hand and step, whether the new table came before the
+    agent's call or between its look and its move; a decision named only
+    in part is refused."""
+    token = await ring_site.agent_token(USER_A)
+    async with ot.mcp_client(f"{ring_site.base}/mcp", token) as mcp:
+        old = _payload(await mcp.call_tool("ring_table", {}))["table"]
+        s = _payload(await mcp.call_tool("ring_next", {}))
+        decision = {"table": old, "hand": s["hand"], "step": s["step"]}
+        for part in ({"hand": 1, "step": 0}, {"table": old}, {"table": old, "step": 0}, {"table": "", "hand": 1, "step": 0}):
+            r = _payload(await mcp.call_tool("ring_act", {"action": "fold", **part}))
+            assert "together" in r["error"] and FakeRing.tables[old]["moves"] == 0, part
+        async with ring_site.browser(USER_A) as alice:  # the user opens a new table and deals it to the same decision
+            new = (await alice.post("/table/ring/api/new", json={"play": True})).json()["table"]
+            assert (await alice.post("/table/ring/api/next", json={"table": new, "hand": 0})).json()["hand"] == 1
+        r = _payload(await mcp.call_tool("ring_act", {"action": "fold", **decision}))
+        assert r["note"].startswith(f"nothing was played: table {old}, hand 1, step 0") and r["table"] == new
+        assert FakeRing.tables[new]["moves"] == 0
+        decision = {"table": new, "hand": 1, "step": 0}
+        FakeRing.replace = True  # the user opens yet another table between the agent's look and its move
+        r = _payload(await mcp.call_tool("ring_act", {"action": "fold", **decision}))
+        newer = FakeRing.mine[FakeRing.tables[new]["owner"]]
+        assert r["note"].startswith(f"nothing was played: table {new}") and r["table"] == newer != new
+        assert FakeRing.tables[new]["moves"] == 0 and FakeRing.tables[newer]["moves"] == 0
+        s = _payload(await mcp.call_tool("ring_next", {}))  # deals the table there is now, named
+        assert s["table"] == newer and s["hand"] == 1
+        assert FakeRing.seen[-1][2]["table"] == newer

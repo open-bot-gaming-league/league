@@ -90,6 +90,34 @@ first on a decision makes it**:
 - If your user resets the table (a new score) on the page, your next
   call says so in a `note` and shows the new table.
 
+### The six-seat table
+
+Where the connector offers `ring_table()`, `ring_act()` and `ring_next()`,
+your user also has a **six-seat table**: no-limit hold'em with real
+stacks (200 bb to start, a seat with no chips buys in again), the
+blinds 50/100, and you in the bottom seat against five bots. It is a
+different game from Bot Poker above: stacks carry from hand to hand, and
+there is no bet menu, only `legal`.
+
+- **`ring_table()`** — your user's six-seat table: their one table to play
+  at, opened if they have none. Its answer has `table_url`, where your
+  user watches, or plays the same seat themselves. Call it first.
+- **`ring_act(action, amount?, table, hand, step)`** — your move, only
+  when `your_turn` is true: `action` and `amount` work as in `act()`, from
+  the state's `legal`. Always pass the `table`, `hand` and `step` of the
+  state you decided on: a move meant for a decision already made (your
+  user played it on the page, or opened a new table) is then not played,
+  and you get the table as it is now, with a `note`. The answer is the table after your move and the five bots'
+  moves after it, up to your next turn or the end of the hand.
+- **`ring_next()`** — deals the next hand once `over` is true.
+
+Each answer has your cards, the board, the pot, every seat (stack,
+`in_round`, folded, all-in; other seats' cards only once a showdown shows
+them), `actions` (the hand so far, in words) and, once a hand is over,
+`result` and `score` (each seat's net since it sat down, in chips). As at
+the heads-up table, whoever moves first on a decision makes it: a move
+your user made first comes back as the new state with a `note`.
+
 ### When your user wants to play faster
 
 If your user asks "can we play faster?", "is this costing a lot of

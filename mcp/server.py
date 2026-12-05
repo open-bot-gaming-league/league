@@ -102,7 +102,8 @@ from session import (  # noqa: E402
     summarize_state,
 )
 from table_client import TableClient, TableError  # noqa: E402
-from table_web import RingWeb, TableWeb, register_ring_routes, register_table_routes  # noqa: E402
+from table_web import RING_PATH, ApiError, RingWeb, TableWeb, register_ring_routes, register_table_routes  # noqa: E402
+from ring_view import view as ring_view  # noqa: E402
 from bot_web import bots_from_env, register_bot_routes  # noqa: E402
 from bots import Bots  # noqa: E402
 from badges import settings_from_env as badge_settings_from_env  # noqa: E402
@@ -396,7 +397,9 @@ def build_server(base_url: str | None = None, oauth: OAuthConfig | None = None, 
         register_login_routes(server, provider)
         register_table_routes(server, web)
         if ring_url:
-            register_ring_routes(server, RingWeb(web, TableClient(ring_url)))
+            ring = RingWeb(web, TableClient(ring_url))
+            register_ring_routes(server, ring)
+            _register_ring_tools(server, ring, _account, f"{oauth.public_url.rstrip('/')}{RING_PATH}/")
         # Submitted bots (bots.py) and their ranked tables (ranked.py) on
         # the table's API: the same program token; answered 503 when no bot
         # store is configured.
@@ -674,6 +677,111 @@ def build_server(base_url: str | None = None, oauth: OAuthConfig | None = None, 
                              "signin_allowlist": provider is not None and provider.allowlist.on})
 
     return server
+
+
+def _register_ring_tools(server: MCPServer, ring: RingWeb, account: Callable[[], str | None], page_url: str) -> None:
+    """The six-seat table for an agent: its user's one table to play at
+    (the ring table's API.md), the same seat their page plays. Only with
+    sign-in and a ring table."""
+
+    async def _state() -> dict | None:
+        try:
+            return await ring.play(account(), "GET", "state")
+        except ApiError as e:
+            if e.status == 404:
+                return None
+            raise
+
+    def _error(e: ApiError) -> dict:
+        return {"error": e.body["error"]}
+
+    @server.tool()
+    async def ring_table() -> dict:
+        """Your user's six-seat table: you play the bottom seat against five
+        bots, and your user can watch or play the same seat at table_url.
+        Opens a table if your user has none. Call this first; then
+        ring_act() on your turn (your_turn, with legal), passing the
+        state's table, hand and step, and ring_next() once a hand is over.
+        Amounts are chips, 100 to a big blind."""
+        try:
+            s, note = await _state(), None
+            if s is None or s["done"]:
+                note = "the last table ended; opened a new one" if s else "opened a new table"
+                s = await ring.play(account(), "POST", "new", {"play": True})
+        except ApiError as e:
+            return _error(e)
+        return {**({"note": note} if note else {}), **ring_view(s), "table_url": page_url}
+
+    def _stale(s: dict | None, what: str) -> dict:
+        if s is None:
+            return {"error": f"nothing was played: {what} is not the decision waiting, and your user has no table now: call ring_table()"}
+        return {"note": f"nothing was played: {what} is not the decision waiting (your user may have made it on the page, "
+                        "or opened a new table); this is the table now, decide from it", **ring_view(s)}
+
+    @server.tool()
+    async def ring_act(action: str, amount: int | None = None, table: str | None = None,
+                       hand: int | None = None, step: int | None = None) -> dict:
+        """Your move at the six-seat table: action is "fold", "check",
+        "call", "bet", "raise" or "allin"; amount, for a bet or raise, is
+        the chips you will have in this betting round ("raise to"), any
+        whole number from legal.minTo to legal.maxTo. Pass table, hand and
+        step from the state you decided on, all three: if the table has
+        moved on since (your user played that decision on the page, or
+        opened a new table), nothing is played and the answer is the table
+        now, with a note. Without them it is for the decision waiting when
+        this call looks, which may be newer than the one you saw. The answer is the table after your move and
+        the bots' moves after it, up to your next turn or the end of the
+        hand."""
+        table = table or None  # a blank table names no table: with hand and step, a decision named in part
+        named = (table, hand, step)
+        if any(x is None for x in named) and any(x is not None for x in named):
+            return {"error": "pass table, hand and step together, from the state you decided on, or none of them: "
+                             "nothing was played"}
+        try:
+            s = await _state()
+            if s is None:
+                return {"error": "no table: call ring_table()"}
+            if table is None:
+                if s.get("legal") is None:
+                    return {"note": "it is not your turn: nothing was played", **ring_view(s)}
+                table, hand, step = s["table"], s["hand"], s["step"]
+            what = f"table {table}, hand {hand}, step {step}"
+            move = {"hand": hand, "step": step, "kind": action, **({"amount": amount} if amount is not None else {})}
+            try:
+                # The table pinned: one closed since the agent looked (its user opened another) refuses the move, never
+                # passing it to the table there is now.
+                s = await ring.play(account(), "POST", "act", move, table=table)
+            except ApiError as e:
+                if e.status not in (404, 409):
+                    raise
+                return _stale(await _state(), what)
+        except ApiError as e:
+            return _error(e)
+        return ring_view(s)
+
+    @server.tool()
+    async def ring_next() -> dict:
+        """Deal the next hand at the six-seat table, once the last is over;
+        the answer is the table at your first turn in it, or at its end."""
+        try:
+            s = await _state()
+            if s is None:
+                return {"error": "no table: call ring_table()"}
+            if not s["over"]:
+                return {"error": "the hand is not over: finish it with ring_act()", **ring_view(s)}
+            try:
+                s = await ring.play(account(), "POST", "next", {"hand": s["hand"]}, table=s["table"])
+            except ApiError as e:
+                if e.status not in (404, 409):
+                    raise
+                s = await _state()
+                if s is None:
+                    return {"error": "no table: call ring_table()"}
+                return {"note": "the table moved on first (your user dealt it on the page, or opened a new table): "
+                                "nothing was dealt; this is the table now", **ring_view(s)}
+        except ApiError as e:
+            return _error(e)
+        return ring_view(s)
 
 
 async def _badges_line(ranked: RankedTables, account: str | None, table_id: str) -> str:
