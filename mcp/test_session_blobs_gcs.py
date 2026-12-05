@@ -1,0 +1,40 @@
+"""session_blobs.GcsBlobs against a Cloud Storage emulator (fake-gcs-server,
+as deploy/local/emulators.sh starts it): a put is create-only by the
+bucket's own precondition, not by a check of ours. Skipped unless
+STORAGE_EMULATOR_HOST names one."""
+
+from __future__ import annotations
+
+import os
+import uuid
+
+import pytest
+
+from session_blobs import Differs, GcsBlobs
+
+pytestmark = pytest.mark.skipif(not os.environ.get("STORAGE_EMULATOR_HOST"), reason="STORAGE_EMULATOR_HOST not set")
+
+
+@pytest.fixture
+def blobs():
+    from google.auth.credentials import AnonymousCredentials
+    from google.cloud import storage
+
+    client = storage.Client(project="demo-obgl", credentials=AnonymousCredentials())
+    bucket = client.create_bucket(f"hands-{uuid.uuid4().hex[:12]}")
+    return GcsBlobs(bucket.name, client)
+
+
+def test_a_put_is_create_only_at_the_bucket(blobs):
+    name = "sessions/s-1/hands/1-5/0/0.jsonl.gz"
+    assert blobs.get(name) is None
+    assert blobs.put_once(name, b"first") is True
+    assert blobs.put_once(name, b"first") is False  # the same bytes again: already there
+    with pytest.raises(Differs):
+        blobs.put_once(name, b"other")
+    assert blobs.get(name) == b"first"
+    # The bucket refuses the overwrite itself: bypass put_once's fallback and try the raw create-only write.
+    from google.api_core.exceptions import PreconditionFailed
+
+    with pytest.raises(PreconditionFailed):
+        blobs.bucket.blob(name).upload_from_string(b"other", if_generation_match=0)

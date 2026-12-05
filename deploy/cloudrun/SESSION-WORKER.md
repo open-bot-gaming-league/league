@@ -1,0 +1,45 @@
+# The session worker
+
+A private Cloud Run service of its own, run from the same image as the web
+server, with a different command. It takes the session runner's records from Pub/Sub
+and files them: `mcp/session_worker.py`. The web server stays the web server;
+the worker scales separately and costs nothing idle
+(min instances 0).
+
+What it does today: the validating subscriber (POST /validate). The aggregator
+(the after-action boards) joins it as a second route.
+
+## The cloud resources it needs
+
+1. **Service** `obgl-session-worker` (staging first):
+   - image: the server's image at the same sha;
+   - command `python`, args `./mcp/session_worker.py`;
+   - **no unauthenticated access** (`--no-allow-unauthenticated`); ingress `internal` if a Pub/Sub push in the project reaches an internal service (to confirm at setup), else `all`;
+   - min instances 0, max instances small (e.g. 3); concurrency 8; 1 vCPU, 512 MiB to start;
+   - env:
+     - `OBGL_AUTH_STORE=firestore`, `GOOGLE_CLOUD_PROJECT`;
+     - `OBGL_SESSION_HANDS_BUCKET=<the hand-log bucket>`, the bucket with the 14-day lifecycle rule.
+
+   The worker refuses to start with a durable store and no bucket.
+2. **Service account** `session-worker`:
+   - Firestore read/write (`roles/datastore.user`);
+   - `roles/storage.objectCreator` + `roles/storage.objectViewer` on the hand-log bucket only.
+
+   Nothing else: no Pub/Sub publish, no jobs.
+3. **Push subscription** `session-records-validate` on topic `session-records`:
+   - push endpoint `https://<worker url>/validate`, with an OIDC token for a push service account that holds `roles/run.invoker` on this service only;
+   - ack deadline 60 s; retry policy with exponential backoff (10 s to 600 s);
+   - a dead-letter topic with max delivery attempts ~20. A result held for its tables' logs is answered 503 and redelivered until they are complete.
+
+## Answers it gives Pub/Sub
+
+| Status | Meaning |
+|---|---|
+| 204 | Taken. It was filed, or it was a redelivery, or it was refused (logged as a warning `session message refused: ...`; delivering it again would not change it). |
+| 503 | Not yet: a result before its plan echo or before every table's log is complete. |
+| 500 | The store or bucket failed; redelivered. |
+| 400 | Not a Pub/Sub push. |
+
+## Why no OIDC check in the code
+
+Cloud Run checks the push token before a request reaches the container, because the service is private and only the push account may invoke it. What the worker files is checked by each message's HMAC with its session's secret (session_wire.py), so who delivered a message never decides what is filed.

@@ -93,6 +93,10 @@ COPY mcp/session_dir.py mcp/session_web.py ./mcp/
 # OBGL_SESSION_PLANS_TOPIC is set; the server imports it either way. It
 # imports session_sweep.py for the open-sessions record the sweep reads.
 COPY mcp/session_queue.py mcp/session_sweep.py ./mcp/
+# The session worker, a service of its own run from this image with
+# `python ./mcp/session_worker.py` (SESSION-WORKER.md): the validating
+# subscriber of the session runner's records.
+COPY mcp/session_worker.py mcp/session_wire.py mcp/session_blobs.py ./mcp/
 COPY mcp/sessions/ ./mcp/sessions/
 COPY --from=arenabuilder /out/botcheck ./arena/bin/botcheck
 COPY --from=arenabuilder /out/sessionplan ./arena/bin/sessionplan

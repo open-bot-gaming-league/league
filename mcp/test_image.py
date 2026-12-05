@@ -11,7 +11,7 @@ import re
 
 MCP = os.path.dirname(os.path.abspath(__file__))
 DOCKERFILE = os.path.join(MCP, "..", "deploy", "cloudrun", "Dockerfile")
-ENTRY = ("server", "ranked", "finalize")  # the service's command, and the jobs' (ranked-job.yaml, finalize-job.yaml)
+ENTRY = ("server", "ranked", "finalize", "session_worker")  # the services' commands, and the jobs' (ranked-job.yaml, finalize-job.yaml)
 
 
 def _local_imports(name):
