@@ -14,18 +14,23 @@ Cards are two characters, rank then suit: `As`, `Td`, `2c`.
 
 | request | body or query | answer |
 |---|---|---|
-| `GET api/info` | | `{seats, smallBlind, bigBlind, buyIn, hands, pool}`: `hands` is the most a table plays; `pool` the bots' names. |
+| `GET api/info` | | `{seats, smallBlind, bigBlind, buyIn, hands, pool, mine}`: `hands` is the most a table plays; `pool` the bots' names; `mine`, for an owner, the id of their table to play at, left out if they have none. |
 | `POST api/new` | `{seed, play}`: `seed` a decimal string (`"77"`), or left out for any; `play` true to sit in chair 0 | a state with `hand` 0: the table, seated, no hand played yet. The same seed seats the same bots and deals the same cards. A seed is a 64-bit number, sent both ways as a string, because a JavaScript number cannot hold every one. A table with a person draws its own seed and never shows it, since the seed would show every card: a seed with `play` is refused (400). |
 | `GET api/state?table=ID` | | the table's state. |
 | `POST api/next` | `{table, hand}` | a state: the next hand, played to its end, or at a table with a person until their first decision. `hand` is the hand the page has, so a second ask for the same hand is refused (409) rather than skipping one; so is a next while a hand waits for the person. |
 | `POST api/act` | `{table, hand, step, kind, amount}` | a state: the person's move, then the bots' until the person is to act again or the hand is over. `hand` and `step` are the state's, naming the decision the move is for: a move for any other is refused (409), so a second click cannot play twice. `kind` is `fold`, `check`, `call`, `bet`, `raise` or `allin`; `amount`, for a bet or raise, is the chips the seat will have in this betting round ("raise to"), any whole number from `legal.minTo` to `legal.maxTo`. An illegal move is refused (400) and changes nothing. |
 
 Every request may also name an `owner` (in the body, or the query for
-`api/state`): who is asking. A table with a person belongs to the owner that
+`api/state` and `api/info`): who is asking. A table with a person belongs to the owner that
 opened it and answers only requests that name that owner, as if no other
 table were there (404). A table only watched has no owner: anyone with its
 id may watch it. The sign-in in front of the server sets the owner; the page
 never does.
+
+An owner has one table to play at, the last they opened: opening another
+closes it. A request that names an owner and no `table` (`api/state?owner=`,
+or `next` or `act` with no `table`) is about that table, and is refused
+(404) if they have none.
 
 Errors are `{error}` with status 400 (bad input, a body field among them that
 is not spelled exactly as here or is given twice), 404 (no such table: it

@@ -267,3 +267,60 @@ func TestPersonChecksOrFolds(t *testing.T) {
 		t.Fatalf("facing a bet: %v", a)
 	}
 }
+
+// An owner has one play table, which a request names by naming no table:
+// a new one lets go of the last, and someone else, or no one, has none.
+func TestOwnersPlayTable(t *testing.T) {
+	s, ts := playServer(t, 100)
+	clock := time.Unix(0, 0)
+	s.now = func() time.Time { return clock }
+	a := openPlay(t, ts, "ann")
+	var st state
+	if c := call(t, ts, "GET", "/api/state?owner=ann", nil, &st); c != 200 || st.Table != a.Table {
+		t.Fatalf("ann's play table by no id: %d, %q (want %q)", c, st.Table, a.Table)
+	}
+	if c := call(t, ts, "POST", "/api/next", map[string]any{"owner": "ann", "hand": 0}, &st); c != 200 || st.Table != a.Table || st.Hand != 1 {
+		t.Fatalf("next on ann's play table by no id: %d, hand %d", c, st.Hand)
+	}
+	if !st.Over {
+		m := pick(rand.New(rand.NewPCG(5, 5)), st.Legal)
+		m["owner"], m["hand"], m["step"] = "ann", st.Hand, st.Step
+		if c := call(t, ts, "POST", "/api/act", m, &st); c != 200 || st.Table != a.Table {
+			t.Fatalf("act on ann's play table by no id: %d", c)
+		}
+	}
+	var in info
+	if c := call(t, ts, "GET", "/api/info?owner=ann", nil, &in); c != 200 || in.Mine != a.Table {
+		t.Fatalf("info names ann's play table: %d, %q", c, in.Mine)
+	}
+	if in = (info{}); call(t, ts, "GET", "/api/info?owner=bob", nil, &in) != 200 || in.Mine != "" {
+		t.Fatalf("info for bob, who has no play table: %q", in.Mine)
+	}
+	watch := open(t, ts, 5) // a table only watched is no one's play table
+	b := openPlay(t, ts, "ann")
+	if c := call(t, ts, "GET", "/api/state?owner=ann&table="+a.Table, nil, nil); c != http.StatusNotFound {
+		t.Fatalf("ann's last play table, after she opened another: %d", c)
+	}
+	if c := call(t, ts, "GET", "/api/state?owner=ann", nil, &st); c != 200 || st.Table != b.Table {
+		t.Fatalf("ann's play table is the new one: %d, %q", c, st.Table)
+	}
+	if c := call(t, ts, "GET", "/api/state?table="+watch.Table, nil, nil); c != 200 {
+		t.Fatalf("the watched table, after ann's new play table: %d", c)
+	}
+	for _, q := range []string{"owner=bob", "", "owner="} {
+		if c := call(t, ts, "GET", "/api/state?"+q, nil, nil); c != http.StatusNotFound {
+			t.Fatalf("no table, %q: %d", q, c)
+		}
+	}
+	clock = clock.Add(2 * time.Hour) // ann's table idles out when the next opens
+	openPlay(t, ts, "bob")
+	if c := call(t, ts, "GET", "/api/state?owner=ann", nil, nil); c != http.StatusNotFound {
+		t.Fatalf("ann's play table after it idled out: %d", c)
+	}
+	if in = (info{}); call(t, ts, "GET", "/api/info?owner=ann", nil, &in) != 200 || in.Mine != "" {
+		t.Fatalf("info for ann after her table idled out: %q", in.Mine)
+	}
+	if _, ok := s.mine["ann"]; ok {
+		t.Fatal("the server still holds ann's claim to a table it let go")
+	}
+}

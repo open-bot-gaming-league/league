@@ -69,10 +69,11 @@ type server struct {
 
 	mu     sync.Mutex
 	tables map[string]*table
+	mine   map[string]string // each owner's play table: the one they opened last
 }
 
 func newServer(pool []entrant, hands, maxTables int, idle time.Duration) *server {
-	return &server{pool: pool, hands: hands, maxTables: maxTables, idle: idle, now: time.Now, seed: randomSeed, tables: map[string]*table{}}
+	return &server{pool: pool, hands: hands, maxTables: maxTables, idle: idle, now: time.Now, seed: randomSeed, tables: map[string]*table{}, mine: map[string]string{}}
 }
 
 // randomSeed is a seed no one can guess: never 0, which asks for one.
@@ -100,7 +101,7 @@ func (s *server) handler(page fs.FS) http.Handler {
 	m := http.NewServeMux()
 	m.Handle("GET /", http.FileServerFS(page))
 	m.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprintln(w, "ok") })
-	m.HandleFunc("GET /api/info", s.api(func(*http.Request) (any, error) { return s.info(), nil }))
+	m.HandleFunc("GET /api/info", s.api(func(r *http.Request) (any, error) { return s.info(r.URL.Query().Get("owner")), nil }))
 	m.HandleFunc("POST /api/new", s.api(s.newTable))
 	m.HandleFunc("GET /api/state", s.api(func(r *http.Request) (any, error) {
 		q := r.URL.Query()
@@ -155,10 +156,19 @@ type info struct {
 	BuyIn      int      `json:"buyIn"`
 	Hands      int      `json:"hands"` // the most a table plays
 	Pool       []string `json:"pool"`
+	Mine       string   `json:"mine,omitempty"` // the owner's table to play at, if they have one open
 }
 
-func (s *server) info() info {
+// info is the server's settings and, for an owner, their play table's id.
+func (s *server) info(owner string) info {
 	in := info{Seats: seats, SmallBlind: session.SmallBlind, BigBlind: session.BigBlind, BuyIn: session.BuyIn, Hands: s.hands}
+	if owner != "" {
+		s.mu.Lock()
+		if s.tables[s.mine[owner]] != nil {
+			in.Mine = s.mine[owner]
+		}
+		s.mu.Unlock()
+	}
 	for _, e := range s.pool {
 		in.Pool = append(in.Pool, e.Name)
 	}
@@ -347,22 +357,30 @@ func evict(tb *table) {
 }
 
 // add keeps tb, first letting go of tables idle too long and, if there are
-// still too many, the least recently used. The bots of the tables let go
-// are closed apart from it: closing one waits for any hand it is playing,
-// and neither the new table nor any other should wait with it.
+// still too many, the least recently used. An owner has one play table: a
+// new one lets go of their last. The bots of the tables let go are closed
+// apart from it: closing one waits for any hand it is playing, and neither
+// the new table nor any other should wait with it.
 func (s *server) add(tb *table) {
 	s.mu.Lock()
 	now := s.now()
 	var gone []*table
+	if tb.you >= 0 && tb.owner != "" {
+		if last := s.tables[s.mine[tb.owner]]; last != nil {
+			s.drop(last)
+			gone = append(gone, last)
+		}
+		s.mine[tb.owner] = tb.id
+	}
 	type use struct {
 		tb   *table
 		used int64
 	}
 	var open []use
-	for id, o := range s.tables {
+	for _, o := range s.tables {
 		used := o.used.Load()
 		if now.Sub(time.Unix(0, used)) > s.idle {
-			delete(s.tables, id)
+			s.drop(o)
 			gone = append(gone, o)
 			continue
 		}
@@ -370,7 +388,7 @@ func (s *server) add(tb *table) {
 	}
 	sort.Slice(open, func(i, j int) bool { return open[i].used < open[j].used })
 	for len(open) >= s.maxTables {
-		delete(s.tables, open[0].tb.id)
+		s.drop(open[0].tb)
 		gone = append(gone, open[0].tb)
 		open = open[1:]
 	}
@@ -381,11 +399,27 @@ func (s *server) add(tb *table) {
 	}
 }
 
+// drop lets go of tb, and of its owner's claim to it; the caller holds s.mu.
+func (s *server) drop(tb *table) {
+	delete(s.tables, tb.id)
+	if s.mine[tb.owner] == tb.id {
+		delete(s.mine, tb.owner)
+	}
+}
+
 // table is the table id, as owner asks for it: a table with a person is
-// its owner's alone, and to anyone else no table at all.
+// its owner's alone, and to anyone else no table at all. No id is the
+// owner's play table.
 func (s *server) table(id, owner string) (*table, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if id == "" && owner != "" {
+		tb := s.tables[s.mine[owner]]
+		if tb == nil {
+			return nil, refuse(http.StatusNotFound, "you have no table to play at: open one")
+		}
+		return tb, nil
+	}
 	tb := s.tables[id]
 	if tb == nil || tb.you >= 0 && tb.owner != owner {
 		return nil, refuse(http.StatusNotFound, "no table %q: it closed, or the server restarted; open a new one", id)
