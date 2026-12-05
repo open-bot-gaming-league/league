@@ -34,6 +34,9 @@ from site_browser_check import header_keeps_focus, press_on_header  # noqa: E402
 
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "poker", "arena", "cmd", "ringtable", "static")
 TYPES = {".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml"}
+# Window sizes FITS plays at: the moves over the table (ring.css: from 1100x600), and under it.
+DOCKS = [(1100, 600), (1100, 650), (1100, 1000), (1200, 600), (1280, 720), (1366, 768), (1440, 900), (1600, 900), (1920, 1080), (2560, 1440)]
+UNDER = [(981, 700), (1000, 700), (1024, 768), (1000, 1300), (1280, 560), (1099, 800), (1400, 599)]
 NAMES = ["Ann", "Bob", "Cat", "Dan", "Eve", "Fay"]
 HEADER = {"account": {"name": "alice"}, "signOut": "/table/signout", "nav": {"sessions": False, "ring": True}}
 SHOTS = os.environ.get("OBGL_BROWSER_SHOTS")
@@ -302,29 +305,44 @@ def main():
             page.locator("#play").click()
             wait(lambda: page.evaluate("() => window.ring.idleMs()") == 300000, 5, "a played table's limit is not 5 minutes")
 
-        @step("FITS: playing, on the person's turn at 1280x720 and 1920x1080: the table and the moves on one screen, no scrolling; the moves wholly in view, over the table's lower right, clear of every seat")
+        @step("FITS: playing, on the person's turn: from 1100x600 the table and the moves are on one screen, no scrolling, the moves wholly in view over the table's lower right; below it the moves are under the table; either way clear of every seat")
         def _():
             wait(lambda: page.locator("#actions button[data-key=F]").count() == 1, 5, "no Fold button at the person's decision")
             size = page.viewport_size
             try:
-                for w, h in ((1280, 720), (1920, 1080)):
+                missed = []
+                for w, h in DOCKS + UNDER:
                     page.set_viewport_size({"width": w, "height": h})
                     page.wait_for_timeout(400)  # the table lays itself out again (a ResizeObserver)
                     got = page.evaluate("""() => {
   const r = e => e.getBoundingClientRect(), d = r(document.getElementById('dock')), t = r(document.getElementById('table'));
   const inView = b => b.width > 0 && b.left >= 0 && b.top >= 0 && b.right <= innerWidth + 0.5 && b.bottom <= innerHeight + 0.5;
+  const inside = (b, o) => b.left >= o.left - 0.5 && b.right <= o.right + 0.5 && b.top >= o.top - 0.5 && b.bottom <= o.bottom + 0.5;
   const meet = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
   const se = document.scrollingElement;
   return {
+    docked: getComputedStyle(document.getElementById('dock')).position === 'absolute',
     scrolls: se.scrollHeight > innerHeight + 1 || se.scrollWidth > innerWidth + 1,
-    dock: inView(d), moves: [...document.querySelectorAll('#dock button, #dock input')].every(e => inView(r(e))),
+    dock: inView(d), moves: [...document.querySelectorAll('#dock button, #dock input')].filter(e => !(inside(r(e), d) && inView(r(e)))).map(e => e.id || e.textContent.trim()),
     table: inView(t),
     lowerRight: d.left >= t.left + t.width / 2 && d.top >= t.top + t.height / 2 && d.right <= t.right + 0.5 && d.bottom <= t.bottom + 0.5,
+    under: d.top >= t.bottom - 0.5,
     seats: [...document.querySelectorAll('.seat')].filter(s => meet(r(s), d)).map(s => s.querySelector('.n').textContent),
   }; }""")
-                    if SHOTS:
+                    if SHOTS and (w, h) in ((1280, 720), (1920, 1080), (1024, 768)):
                         page.screenshot(path=os.path.join(SHOTS, f"ring-play-{w}x{h}.png"))
-                    assert got == {"scrolls": False, "dock": True, "moves": True, "table": True, "lowerRight": True, "seats": []}, (w, h, got)
+                    if (w, h) in DOCKS:
+                        want = {"docked": True, "scrolls": False, "dock": True, "moves": [], "table": True, "lowerRight": True, "under": False, "seats": []}
+                        if got != want:
+                            missed.append((w, h, {k: v for k, v in got.items() if v != want[k]}))
+                    else:  # under the table: the page may scroll to them, but they cover nothing and none spills out
+                        got = {k: got[k] for k in ("docked", "under", "seats")} | {"moves": page.evaluate("""() => {
+  const d = document.getElementById('dock').getBoundingClientRect();
+  return [...document.querySelectorAll('#dock button, #dock input')].every(e => { const b = e.getBoundingClientRect();
+    return b.width > 0 && b.left >= d.left - 0.5 && b.right <= d.right + 0.5 && b.right <= innerWidth + 0.5; }); }""")}
+                        if got != {"docked": False, "under": True, "seats": [], "moves": True}:
+                            missed.append((w, h, got))
+                assert not missed, missed
             finally:
                 page.set_viewport_size(size)
                 page.wait_for_timeout(400)

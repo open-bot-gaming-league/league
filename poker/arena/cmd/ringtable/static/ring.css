@@ -95,8 +95,10 @@ kbd{font:700 .75em ui-monospace,monospace;background:#0005;border:1px solid #fff
 body.with-league-header #top .brand{display:none}
 /* A wide screen: the page is the window. The table takes the height the headers leave, at most 16:10 of its
    width, and the person's moves sit over its lower right, compact (ring.js moves chairs 1 and 5 up for them:
-   DOCKED), so the table and the moves are on screen together with no scrolling. */
-@media (min-width:981px){
+   DOCKED), so the table and the moves are on screen together with no scrolling. The moves' panel is a fixed
+   size and the seat plates are too: below 1100x600 the table is too small for the panel to clear the seats, and
+   the moves stay under the table, as on a narrower screen (ring_browser_check.py's FITS measures both sides). */
+@media (min-width:1100px) and (min-height:600px){
   html,body{height:100%}
   body{display:flex;flex-direction:column}
   body>*{flex:none}
@@ -107,7 +109,8 @@ body.with-league-header #top .brand{display:none}
   #dock{position:absolute;z-index:30;right:10px;top:calc(min(100cqh,100cqw / 1.6) - 10px);transform:translateY(-100%);width:min(340px,37cqw);margin:0;padding:8px;gap:6px;background:#0c0f12eb;border:1px solid var(--line);border-radius:10px;box-shadow:0 8px 24px #000a}
   #turn{min-height:0;font-size:12px;line-height:1.3;text-align:left}
   #actions{gap:6px}
-  #actions button{font-size:14px;padding:7px 4px;border-radius:8px;white-space:nowrap}
+  #actions button{font-size:14px;padding:7px 4px;border-radius:8px;white-space:nowrap;min-width:0}
+  #actions button.bet{font-size:clamp(11px,1.45cqw,14px)}  /* the wager on one line, smaller in the narrowest panel (from 1100 px) */
   #detents{gap:4px}#detents button{padding:3px 2px;font-size:12px;white-space:nowrap}#detents kbd{display:none}
   #trackrow{gap:8px}#track,#size-range{height:26px}
   #size-amount{font-size:14px;width:64px;padding:4px 6px}
