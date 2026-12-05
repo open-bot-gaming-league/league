@@ -424,3 +424,13 @@ async def test_the_browser_stays_signed_in_through_a_refresh_and_signs_out(site)
         browser.cookies.set("obgl_table_at", tokens[0], domain="127.0.0.1", path="/table")
         browser.cookies.set("obgl_table_rt", tokens[1], domain="127.0.0.1", path="/table")
         assert (await browser.get("/table/api/info")).json()["league"]["account"] is None
+
+
+def test_every_file_the_page_imports_is_served():
+    """table.js's imports are fetched through the league at /table/<file>:
+    one missing from ASSETS is a 404 and a page that never starts."""
+    import re as _re
+    static = os.path.join(os.path.dirname(__file__), "..", "poker", "engine", "cmd", "table", "static")
+    with open(os.path.join(static, "table.js"), encoding="utf-8") as f:
+        imported = set(_re.findall(r"""^import .* from '\./([^']+)';""", f.read(), _re.M))
+    assert imported and imported <= set(table_web.ASSETS), imported - set(table_web.ASSETS)

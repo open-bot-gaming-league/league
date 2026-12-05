@@ -30,6 +30,7 @@
    size shown (API.md "Bet sizes"). There is one remembered size for each spot (preflop, postflop bet, postflop
    raise), kept as a multiple of the bet you face or a fraction of the pot, never as chips. */
 import { Motion, cardElement } from './cardmotion.js';
+import { exact, onGrid, stops } from './sizing.js';
 
 const $ = id => document.getElementById(id);
 const HASH = new URLSearchParams(location.hash.slice(1));
@@ -341,8 +342,9 @@ function showStatus(deciding) {
 }
 
 /* ---------- the sizer ---------- */
-// Amounts are "raise to" chips (API.md "Bet sizes"): any whole number from legal.minTo to legal.maxTo; here they
-// move in half big blinds (the small blind), and the ends are exact. Three spots, each with its own detents and its
+// Amounts are "raise to" chips (API.md "Bet sizes"): any whole number from legal.minTo to legal.maxTo. A gesture
+// (the slider, the arrows) moves them in half big blinds (the small blind); Min, All-in and a typed size are sent
+// to the chip (sizing.js, the ring table's file byte for byte). Three spots, each with its own detents and its
 // own remembered size. The track spaces the legal detents evenly and is linear in chips between them: on a
 // linear track every postflop size would sit in the left tenth and all-in would take the rest.
 //   pre    preflop:                x the bet you face   2x 2.5x 3x 4x
@@ -358,7 +360,7 @@ const SPOTS = {
 const SIZE_KEY = 'poker50.size.';                 // + spot: the last size bet there, as a unit (x or pot fraction)
 const SNAP = 0.12;                                // the thumb snaps within this share of the gap between two detents
 const spotOf = () => st.round === 'before the flop' ? 'pre' : st.legal.call ? 'raise' : 'bet';
-const toLegal = n => Math.min(st.legal.maxTo, Math.max(st.legal.minTo, Math.round(n / info.smallBlind) * info.smallBlind));
+const toLegal = n => onGrid(st.legal, info.smallBlind, n);   // a gesture's size; the ends of the range stay exact
 function unitChips(spot, k) {                     // unit value -> raise-to chips, unrounded
   return SPOTS[spot].unit === 'pot' ? st.you.inRound + (st.legal.call || 0) + k * (st.pot + (st.legal.call || 0)) : k * st.bot.inRound;
 }
@@ -369,10 +371,7 @@ const remembered = spot => { const k = parseFloat(localStorage.getItem(SIZE_KEY 
 let size = null;                                  // the sizer as set for this decision: { spot, stops, c }
 let sizedFor = null;                              // the decision it was set for: re-renders keep the amount
 function stopsFor(spot) {                         // the legal detents, ascending, each once
-  const l = st.legal, out = [{ c: l.minTo, label: 'Min' }];
-  SPOTS[spot].detents.forEach((k, i) => { const c = toLegal(unitChips(spot, k)); if (c > l.minTo && c < l.maxTo) out.push({ c, label: SPOTS[spot].labels[i] }); });
-  out.push({ c: l.maxTo, label: 'All-in' });
-  return out.filter((d, i, a) => i === 0 || d.c !== a[i - 1].c);
+  return stops(st.legal, info.smallBlind, SPOTS[spot].detents.map((k, i) => ({ c: unitChips(spot, k), label: SPOTS[spot].labels[i] })));
 }
 function posOf(c) {                               // chips -> 0..1000 on the track
   const s = size.stops, n = s.length - 1;
@@ -408,9 +407,9 @@ function setSize(c, { snap = false, typing = false } = {}) {   // typing: leave 
   if (!size) return;
   if (snap) {
     const gap = 1000 / (size.stops.length - 1), near = size.stops.find(d => Math.abs(posOf(d.c) - posOf(c)) < gap * SNAP);
-    if (near) c = near.c;
+    c = near ? near.c : toLegal(c);              // the slider: a detent exactly, else on the grid
   }
-  size.c = toLegal(c);
+  size.c = exact(st.legal, c);                   // a detent or a typed size is sent as it is
   const p = posOf(size.c);
   $('size-range').value = p;
   $('size-range').style.setProperty('--p', p / 10 + '%');
@@ -429,7 +428,7 @@ function sizedBet() {                             // the amount shown is the amo
   if (size) { setSize(size.c); if (size.c < st.legal.maxTo) localStorage.setItem(SIZE_KEY + size.spot, chipsUnit(size.spot, size.c)); }
   act({ kind: st.legal.wager, amount: size ? size.c : st.legal.maxTo });
 }
-const nudge = steps => size && setSize(size.c + steps * info.smallBlind);
+const nudge = steps => size && setSize(toLegal(size.c + steps * info.smallBlind));
 function toDetent(dir) {                          // the next detent up or down from the current size
   if (!size) return;
   const s = size.stops, up = s.find(d => d.c > size.c), down = [...s].reverse().find(d => d.c < size.c);

@@ -11,8 +11,8 @@ on stdout ("OK ..." or "FAIL ..."):
                      by clicking, check the score counts it and the history has it
     SIZER            at 1280 wide, on a decision with a range of sizes: the detents are the spot's (Min, its sizes
                      as the model prices them, All-in), evenly spaced on the track; a detent button, a slider
-                     near a detent (snap) and between two (free, 0.5 bb steps), the bb box (typed, rounded to
-                     0.5 bb, clamped), and the keys 1-6, arrows, Shift+arrows and PageUp/PageDown move the size
+                     near a detent (snap) and between two (free, 0.5 bb steps), the bb box (typed, kept to
+                     the chip, clamped), and the keys 1-6, arrows, Shift+arrows and PageUp/PageDown move the size
                      and the Raise button follows, without sending anything; R sends it: the table logs a bet
                      to exactly the chips shown, and remembers the size as a unit
     KEYS             F folds, C checks or calls, N deals the next hand, Enter bets the shown size (and deals
@@ -374,14 +374,18 @@ def check_sizer(page):
         tick = page.locator("#ticks b").nth(1).bounding_box()
         page.mouse.click(tick["x"] + tick["width"] / 2 + 2, tick["y"] + tick["height"] / 2)
         assert shown_chips(page) == want[1], "a click on a detent's tick did not land on the detent"
-    # the box, in bb: typed amounts go to the nearest 0.5 bb inside the range; the slider and button follow
+    # the box, in bb: a typed amount is sent to the chip, inside the range; the slider and button follow
     box = page.locator("#size-amount")
     typed = (want[0] + (want[-1] - want[0]) // 3) // 50 * 50
     box.fill(f"{typed / 100:g}")
     assert shown_chips(page) == typed and 0 < sizer_now(page)["range"] < 1000, sizer_now(page)
     box.fill(f"{typed / 100 + 0.3:.1f}")
     box.press("Tab")                                              # leaving the box writes the amount it settled on
-    assert page.locator("#size-amount").input_value() == f"{(typed + 50) / 100:g}", f"typed {typed / 100 + 0.3:.1f}, the box settled on {page.locator('#size-amount').input_value()}"
+    assert page.locator("#size-amount").input_value() == f"{(typed + 30) / 100:g}", f"typed {typed / 100 + 0.3:.1f}, the box settled on {page.locator('#size-amount').input_value()}"
+    assert shown_chips(page) == typed + 30, "a typed size off the 0.5 bb grid is not kept to the chip"
+    blur(page)
+    page.keyboard.press("ArrowUp")                                # a gesture from there goes back on the grid
+    assert shown_chips(page) == min(hi, round((typed + 80) / 50) * 50), f"ArrowUp from {typed + 30}: {shown_chips(page)}"
     box.fill("9999")
     box.press("Tab")
     assert shown_chips(page) == hi and sizer_now(page)["go"].startswith("All-in")

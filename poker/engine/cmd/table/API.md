@@ -174,7 +174,8 @@ Notes for a page:
   fractions of the pot after calling (1/3 1/2 3/4 1, counted as
   `you.inRound + call + f * (pot + call)`, the way the menu's sizes are),
   a postflop raise in multiples of the bet faced (2.5x 3x 4x); each also
-  has Min (`legal.minTo`) and All-in (`legal.maxTo`). The track spaces
+  has Min (`legal.minTo`) and All-in (`legal.maxTo`), sent to the chip,
+  as is a size typed in the box. The track spaces
   the detents evenly, is linear in chips between them, snaps within 12%
   of a gap of a detent, and moves in 0.5 bb steps otherwise. Keys: 1-6
   pick a size (no bet), arrows 0.5 bb (Shift 1 bb), PageUp/PageDown the

@@ -7,7 +7,7 @@ their agent over MCP, or their program with a program token (programs.py).
     GET  /table/                     the page (sign-in first if needed)
     GET  /table/watch/<anything>     an old watch link: sent to /table/
     GET  /table/results/<id>         a ranked table's results (no sign-in: anyone with the link)
-    GET  /table/<asset>              the page's files (table.js, table.css, cardmotion.js)
+    GET  /table/<asset>              the page's files (table.js, table.css, cardmotion.js, sizing.js)
     GET  /table/signin?next=<path>   sign in (GitHub or Google), then back to <path>
     GET  /table/signin/callback      where /login sends the browser back
     POST /table/signout
@@ -81,7 +81,7 @@ SIGNIN_COOKIE = "obgl_table_signin"
 COOKIE_PATH = "/table"
 # The longest place sign-in returns a browser to (a table link with its query).
 NEXT_MAX = 2048
-ASSETS = ("table.js", "table.css", "cardmotion.js")
+ASSETS = ("table.js", "table.css", "cardmotion.js", "sizing.js")
 SIGNIN_TTL = 10 * 60
 REFRESH_MAX_AGE = 30 * 24 * 60 * 60
 
