@@ -70,7 +70,7 @@ from oauth.provider import LeagueOAuthProvider, pkce_pair
 from pages import render
 from programs import ProgramTokens
 from table_client import TableClient, TableError
-from tables import BROWSER, Party, Tables
+from tables import BROWSER, PROGRAM, Party, Tables
 
 TABLE_CLIENT_ID = "obgl-table"
 TABLE_CLIENT_NAME = "Bot Poker table"
@@ -567,7 +567,15 @@ class RingWeb:
     account as the owner, replacing any owner the caller sent: a table with
     a person belongs to the account that opened it, and to another account
     is no table at all (404); a table only watched is open to whoever has
-    its id. A program token is not a key to it (403).
+    its id. An account has one table to play at, the last it opened.
+
+    A program token plays its owner's table: it may open one (new with
+    play), and its state, next and act are always about the owner's play
+    table. Naming no table means that table; naming another (one that has
+    closed since, because the owner opened a new one, or a table only
+    watched) is no table (404), so a move decided at an old table is never
+    played at its successor. It cannot open a table only watched (403).
+    The MCP tools reach the same table through play().
 
         GET  /table/ring/                the page (sign-in first if needed)
         GET  /table/ring/<file>          the page's files: scripts, card faces, the mark
@@ -601,6 +609,26 @@ class RingWeb:
         status, ctype, body = await anyio.to_thread.run_sync(lambda: self.client.asset(quote(name)))
         return Response(body, status_code=status, media_type=ctype, headers={"Cache-Control": "no-cache"})
 
+    async def play(self, account: str, method: str, name: str, body: dict | None = None,
+                   table: str | None = None) -> dict:
+        """One call to the ring table for account: owner set to it; table
+        None means the account's play table. The ring table's refusals come
+        back as ApiError with their status (502 for anything else)."""
+        if method == "POST":
+            # Every spelling of owner and table goes: the ring table would read "Owner" as owner.
+            body = {k: v for k, v in (body or {}).items() if k.casefold() not in ("owner", "table")}
+            body = {**body, "owner": account, **({"table": table} if table is not None else {})}
+            call = lambda: self.client.request_json("POST", "api/" + name, body=body)  # noqa: E731
+        else:
+            query = {"owner": account} if name in ("state", "info") else {}
+            if table is not None:
+                query["table"] = table
+            call = lambda: self.client.request_json("GET", "api/" + name, query=query)  # noqa: E731
+        try:
+            return await anyio.to_thread.run_sync(call)
+        except TableError as e:
+            raise ApiError(e.status if e.status in (400, 404, 409) else 502, e.message) from e
+
     def api(self, method: str, name: str) -> Callable:
         async def route(request: Request) -> Response:
             fresh, headers = None, {"Cache-Control": "no-store"}
@@ -608,22 +636,19 @@ class RingWeb:
                 account, fresh, party = await self.web.caller(request)
                 if account is None:
                     raise ApiError(401, "sign in first", signIn=self.web.signin_url(RING_PATH + "/"))
-                if party is None or party.kind != BROWSER:
-                    raise ApiError(403, "only the ring table page can do this, signed in")
-                if method == "POST":
-                    # Every spelling of owner goes: the ring table would read "Owner" as owner.
-                    body = {k: v for k, v in (await self.web.json_body(request)).items() if k.casefold() != "owner"}
-                    body["owner"] = account
-                    call = lambda: self.client.request_json("POST", "api/" + name, body=body)  # noqa: E731
-                else:
-                    query = {k: request.query_params[k] for k in ("table",) if k in request.query_params}
-                    if name == "state":
-                        query["owner"] = account
-                    call = lambda: self.client.request_json("GET", "api/" + name, query=query)  # noqa: E731
-                try:
-                    result = await anyio.to_thread.run_sync(call)
-                except TableError as e:
-                    raise ApiError(e.status if e.status in (400, 404, 409) else 502, e.message) from e
+                program = party is not None and party.kind == PROGRAM
+                if party is None or party.kind != BROWSER and not program:
+                    raise ApiError(403, "only the ring table page or a program token can do this")
+                body = await self.web.json_body(request) if method == "POST" else None
+                if program and name == "new" and not (body or {}).get("play"):
+                    raise ApiError(403, "a program token plays its owner's table: open one with play, "
+                                        "not a table to watch")
+                table = body.get("table") if method == "POST" else request.query_params.get("table")
+                if program and name in ("state", "next", "act") and table is not None \
+                        and table != (await self.play(account, "GET", "info")).get("mine"):
+                    raise ApiError(404, "no such table to play at: a program token plays its owner's table, "
+                                        "api/info's mine (the table named has closed, or is only watched)")
+                result = await self.play(account, method, name, body, table)
                 response = JSONResponse(result, headers=headers)
             except ApiError as e:
                 response = JSONResponse(e.body, status_code=e.status, headers={**headers, **e.headers})
