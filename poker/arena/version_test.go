@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/bytecodealliance/wasmtime-go/v51"
+
 	"github.com/open-bot-gaming-league/league/poker/engine/sdk"
 	"github.com/open-bot-gaming-league/league/poker/engine/sdk/bots"
 )
@@ -53,4 +55,52 @@ func TestHeadsUpGuestSeesSeats(t *testing.T) {
 	if r := b.Report(); r.Fault != nil || r.Decisions == 0 || r.Played != r.Decisions {
 		t.Fatalf("%d of %d decisions played, first error %q, fault %v", r.Played, r.Decisions, r.FirstError, r.Fault)
 	}
+}
+
+// CheckABI stops where Start would for the ABI: a version 1 module is
+// refused at a ring and loads heads-up. It reads no further than the
+// buffer: a module whose obgl_start traps (a bot that needs data it is not
+// given) passes, where Start faults it.
+func TestCheckABI(t *testing.T) {
+	p, err := Compile(watModule(t, 1, 0, checkReply, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f, err := p.CheckABI(true); err != nil || f == nil || f.Kind != FaultABI || !strings.Contains(f.Detail, "heads-up") {
+		t.Fatalf("version 1 at a ring: %v, %v", f, err)
+	}
+	if f, err := p.CheckABI(false); err != nil || f != nil {
+		t.Fatalf("version 1 heads-up: %v, %v", f, err)
+	}
+	p, err = Compile(watModuleStart(t, "unreachable"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f, err := p.CheckABI(false); err != nil || f != nil {
+		t.Fatalf("a trap in obgl_start, checked: %v, %v", f, err)
+	}
+	b, err := p.Start(Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	if f := b.Report().Fault; f == nil || f.Kind != FaultTrap {
+		t.Fatalf("a trap in obgl_start, started: fault %v", f)
+	}
+}
+
+// watModuleStart is a version 1 module whose obgl_start runs start.
+func watModuleStart(t *testing.T, start string) []byte {
+	t.Helper()
+	wasm, err := wasmtime.Wat2Wasm(`(module
+		(memory (export "memory") 2)
+		(func (export "_initialize"))
+		(func (export "obgl_abi") (result i32) (i32.const 1))
+		(func (export "obgl_buffer") (result i32) (i32.const 0))
+		(func (export "obgl_start") (result i64) ` + start + `)
+		(func (export "obgl_act") (param i32) (result i64) (i64.const 0x100000000)))`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return wasm
 }

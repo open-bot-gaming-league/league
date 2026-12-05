@@ -124,13 +124,38 @@ func (p *Program) Start(cfg Config) (*Bot, error) {
 	// spend it on its first decision, and grows FuelPerDecision a decision.
 	b := &Bot{lim: lim, store: store, box: box, state: make([]byte, abi.BufferSize), bank: lim.DecisionFuel}
 	t := time.Now()
-	b.start(rt, p, cfg.Ring)
+	b.start(rt, p, cfg.Ring, false)
 	b.rep.StartTime = time.Since(t)
 	b.rep.StartFuel = box.spent
 	return b, nil
 }
 
-func (b *Bot) start(rt *runtime, p *Program, ring bool) {
+// CheckABI loads the module as Start does, but only as far as the ABI asks
+// before the bot is built: it instantiates the module, runs _initialize,
+// and reads obgl_abi and obgl_buffer, under the default start limits and
+// no data. Its answer is the fault Start would stop the bot with there
+// (a version this host does not load at a ring or heads-up, per ring; a
+// buffer outside memory; a trap), or nil. It does not call obgl_start, so
+// a bot that needs its data to build passes without it.
+func (p *Program) CheckABI(ring bool) (*Fault, error) {
+	rt, err := shared()
+	if err != nil {
+		return nil, err
+	}
+	lim := Limits{}.Filled()
+	box := newSandbox(nil, lim)
+	store := wasmtime.NewStoreWithData(rt.engine, box)
+	box.store = store
+	store.Limiter(int64(lim.MemoryBytes), 1<<20, 1, 1, 1)
+	b := &Bot{lim: lim, store: store, box: box}
+	defer b.Close()
+	b.start(rt, p, ring, true)
+	return b.rep.Fault, nil
+}
+
+// start loads the bot; abiOnly stops it once the ABI's version and buffer
+// are read, before the bot is built (CheckABI).
+func (b *Bot) start(rt *runtime, p *Program, ring, abiOnly bool) {
 	defer func() {
 		if p := recover(); p != nil {
 			b.die(0, 0, FaultHost, hostPanic{p}.Error())
@@ -184,6 +209,9 @@ func (b *Bot) start(rt *runtime, p *Program, ring bool) {
 	b.buf = uint32(v.(int32))
 	if uint64(b.buf)+abi.BufferSize > uint64(box.mem.DataSize(b.store)) {
 		b.die(0, 0, FaultABI, fmt.Sprintf("the buffer at %#x is not inside memory", b.buf))
+		return
+	}
+	if abiOnly {
 		return
 	}
 	if v, ok = call(abi.ExportStart); !ok {
