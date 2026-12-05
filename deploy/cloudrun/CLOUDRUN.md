@@ -48,11 +48,16 @@ The service answers on `/mcp` (the connector), `/` and `/docs/` (see
 Not in git. Stage it in `deploy/cloudrun/data/` (`data/README.md`):
 `served.json`, two bucket files (`abs-200-200-200.bin` and
 `abs-2000-2000-2000-p3.bin`, ~405 MB each) and two blueprints
-(`turtle-k200-1500.bp`, ~3.8 MB; `ox-k2000-1e9.bp`, ~37.7 MB). Check
-the staged files against the manifest:
+(`turtle-k200-1500.bp`, ~3.8 MB; `ox-k2000-1e9.bp`, ~37.7 MB), and the
+neural player's weights, `pilot1/pilot1.bin` (~18.8 MB, not published).
+Every image needs all of them, whether or not the ring table is switched
+on (`OBGL_RING`, below): without the weights the image does not build.
+Stage real files, not symlinks: a `docker build` copies a link as a
+link, and a link to outside the context then fails the build's check.
+Check the staged files against both manifests:
 
 ```sh
-cd deploy/cloudrun/data && sha256sum -c ../../local/bot-data.sha256
+cd deploy/cloudrun/data && sha256sum -c ../../local/bot-data.sha256 ../../local/ring-data.sha256
 ```
 
 Before a Cloud Build upload, confirm the data is in it. From the repo
@@ -427,6 +432,42 @@ as in `mcp/test_smoke.py`), so against a real deployment a person does it:
 sign in at `/table/`, play a step, make (or regenerate) the token under Programs and run
 `OBGL_TOKEN=<it> go run ./sdk/example -table -hands 3` in `poker/engine`
 (the page shows the program's moves), then revoke it.
+
+## Ring table (OBGL_RING)
+
+With `OBGL_RING=1` set on the service, the entrypoint also starts the
+six-seat ring table to watch (`poker/arena/cmd/ringtable`) on
+`127.0.0.1:9791`, never exposed outside the container, waits for its
+`/health`, and sets `OBGL_RING_URL` so the MCP server serves it at
+`/table/ring/`, behind the table's sign-in. Without `OBGL_RING` nothing
+starts and `/table/ring/` is not served.
+
+Its pool is `OBGL_RING_BOTS`, space-separated `Name=module.wasm@datadir`
+entries; by default the neural player (`guests/pilot1`) and the rules
+engine's four characters (`guests/tgen`, configs under
+`./arena/ring/animals/`), all built into the image as ring modules under
+`./arena/ring/`. The neural player's weights are not published; they are
+staged with the other bot data (Bot data, above), and the build checks
+them against `ring-data.sha256` and fails on anything else, and the bot itself refuses weights whose sha256 is not
+the one it was built for. A bot whose data directory is missing stops the ring table server at
+start, and with it the container (the entrypoint fails closed). Weights
+that are missing or wrong inside the directory fail that bot's load at
+each table instead: it stands up before its first hand and a draw from
+the pool takes the chair.
+The image build checks the weights' sha256 but plays no ring table:
+unlike the heads-up guests (`botcheck`, a ranked table at build), the ring
+modules are first exercised when the container starts.
+Every hand is played inside the request that
+asks for it (`api/next`), so the table needs no CPU between requests. A seat gains 100 million fuel a decision, banked, with the
+arena's ceiling for any one decision; the neural player uses about 90
+million.
+
+Each open table holds six wasm instances: measured outside a container,
+the ring table server's peak resident memory was about 0.9 GB with four
+tables open from the default pool and 1.3 GB with four tables of six
+neural players (about 50 MB an instance). `OBGL_RING_TABLES` caps how many
+tables are open, 2 by default; the least recently asked about closes
+first, and a table closes after 30 minutes unasked.
 
 ## Docs: what the service serves
 

@@ -21,6 +21,13 @@ here:
   training have their own, more generic names and need renaming to
   match when staged here.
 
+- `pilot1/pilot1.bin` -- the neural player's weights, for the six-seat
+  ring table (`OBGL_RING`, see `../CLOUDRUN.md`): 18,833,468 bytes,
+  sha256 `80f89814bc78845fde40aecf624610b10e72171bf635aa3abe190712d290ae57`.
+  The bot checks that sha256 when it loads and refuses any other file, and
+  the image build checks it too (`../../local/ring-data.sha256`, which
+  `sha256sum -c` reads from this directory).
+
 Ask whoever trained the bots on offer for the current location of
 these files (they live on the training box's own output directory,
 not in this repo) and for which of their files is which bot's.

@@ -45,6 +45,7 @@ WORKDIR /src/arena
 RUN go build -o /out/botcheck ./cmd/botcheck
 # rankedtable plays a ranked table (mcp/ranked.py's runner runs it).
 RUN go build -o /out/rankedtable ./cmd/rankedtable
+RUN go build -o /out/ringtable ./cmd/ringtable
 
 # ---- stage 1c: the house bots as wasm guests, for ranked tables ----------
 # (poker/arena/guests: the starters, and the house guest Turtle and Ox
@@ -59,6 +60,12 @@ RUN go build -buildmode=c-shared -o /out/guests/dove.wasm ./guests/dove
 RUN go build -buildmode=c-shared -o /out/guests/clam.wasm ./guests/clam
 RUN go build -buildmode=c-shared -o /out/guests/shark.wasm ./guests/shark
 RUN go build -buildmode=c-shared -o /out/guests/house.wasm ./guests/house
+# The six-seat table's bots, as ring modules (cmd/ringtable, started by
+# entrypoint.sh when OBGL_RING=1): the rules engine with its four
+# characters' configs (copied in below), and the neural player, whose
+# weights are staged with the bot data (data/README.md).
+RUN go build -buildmode=c-shared -tags obgl_ring -o /out/ring/tgen.wasm ./guests/tgen
+RUN go build -buildmode=c-shared -tags obgl_ring -o /out/ring/pilot1.wasm ./guests/pilot1
 
 # ---- stage 2: the runtime image -------------------------------------------
 FROM python:3.12.16-slim-trixie AS runtime
@@ -84,6 +91,10 @@ COPY --from=arenabuilder /out/botcheck ./arena/bin/botcheck
 COPY mcp/finalize.py mcp/jobs.py mcp/ranked.py mcp/badges.py ./mcp/
 COPY --from=arenabuilder /out/rankedtable ./arena/bin/rankedtable
 COPY --from=guestbuilder /out/guests/ ./arena/guests/
+# The six-seat ring table to watch and its bots (entrypoint.sh, OBGL_RING).
+COPY --from=arenabuilder /out/ringtable ./arena/bin/ringtable
+COPY --from=guestbuilder /out/ring/ ./arena/ring/
+COPY poker/arena/guests/tgen/animals/ ./arena/ring/animals/
 # OAuth on the connector (mcp/oauth/__init__.py; CLOUDRUN.md's OAuth section).
 COPY mcp/oauth/ ./mcp/oauth/
 # server.py reads the docs from ../docs and ../README.md relative to its
@@ -99,9 +110,15 @@ COPY docs/ ./docs/
 COPY --from=tablebuilder /out/table ./table/bin/table
 COPY poker/engine/configs/table_50bb.json ./table/configs/table_50bb.json
 COPY deploy/cloudrun/data/ ./table/data/
+# The neural player's weights must be the ones it was built for: fail the
+# build here rather than at the first ring table.
+COPY deploy/local/ring-data.sha256 ./table/ring-data.sha256
+WORKDIR /app/table/data
+RUN sha256sum -c ../ring-data.sha256
+WORKDIR /app
 
 COPY deploy/cloudrun/entrypoint.sh ./entrypoint.sh
-RUN chmod +x ./entrypoint.sh ./table/bin/table ./arena/bin/botcheck ./arena/bin/rankedtable
+RUN chmod +x ./entrypoint.sh ./table/bin/table ./arena/bin/botcheck ./arena/bin/rankedtable ./arena/bin/ringtable
 # Run the arena's two programs once, here, so a bad cgo link of wasmtime
 # against this image's libraries (or a guest that does not load) fails the
 # build instead of the first submission: botcheck on the house guest, and a

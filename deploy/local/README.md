@@ -3,12 +3,13 @@
 Local only. Nothing here touches gcloud, credentials, or any remote
 (`run.sh` may `git fetch origin` anonymously if a sha is missing).
 
-Setup, once. Two paths are machine-specific and have no default: put them in
+Setup, once. Three paths are machine-specific and have no default: put them in
 the environment or in `deploy/local/local.env` (gitignored, `VAR=value` lines):
 
 ```sh
 OBGL_LOCAL_ROOT=<dir for trees, venvs, data, state>   # created if missing
 OBGL_BOT_SRC=<dir holding the trained bot files>      # see "Bot data" below
+OBGL_PILOT1_DATA=<dir holding pilot1.bin>             # the neural player's weights (not published)
 ```
 
 You also need `go`, `python3` (with `venv`) and `git` on PATH.
@@ -18,7 +19,7 @@ deploy/local/run.sh <sha>     # build + run that sha; Ctrl-C / SIGTERM stops all
 python deploy/local/smoke.py --url http://127.0.0.1:9792 --repo $OBGL_LOCAL_ROOT/trees/<sha>/context --sha <sha>
 ```
 
-`run.sh` (1) resolves the sha in the repo, (2) refuses if its two ports are
+`run.sh` (1) resolves the sha in the repo, (2) refuses if its three ports are
 taken, (3) stages and verifies the bot data (`stage-data.sh`), (4) builds the
 image tree once per sha under `$OBGL_LOCAL_ROOT/trees/<sha>/` by running
 **this repo's own Dockerfile** through `image.py`, then (5) runs the image's ENTRYPOINT
@@ -27,7 +28,7 @@ image tree once per sha under `$OBGL_LOCAL_ROOT/trees/<sha>/` by running
 anything else, so an image change cannot silently go missing locally.
 
 Files: `run.sh`, `common.sh` (env handling), `image.py` (Dockerfile emulator), `stage-data.sh` (bot data),
-`bot-data.sha256` (manifest), `smoke.py` (HTTP proof; with OAuth it checks the sign-in page and,
+`bot-data.sha256` and `ring-data.sha256` (manifests), `smoke.py` (HTTP proof; with OAuth it checks the sign-in page and,
 only against a server wired to a test IdP, signs in and plays).
 
 ## Bot data and the manifest
@@ -52,6 +53,11 @@ is the repo's example file at this sha: when `served.example.json` changes, the 
 line changes with it, and the deployed image's `served.json` matches only once that sha is deployed.
 Check any staged data dir with `cd <data dir> && sha256sum -c deploy/local/bot-data.sha256`.
 
+It also links `pilot1/pilot1.bin`, the neural player's weights, from
+`$OBGL_PILOT1_DATA` and checks it against `ring-data.sha256`. Every image
+build needs it, ring table on or off: the Dockerfile checks the same
+manifest.
+
 ## Where local differs from the image
 
 **Ports and binding**
@@ -61,6 +67,9 @@ Check any staged data dir with `cd <data dir> && sha256sum -c deploy/local/bot-d
   this was written on already holds 9790. `entrypoint.sh` hard-codes `TABLE_ADDR=127.0.0.1:9790`, so run.sh
   `sed`s that one line in the per-sha copy (it must match exactly once, or run.sh stops).
   `OBGL_TABLE_URL` follows, since the entrypoint exports it from `TABLE_ADDR`.
+- The ring table's private port is **9794**, not 9791, the same way (`RING_ADDR`,
+  `OBGL_LOCAL_RING_PORT`). The ring table is **on** by default here (`OBGL_RING=1`,
+  so a local run serves what a ring-enabled deploy serves); `OBGL_RING=0` turns it off.
 - `OBGL_PUBLIC_URL=http://127.0.0.1:<port>` (the image bakes no issuer; a deploy sets prod's):
   it is the OAuth issuer and token audience, so it must be the URL clients actually use.
   No GitHub/Google credentials are set, so the sign-in page offers no way to sign in: smoke checks the page and skips the signed-in steps.

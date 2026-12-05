@@ -1,0 +1,4 @@
+# sha256 of the ring table's staged bot data (deploy/cloudrun/data/README.md), apart
+# from the heads-up table's bot-data.sha256. Every image build checks it (Dockerfile).
+# Check: cd <data dir> && sha256sum -c this-file
+80f89814bc78845fde40aecf624610b10e72171bf635aa3abe190712d290ae57  pilot1/pilot1.bin

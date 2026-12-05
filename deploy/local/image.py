@@ -7,8 +7,9 @@ instructions against directories instead of layers, so a change to the
 image (a new COPY, a new ENV) shows up locally without anyone editing a
 second script. It understands only the instructions the Dockerfile uses
 today -- FROM, ARG, ENV, WORKDIR, COPY (incl. --from=<stage>), ENTRYPOINT,
-and RUN for exactly four commands (go build [-buildmode=...], pip install -r, chmod, and a
-program of the image's own tree, ./...) -- and
+and RUN for exactly five commands (go build [-buildmode=...] [-tags ...],
+pip install -r, chmod, sha256sum -c, and a program of the image's own
+tree, ./...; see run_form) -- and
 FAILS on anything else rather than guess. When the Dockerfile grows
 something new, extend this file (and deploy/local/README.md).
 
@@ -53,6 +54,50 @@ def logical_lines(text):
     if cur:
         out.append(cur.strip())
     return out
+
+
+def run_form(rest):
+    """The RUN forms this replays, as (kind, details); dies on any other.
+
+    go build [-buildmode=X] [-tags X] -o OUT PKG -> ("go build", (flags, OUT, PKG))
+    pip install --no-cache-dir -r FILE         -> ("pip install", toks)
+    chmod +x PATH...                           -> ("chmod", toks)
+    sha256sum -c FILE (relative to WORKDIR)    -> ("sha256sum", toks)
+    ./PROGRAM ARGS... (the image's own tree)   -> ("program", toks)
+    """
+    toks = shlex.split(rest)
+    if toks[:2] == ["go", "build"]:
+        flags, i = [], 2
+        while i < len(toks) and toks[i] != "-o":
+            if toks[i].startswith("-buildmode="):
+                flags.append(toks[i])
+                i += 1
+            elif toks[i] == "-tags" and i + 1 < len(toks):
+                flags += toks[i:i + 2]
+                i += 2
+            else:
+                die(f"unsupported go build form: {rest!r}")
+        if len(toks) != i + 3:
+            die(f"unsupported go build form: {rest!r}")
+        return "go build", (flags, toks[i + 1], toks[i + 2])
+    if toks[:2] == ["pip", "install"]:
+        if toks[2:4] != ["--no-cache-dir", "-r"] or len(toks) != 5:
+            die(f"unsupported pip install form: {rest!r}")
+        return "pip install", toks
+    if toks[:2] == ["chmod", "+x"]:
+        return "chmod", toks
+    if toks[:2] == ["sha256sum", "-c"]:
+        if len(toks) != 3 or toks[2].startswith("/"):
+            die(f"unsupported sha256sum form (one manifest, relative to WORKDIR): {rest!r}")
+        return "sha256sum", toks
+    if toks and toks[0].startswith("./"):
+        # A program of the image's own tree, run from WORKDIR with the
+        # stage's ENV: the image's check that its binaries start.
+        # Absolute paths would name this box's files, not the image's.
+        if any(t.startswith("/") and t != "/dev/null" for t in toks[1:]):
+            die(f"unsupported RUN of an image program with an absolute path: {rest!r}")
+        return "program", toks
+    die(f"unsupported RUN (extend image.py): {rest!r}")
 
 
 class Stage:
@@ -147,19 +192,15 @@ class Image:
 
     def RUN(self, rest):
         st = self.cur
-        toks = shlex.split(rest)
-        if toks[:2] == ["go", "build"]:
-            flags = [t for t in toks[2:-3] if t.startswith("-buildmode=")]
-            if toks[-3] != "-o" or len(toks) != 5 + len(flags) or flags != toks[2:-3]:
-                die(f"unsupported go build form: {rest!r}")
+        kind, toks = run_form(rest)
+        if kind == "go build":
+            flags, out, pkg = toks
             env = dict(os.environ, GOTOOLCHAIN="local")  # what the golang image sets
             env.update(st.env)
-            out = st.path(toks[-2])
+            out = st.path(out)
             os.makedirs(os.path.dirname(out), exist_ok=True)
-            self.sh(["go", "build", *flags, "-o", out, toks[-1]], cwd=st.path("."), env=env)
-        elif toks[:2] == ["pip", "install"]:
-            if toks[2:4] != ["--no-cache-dir", "-r"] or len(toks) != 5:
-                die(f"unsupported pip install form: {rest!r}")
+            self.sh(["go", "build", *flags, "-o", out, pkg], cwd=st.path("."), env=env)
+        elif kind == "pip install":
             req = st.path(toks[4])
             h = hashlib.sha256(open(req, "rb").read()).hexdigest()[:16]
             venv = os.path.join(self.venvs, h)
@@ -170,21 +211,18 @@ class Image:
                 self.sh([os.path.join(venv, "bin", "pip"), "install", "--no-cache-dir", "--progress-bar", "off", "-r", req])
                 open(os.path.join(venv, ".installed"), "w").close()
             self.venv_bin = os.path.join(venv, "bin")
-        elif toks[:2] == ["chmod", "+x"]:
+        elif kind == "chmod":
             for p in toks[2:]:
                 host = st.path(p)
                 os.chmod(host, os.stat(host).st_mode | 0o111)
-        elif toks[0].startswith("./"):
-            # A program of the image's own tree, run from WORKDIR with the
-            # stage's ENV: the image's check that its binaries start.
-            # Absolute paths would name this box's files, not the image's.
-            if any(t.startswith("/") and t != "/dev/null" for t in toks[1:]):
-                die(f"unsupported RUN of an image program with an absolute path: {rest!r}")
+        elif kind == "sha256sum":
+            # The image's check of its staged data, run in WORKDIR on the
+            # copied tree, so the manifest's relative paths mean the same.
+            self.sh(["sha256sum", "-c", toks[2]], cwd=st.path("."))
+        else:  # "program"
             env = dict(os.environ)
             env.update(st.env)
             self.sh([st.path(toks[0]), *toks[1:]], cwd=st.path("."), env=env)
-        else:
-            die(f"unsupported RUN (extend image.py): {rest!r}")
 
     def sh(self, cmd, **kw):
         print("image.py: $", " ".join(shlex.quote(c) for c in cmd), flush=True)

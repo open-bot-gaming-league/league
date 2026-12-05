@@ -9,9 +9,12 @@
 #   run.sh <sha-or-ref>
 #
 # Environment (all optional):
-#   (required: OBGL_LOCAL_ROOT, and OBGL_BOT_SRC for stage-data.sh: see common.sh)
+#   (required: OBGL_LOCAL_ROOT, and OBGL_BOT_SRC and OBGL_PILOT1_DATA for
+#   stage-data.sh: see common.sh)
 #   OBGL_LOCAL_PORT        MCP server port (default 9792; $PORT inside the container)
 #   OBGL_LOCAL_TABLE_PORT  the table's loopback port (default 9793; 9790 in the image)
+#   OBGL_LOCAL_RING_PORT   the ring table's loopback port (default 9794; 9791 in the image)
+#   OBGL_RING              the six-seat ring table: on (1, the default here) or off (0)
 #   OBGL_LOCAL_ROOT        (required) where trees, venvs, data and state live
 #   OBGL_LOCAL_AUTH_STORE  file (default) or firestore (the Firestore emulator at
 #                          FIRESTORE_EMULATOR_HOST, project GOOGLE_CLOUD_PROJECT)
@@ -27,6 +30,7 @@ ROOT=$OBGL_LOCAL_ROOT
 REPO=${OBGL_REPO:-$(git -C "$HERE" rev-parse --show-toplevel)}
 PORT=${OBGL_LOCAL_PORT:-9792}
 TABLE_PORT=${OBGL_LOCAL_TABLE_PORT:-9793}
+RING_PORT=${OBGL_LOCAL_RING_PORT:-9794}
 
 die() { echo "run.sh: $*" >&2; exit 1; }
 [ $# -eq 1 ] || die "usage: run.sh <sha-or-ref>"
@@ -42,11 +46,11 @@ fi
 [ -n "$SHA" ] || die "cannot resolve $1 in $REPO (a sha from another worktree: git fetch <that worktree> <branch> first)"
 
 # --- ports: refuse to share, never take over -----------------------------------
-for p in "$PORT" "$TABLE_PORT"; do
+for p in "$PORT" "$TABLE_PORT" "$RING_PORT"; do
   python3 -c "
 import socket, sys
 s = socket.socket(); s.settimeout(0.5)
-sys.exit(0 if s.connect_ex(('127.0.0.1', $p)) != 0 else 1)" || die "port $p is already in use; set OBGL_LOCAL_PORT / OBGL_LOCAL_TABLE_PORT"
+sys.exit(0 if s.connect_ex(('127.0.0.1', $p)) != 0 else 1)" || die "port $p is already in use; set OBGL_LOCAL_PORT / OBGL_LOCAL_TABLE_PORT / OBGL_LOCAL_RING_PORT"
 done
 
 # --- bot data (verified against the manifest every run) --------------------
@@ -62,7 +66,7 @@ if [ ! -e "$TREE/.built" ]; then
   CTX=$TREE/context
   # Stage the bot data where the Dockerfile's `COPY deploy/cloudrun/data/` looks
   # (data/README.md: gitignored, staged before build).
-  cp -P "$DATA"/* "$CTX/deploy/cloudrun/data/"
+  cp -RP "$DATA"/* "$CTX/deploy/cloudrun/data/"
   # Go: the image builds with golang:1.27; this uses the go on PATH.
   command -v go >/dev/null || die "no go on PATH"
   python3 "$HERE/image.py" --context "$CTX" --out "$TREE/fs" --venvs "$ROOT/venvs" \
@@ -72,6 +76,11 @@ if [ ! -e "$TREE/.built" ]; then
   EP=$(ls "$TREE"/fs/*/app/entrypoint.sh)
   [ "$(grep -c '^TABLE_ADDR=127.0.0.1:9790$' "$EP")" = 1 ] || die "entrypoint.sh no longer has the TABLE_ADDR line run.sh patches"
   sed -i "s|^TABLE_ADDR=127.0.0.1:9790\$|TABLE_ADDR=127.0.0.1:$TABLE_PORT|" "$EP"
+  # Likewise the ring table's address (a sha without the ring table has none).
+  if grep -q '^  RING_ADDR=' "$EP"; then
+    [ "$(grep -c '^  RING_ADDR=127.0.0.1:9791$' "$EP")" = 1 ] || die "entrypoint.sh no longer has the RING_ADDR line run.sh patches"
+    sed -i "s|^  RING_ADDR=127.0.0.1:9791\$|  RING_ADDR=127.0.0.1:$RING_PORT|" "$EP"
+  fi
   touch "$TREE/.built"
 fi
 # A bare `cmp` is enough: served.json is a copy of this sha's example when staged
@@ -85,6 +94,9 @@ cmp -s "$DATA/served.json" "$TREE/context/deploy/cloudrun/served.example.json" \
 STATE=$ROOT/state/$SHA-$(date -u +%Y%m%dT%H%M%SZ)   # fresh per run, like a new instance
 mkdir -p "$STATE"
 export PORT HOST=127.0.0.1 OBGL_STATE_DIR=$STATE
+# The ring table is on here unless OBGL_RING says otherwise, so a local run
+# serves what a deploy with OBGL_RING=1 serves.
+export OBGL_RING=${OBGL_RING:-1}
 # OAuth's issuer is the URL clients reach us at: here, not the image's public
 # origin (a sha without OAuth ignores it).
 export OBGL_PUBLIC_URL=http://127.0.0.1:$PORT
@@ -115,7 +127,7 @@ export OBGL_RECORDS=$STATE/records OBGL_RANKED_RUNNER=in-process OBGL_RANKED_PAR
 export OBGL_RANKEDTABLE=$IMAGE_WORKDIR/arena/bin/rankedtable OBGL_RANKED_GUESTS=$IMAGE_WORKDIR/arena/guests \
   OBGL_HOUSE_CACHE=$IMAGE_WORKDIR/table/data
 # The image only has OBGL_GIT_SHA if its Dockerfile has the ARG (the /version commit).
-echo "run.sh: $SHA on 127.0.0.1:$PORT (table 127.0.0.1:$TABLE_PORT, state $STATE)"
+echo "run.sh: $SHA on 127.0.0.1:$PORT (table 127.0.0.1:$TABLE_PORT, ring 127.0.0.1:$RING_PORT if OBGL_RING=1: $OBGL_RING, state $STATE)"
 cd "$IMAGE_WORKDIR"
 set -m   # the entrypoint execs python and leaves its table child behind: own group, killed as one
 "${IMAGE_ENTRYPOINT[@]}" &

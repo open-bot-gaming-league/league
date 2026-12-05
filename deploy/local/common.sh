@@ -5,6 +5,7 @@
 # lines, sourced here):
 #   OBGL_LOCAL_ROOT   directory for trees/, venvs/, data/, state/ (created if missing)
 #   OBGL_BOT_SRC      directory holding the trained bot files (stage-data.sh only)
+#   OBGL_PILOT1_DATA  directory holding the neural player's pilot1.bin (stage-data.sh only)
 
 _COMMON_DIR=$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)
 if [ -f "$_COMMON_DIR/local.env" ]; then

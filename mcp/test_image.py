@@ -1,8 +1,11 @@
 """The image (deploy/cloudrun/Dockerfile) copies mcp/'s modules by name:
 every module the server and the ranked-table job import must be one of
-them, or the image starts and fails on its first import."""
+them, or the image starts and fails on its first import. And the local
+stack (deploy/local/run.sh) builds the image by replaying the Dockerfile
+with deploy/local/image.py: every instruction must be one it replays."""
 
 import ast
+import importlib.util
 import os
 import re
 
@@ -33,3 +36,35 @@ def test_the_image_copies_every_module_the_server_and_the_job_import():
             needed.add(name)
             todo.extend(_local_imports(name))
     assert "badges" in needed and needed <= copied, sorted(needed - copied)
+
+
+def _image_py():
+    spec = importlib.util.spec_from_file_location(
+        "image_py", os.path.join(MCP, "..", "deploy", "local", "image.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_the_local_stack_replays_every_dockerfile_instruction():
+    image = _image_py()
+    with open(DOCKERFILE, encoding="utf-8") as f:
+        lines = image.logical_lines(f.read())
+    runs = 0
+    for line in lines:
+        op, _, rest = line.partition(" ")
+        assert op.isupper() and hasattr(image.Image, op), line
+        if op == "RUN":
+            image.run_form(rest.strip())  # exits (SystemExit) on a form image.py does not replay
+            runs += 1
+    assert runs > 0
+
+
+def test_image_py_refuses_a_run_form_it_does_not_know():
+    image = _image_py()
+    for rest in ("cp -r a b", "go build -race -o out ./pkg", "cd x && sha256sum -c m", "sha256sum -c /abs/m"):
+        try:
+            image.run_form(rest)
+        except SystemExit:
+            continue
+        raise AssertionError(f"accepted {rest!r}")

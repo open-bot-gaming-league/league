@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """smoke.py: prove a running Open Bot Gaming League stack answers, over HTTP only.
 
-  smoke.py --url http://127.0.0.1:9792 --repo DIR [--sha SHA] [--require oauth,version,docs] [--allowlist on|off] [--sign-in IDP] [--stay-on-base]
+  smoke.py --url http://127.0.0.1:9792 --repo DIR [--sha SHA] [--require oauth,version,docs,ring] [--allowlist on|off] [--sign-in IDP] [--stay-on-base]
 
 Needs the `mcp` package (run it with the venv python run.sh built, or any
 venv with mcp==2.3.0). Checks, printing one line each:
@@ -25,6 +25,9 @@ venv with mcp==2.3.0). Checks, printing one line each:
            (a cookie jar) signs in through /table/signin and the sign-in page, gets the page,
            reads its table, resets it and acts; makes a program token, reads the same
            table with it, revokes it (then 401); without the cookie the API answers 401
+  ring     GET /table/ring/api/info without sign-in is 401 (the ring table's route is
+           mounted, which the image does only once its ring table server answered
+           /health: entrypoint.sh, OBGL_RING=1); absent (404) when the ring is off
 --sign-in IDP: click that IdP's button ("github") on the sign-in page. Only a server
 wired to a test IdP (mcp/oauth_testing.FakeIdP, as in mcp/test_smoke.py) lets a script
 through it; a real deployment or the local stack (run.sh) has no such IdP, so there the
@@ -342,6 +345,10 @@ def main():
             check("table", *table(base, a.sign_in, issuer))
         elif prm is not None:
             print("table    skipped: the signed-in steps need a signed-in account (--sign-in against a server wired to a test IdP)")
+
+    status, _, _ = get(base + "/table/ring/api/info")
+    check("ring", status == 401 if status != 404 else None,
+          f"GET /table/ring/api/info -> {status} (no sign-in; 401 = mounted, behind sign-in)")
 
     status, hdrs, body = get(base + "/docs/AGENTS.md")
     if status == 404:

@@ -33,13 +33,15 @@ fi
   -addr "$TABLE_ADDR" "$@" &
 TABLE_PID=$!
 
+RING_PID=
 cleanup() {
   kill "$TABLE_PID" 2>/dev/null || true
+  if [ -n "$RING_PID" ]; then kill "$RING_PID" 2>/dev/null || true; fi
 }
 trap cleanup TERM INT
 
-# The table has no readiness signal but its own /health; poll it rather than
-# guessing a fixed sleep -- startup time depends on how fast the
+# A server has no readiness signal but its own /health; poll it rather than
+# guessing a fixed sleep -- the table's startup time depends on how fast the
 # ~850 MB of bucket files mmap fault in. python, not curl/wget: the
 # python:3.12-slim base has no HTTP client binary installed, and this
 # avoids an extra apt layer for one health check.
@@ -47,26 +49,52 @@ health_check() {
   python -c "
 import sys, urllib.request
 try:
-    urllib.request.urlopen('http://$TABLE_ADDR/health', timeout=1)
+    urllib.request.urlopen('http://$1/health', timeout=1)
 except Exception:
     sys.exit(1)
 "
 }
 
-i=0
-while ! health_check; do
-  i=$((i + 1))
-  if [ "$i" -ge 150 ]; then
-    echo "entrypoint: table server did not answer /health within 30s" >&2
-    cleanup
-    exit 1
-  fi
-  if ! kill -0 "$TABLE_PID" 2>/dev/null; then
-    echo "entrypoint: table server exited during startup" >&2
-    exit 1
-  fi
-  sleep 0.2
-done
+# wait_healthy ADDR PID NAME: until the server at ADDR answers /health; the
+# container stops if it does not within 30 s or exits first.
+wait_healthy() {
+  i=0
+  while ! health_check "$1"; do
+    i=$((i + 1))
+    if [ "$i" -ge 150 ]; then
+      echo "entrypoint: $3 server did not answer /health within 30s" >&2
+      cleanup
+      exit 1
+    fi
+    if ! kill -0 "$2" 2>/dev/null; then
+      echo "entrypoint: $3 server exited during startup" >&2
+      cleanup
+      exit 1
+    fi
+    sleep 0.2
+  done
+}
+
+wait_healthy "$TABLE_ADDR" "$TABLE_PID" table
+
+# The six-seat ring table to watch (poker/arena/cmd/ringtable), when the
+# deploy turns it on with OBGL_RING=1; the MCP server serves it at
+# /table/ring/ behind the table's sign-in. Its pool is OBGL_RING_BOTS, a
+# list of Name=module.wasm@datadir, by default the neural player (its
+# weights staged with the bot data) and the rules engine's four characters.
+# Each open table holds six instances; OBGL_RING_TABLES caps how many.
+if [ "${OBGL_RING:-}" = 1 ]; then
+  RING_ADDR=127.0.0.1:9791
+  RING_BOTS="${OBGL_RING_BOTS:-Pilot1=./arena/ring/pilot1.wasm@./table/data/pilot1 Badger=./arena/ring/tgen.wasm@./arena/ring/animals/badger Anglerfish=./arena/ring/tgen.wasm@./arena/ring/animals/anglerfish Jaguar=./arena/ring/tgen.wasm@./arena/ring/animals/jaguar Cheetah=./arena/ring/tgen.wasm@./arena/ring/animals/cheetah}"
+  set --
+  for b in $RING_BOTS; do
+    set -- "$@" -bot "$b"
+  done
+  ./arena/bin/ringtable -addr "$RING_ADDR" -tables "${OBGL_RING_TABLES:-2}" "$@" &
+  RING_PID=$!
+  wait_healthy "$RING_ADDR" "$RING_PID" "ring table"
+  export OBGL_RING_URL="http://$RING_ADDR/"
+fi
 
 export OBGL_TABLE_URL="http://$TABLE_ADDR/"
 export OBGL_TRANSPORT=http

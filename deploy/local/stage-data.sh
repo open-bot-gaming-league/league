@@ -1,8 +1,9 @@
 #!/bin/bash
 # stage-data.sh: the local bot-data dir (what is staged into
 # deploy/cloudrun/data/ before an image build): the four files the served
-# bots need, named as served.example.json names them, plus served.json.
-# Then verifies every file against bot-data.sha256 (in this directory).
+# bots need, named as served.example.json names them, plus served.json,
+# and the neural player's weights in pilot1/. Then verifies them against
+# bot-data.sha256 and ring-data.sha256 (in this directory).
 #
 #   stage-data.sh                   make/refresh the dir, then verify
 #   stage-data.sh --write-manifest  (re)write bot-data.sha256 from what is staged
@@ -11,13 +12,14 @@
 # copies (~850 MB), so verifying matters: the manifest is what says the
 # bytes are still the ones that were reviewed.
 #
-# Required: OBGL_LOCAL_ROOT, OBGL_BOT_SRC (see common.sh).
+# Required: OBGL_LOCAL_ROOT, OBGL_BOT_SRC, OBGL_PILOT1_DATA (see common.sh).
 set -eu
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 . "$HERE/common.sh"
 need OBGL_LOCAL_ROOT
 need OBGL_BOT_SRC
+need OBGL_PILOT1_DATA
 DATA=${OBGL_LOCAL_DATA:-$OBGL_LOCAL_ROOT/data}
 SRC=$OBGL_BOT_SRC
 EXAMPLE=$HERE/../cloudrun/served.example.json
@@ -62,4 +64,15 @@ if [ "${1:-}" = "--write-manifest" ]; then
   } > "$MANIFEST"
   echo "stage-data: wrote $MANIFEST"
 fi
-sha256sum --quiet -c "$MANIFEST" && echo "stage-data: $DATA matches bot-data.sha256"
+# Each check exits on its own failure (a check on the left of && would not).
+sha256sum --quiet -c "$MANIFEST" || { echo "stage-data: $DATA does not match bot-data.sha256" >&2; exit 1; }
+echo "stage-data: $DATA matches bot-data.sha256"
+
+# The neural player's weights (data/README.md), which every image build
+# checks against ring-data.sha256: from $OBGL_PILOT1_DATA, the directory
+# holding pilot1.bin (the same variable the arena's pilot1 tests read).
+mkdir -p "$DATA/pilot1"
+[ -e "$OBGL_PILOT1_DATA/pilot1.bin" ] || { echo "stage-data: missing $OBGL_PILOT1_DATA/pilot1.bin" >&2; exit 1; }
+ln -sfn "$OBGL_PILOT1_DATA/pilot1.bin" "$DATA/pilot1/pilot1.bin"
+sha256sum --quiet -c "$HERE/ring-data.sha256" || { echo "stage-data: $DATA does not match ring-data.sha256" >&2; exit 1; }
+echo "stage-data: $DATA matches ring-data.sha256"
