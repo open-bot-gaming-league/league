@@ -52,16 +52,17 @@ func main() {
 	id := flag.String("id", "", "the session's id; empty makes one from the time")
 	out := flag.String("out", "", "the directory to write; empty is sessions/<id>")
 	challenger := flag.String("challenger", "", "the bot the session is for: Name=path or Name=path@datadir")
+	hands := flag.Int("hands", 0, "each table's hand cap; 0 is the plan's, its share of the session's hands")
 	var pool bots
 	flag.Var(&pool, "bot", "a bot in the defenders' pool, Name=path or Name=path@datadir (repeat it)")
 	flag.Parse()
-	if err := run(*x, *seed, *id, *out, *challenger, pool); err != nil {
+	if err := run(*x, *seed, *id, *out, *challenger, *hands, pool); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func run(x int, seed uint64, id, out, challenger string, specs []string) error {
+func run(x int, seed uint64, id, out, challenger string, hands int, specs []string) error {
 	if challenger == "" {
 		return fmt.Errorf("session: -challenger is required")
 	}
@@ -105,6 +106,11 @@ func run(x int, seed uint64, id, out, challenger string, specs []string) error {
 	p, err := session.NewPlan(id, seed, x, ch, pool)
 	if err != nil {
 		return err
+	}
+	if hands < 0 {
+		return fmt.Errorf("session: -hands %d", hands)
+	} else if hands > 0 {
+		p.HandCap = hands
 	}
 	fmt.Printf("session %s, seed %d: %d tables of up to %d hands, %s against %d bots; plan %.12s; writing %s\n",
 		id, seed, x, p.HandCap, ch.Name, len(pool), p.SHA(), out)
