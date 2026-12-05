@@ -81,6 +81,10 @@ RUN pip install --no-cache-dir -r ./mcp/requirements.txt
 COPY mcp/server.py mcp/session.py mcp/table_client.py mcp/pages.py mcp/markdown_lite.py mcp/tables.py mcp/programs.py mcp/table_web.py mcp/ring_view.py ./mcp/
 # Submitted bots (mcp/bots.py; BOT-STORAGE.md): off until OBGL_BOT_STORE is set.
 COPY mcp/bots.py mcp/bot_web.py mcp/bot_files.py mcp/bot_files_gcs.py ./mcp/
+# The session pages (mcp/session_web.py): off unless OBGL_SESSIONS_DIR is
+# set, and no deploy sets it; the server imports them either way.
+COPY mcp/session_dir.py mcp/session_web.py ./mcp/
+COPY mcp/sessions/ ./mcp/sessions/
 COPY --from=arenabuilder /out/botcheck ./arena/bin/botcheck
 # Checking submissions (mcp/finalize.py): the same image, run as the Cloud
 # Run job `python ./mcp/finalize.py run`, which the service starts

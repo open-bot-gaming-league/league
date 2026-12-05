@@ -1,0 +1,109 @@
+"""The session pages at /table/sessions/ (session_web.SessionWeb): an
+account's sessions, read from a session directory, behind the table's
+sign-in.
+
+    python -m pytest mcp/test_session_web.py -q
+"""
+
+import json
+import os
+import shutil
+import sys
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import httpx2
+import pytest
+
+from conftest import USER_A, USER_B, _site
+from oauth.store import MemoryStore
+
+FIXTURE = Path(__file__).parent / "testdata" / "sessions" / "fixture-1"  # owner github:1001, USER_A
+
+
+def _copy(root, name, owner):
+    shutil.copytree(FIXTURE, root / name)
+    plan = json.loads((root / name / "plan.json").read_text())
+    if owner is None:
+        plan.pop("owner")
+    else:
+        plan["owner"] = owner
+    (root / name / "plan.json").write_text(json.dumps(plan))
+
+
+@pytest.fixture
+def sessions_site(serve_asgi, free_port, monkeypatch, tmp_path):
+    _copy(tmp_path, "alices", f"github:{USER_A['id']}")
+    _copy(tmp_path, "bobs", f"github:{USER_B['id']}")
+    _copy(tmp_path, "nobodys", None)
+    monkeypatch.setenv("OBGL_SESSIONS_DIR", str(tmp_path))
+    with _site(serve_asgi, free_port, MemoryStore()) as s:
+        yield s
+
+
+@pytest.mark.asyncio
+async def test_the_session_pages_need_sign_in(sessions_site):
+    async with httpx2.AsyncClient(base_url=sessions_site.base, timeout=10) as http:
+        for path in ("/table/sessions", "/table/sessions/", "/table/sessions/alices"):
+            r = await http.get(path)
+            assert r.status_code == 303, path
+            loc = urlparse(r.headers["location"])
+            assert loc.path == "/table/signin" and parse_qs(loc.query)["next"] == [path], path
+        for path in ("/table/sessions/api/list", "/table/sessions/api/s/alices", "/table/sessions/api/s/alices/stats"):
+            r = await http.get(path)
+            assert r.status_code == 401 and r.json()["signIn"].startswith("/table/signin"), path
+        assert (await http.get("/table/sessions/static/sessions.js")).status_code == 200
+        for path in ("/table/sessions/static/nothing.js", "/table/sessions/static/..%2Fsession_web.py"):
+            assert (await http.get(path)).status_code == 404, path
+
+
+@pytest.mark.asyncio
+async def test_an_account_sees_its_own_sessions(sessions_site):
+    async with sessions_site.browser(USER_A) as alice:
+        page = await alice.get("/table/sessions/")
+        assert page.status_code == 200 and 'data-page="list"' in page.text
+        assert "default-src 'self'" in page.headers["content-security-policy"]
+        page = await alice.get("/table/sessions/alices")
+        assert page.status_code == 200 and 'data-page="session"' in page.text
+        listed = (await alice.get("/table/sessions/api/list")).json()
+        assert [s["id"] for s in listed["sessions"]] == ["alices"]
+        assert listed["league"] == {"account": {"name": "alice"}, "signOut": "/table/signout"}
+        result = json.loads((FIXTURE / "result.json").read_text())
+        row = listed["sessions"][0]
+        assert (row["state"], row["hands"], row["net_bb"]) == ("done", result["hands"], result["net_bb"])
+        one = (await alice.get("/table/sessions/api/s/alices")).json()
+        assert one["session"]["result"] == result and one["log"][-1]["field"] == "result"
+        stats = (await alice.get("/table/sessions/api/s/alices/stats")).json()
+        assert stats["hands"] == result["hands"] and {o["name"] for o in stats["opponents"]} == {"Badger", "Cheetah", "Anglerfish"}
+
+
+@pytest.mark.asyncio
+async def test_another_accounts_session_is_no_session(sessions_site):
+    async with sessions_site.browser(USER_B) as bob:
+        assert [s["id"] for s in (await bob.get("/table/sessions/api/list")).json()["sessions"]] == ["bobs"]
+        for sid in ("alices", "nobodys", "none", "%2E%2E", ".hidden"):  # (a bare .. the client resolves away)
+            for tail in ("", "/stats"):
+                r = await bob.get(f"/table/sessions/api/s/{sid}{tail}")
+                assert r.status_code == 404, (sid, tail)
+
+
+@pytest.mark.asyncio
+async def test_a_program_token_is_refused(sessions_site):
+    async with sessions_site.browser(USER_A) as alice:
+        r = await alice.post("/table/api/token", json={"label": "mine"})
+        token = r.json()["token"]
+    async with httpx2.AsyncClient(base_url=sessions_site.base, timeout=10) as http:
+        for path in ("/table/sessions/api/list", "/table/sessions/api/s/alices", "/table/sessions/api/s/alices/stats"):
+            r = await http.get(path, headers={"Authorization": f"Bearer {token}"})
+            assert r.status_code == 403, path
+
+
+@pytest.mark.asyncio
+async def test_no_session_pages_without_a_sessions_dir(serve_asgi, free_port, monkeypatch):
+    monkeypatch.delenv("OBGL_SESSIONS_DIR", raising=False)
+    with _site(serve_asgi, free_port, MemoryStore()) as site:
+        async with site.browser(USER_A) as alice:
+            for path in ("/table/sessions/", "/table/sessions/api/list", "/table/sessions/static/sessions.js"):
+                assert (await alice.get(path)).status_code == 404, path

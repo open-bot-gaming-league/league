@@ -1,0 +1,256 @@
+// The session pages (session_web.py): the list of an account's sessions,
+// and one session, watched while it plays and read as a report once done.
+// Everything shown comes from the session API, which reads what the
+// session runner wrote.
+(function () {
+  "use strict";
+  var BASE = "/table/sessions";
+  var API = BASE + "/api";
+  var POLL_MS = 1000, IDLE_MS = 5000, LATE_MS = 15000;  // LATE_MS: a result may still come for an unpublished session
+  var STOPS = { cap: "hand cap", clock: "minute of play", session_deadline: "session deadline",
+                fault: "challenger stood up", host: "stopped", error: "error" };
+
+  function esc(s) {
+    return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  }
+  function num(x, d) { return Number(x).toLocaleString(undefined, { minimumFractionDigits: d || 0, maximumFractionDigits: d || 0 }); }
+  function signed(x, d) { return (x >= 0 ? "+" : "\u2212") + num(Math.abs(x), d); }
+  function cls(x) { return x >= 0 ? "pos" : "neg"; }
+  function when(iso) {
+    return new Date(iso).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  }
+  // Still to watch: a table playing, or every table stopped and the result not yet written.
+  function playing(s) { return s.state === "running" || s.state === "ending"; }
+  function pct(a, b) { return b ? Math.round(100 * a / b) + "%" : ""; }
+
+  // Put html in el unless it is already there, keeping the focus on the
+  // element with the same data-key (a redraw each poll must not lose it).
+  function redraw(el, html) {
+    if (el.dataset.drawn === html) return false;
+    var f = document.activeElement, key = f && el.contains(f) ? f.dataset.key : null;
+    el.innerHTML = html;
+    el.dataset.drawn = html;
+    var back = key && el.querySelector('[data-key="' + key.replace(/["\\]/g, "\\$&") + '"]');
+    if (back) back.focus();
+    return true;
+  }
+
+  function get(path) {
+    return fetch(API + path, { credentials: "same-origin" }).then(function (r) {
+      return r.json().then(function (body) {
+        if (r.status === 401 && body.signIn) { location.href = body.signIn; throw new Error("sign in"); }
+        if (!r.ok) { var e = new Error(body.error || r.statusText); e.status = r.status; throw e; }
+        return body;
+      });
+    });
+  }
+
+  // ---- header ----
+  function header(here, list) {
+    var rows = list.sessions, week = Date.now() - 7 * 86400e3;
+    var recent = rows.filter(function (s) { return s.state === "done" && Date.parse(s.started) >= week; });
+    var hands = recent.reduce(function (a, s) { return a + s.hands; }, 0);
+    var net = recent.reduce(function (a, s) { return a + s.net_bb; }, 0);
+    var live = rows.filter(function (s) { return playing(s); })[0];
+    var latest = live
+      ? '<a class="live" data-key="latest" href="' + BASE + "/" + encodeURIComponent(live.id) + '"><span class="dot"></span>' +
+        num(live.hands) + " hands \u00B7 " + num(live.hz) + " Hz \u00B7 " + Math.round(100 * live.progress) + "%</a>"
+      : rows.length ? '<a data-key="latest" class="' + cls(rows[0].net_bb) + '" href="' + BASE + "/" + encodeURIComponent(rows[0].id) + '">' +
+        signed(rows[0].net_bb) + " bb</a>" : "\u2014";
+    var who = list.league && list.league.account ? list.league.account.name : "";
+    redraw(document.getElementById("header"),
+      '<span class="brand"><span class="mark">OB</span>OBGL</span>' +
+      '<nav><a data-key="nav-sessions" href="' + BASE + '/"' + (here === "list" ? ' class="here"' : "") + ">Sessions</a>" +
+      '<a data-key="nav-ring" href="/table/ring/">Six-seat table</a><a data-key="nav-hu" href="/table/">Heads-up table</a></nav>' +
+      '<div class="stat"><span class="k">7-day bb/100</span><span class="v">' +
+      (hands ? '<span class="' + cls(net) + '">' + signed(net / hands * 100, 1) + "</span>" : "\u2014") + "</span></div>" +
+      '<div class="stat"><span class="k">Latest session</span><span class="v" id="latest">' + latest + "</span></div>" +
+      '<span class="spacer"></span><span class="who" title="' + esc(who) + '">' + esc(who) + "</span>" +
+      '<button id="signout" data-key="signout" data-href="' + esc(list.league.signOut) + '">Sign out</button>');
+  }
+
+  document.addEventListener("click", function (e) {
+    var out = e.target.closest("#signout");
+    if (out) {
+      fetch(out.dataset.href, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" })
+        .catch(function () {}).then(function () { location.href = BASE + "/"; });
+      return;
+    }
+    // A row opens its session from anywhere on it; its link is the way in for keys and other buttons.
+    var tr = e.target.closest("tr.row");
+    if (tr && !e.target.closest("a")) location.href = tr.querySelector("a.open").href;
+  });
+
+  // ---- charts ----
+  function sparkline(pts, w, h) {
+    if (!pts.length) return "";
+    var ys = [0].concat(pts.map(function (p) { return p[1]; }));
+    var lo = Math.min.apply(null, ys), hi = Math.max.apply(null, ys), span = (hi - lo) || 1, last = pts[pts.length - 1][0];
+    var y = function (v) { return (h - 2 - (v - lo) / span * (h - 4)).toFixed(1); };
+    var line = ["0," + y(0)].concat(pts.map(function (p) { return (p[0] / last * w).toFixed(1) + "," + y(p[1]); }));
+    return '<svg class="spark" width="' + w + '" height="' + h + '" viewBox="0 0 ' + w + " " + h + '">' +
+      (lo < 0 && hi > 0 ? '<line x1="0" x2="' + w + '" y1="' + y(0) + '" y2="' + y(0) + '" stroke="var(--line)" stroke-dasharray="2,2"/>' : "") +
+      '<polyline fill="none" stroke="' + (pts[pts.length - 1][1] >= 0 ? "var(--win)" : "var(--loss)") +
+      '" stroke-width="1.5" points="' + line.join(" ") + '"/></svg>';
+  }
+
+  // The challenger's net over hands: the total (hand k of every table) and a faint line a table.
+  function chart(chips) {
+    var W = 1000, H = 320, P = { l: 84, r: 16, t: 14, b: 30 };
+    var tables = Object.keys(chips.tables).map(function (t) { return chips.tables[t]; });
+    var all = [chips.total].concat(tables), ys = [0], last = 1;
+    all.forEach(function (L) { L.forEach(function (p) { ys.push(p[1]); last = Math.max(last, p[0]); }); });
+    var lo = Math.min.apply(null, ys), hi = Math.max.apply(null, ys);
+    var x = function (k) { return P.l + k / last * (W - P.l - P.r); };
+    var y = function (v) { return P.t + (hi - v) / ((hi - lo) || 1) * (H - P.t - P.b); };
+    var path = function (L) {
+      return "M" + x(0).toFixed(1) + " " + y(0).toFixed(1) + L.map(function (p) { return "L" + x(p[0]).toFixed(1) + " " + y(p[1]).toFixed(1); }).join("");
+    };
+    var svg = '<svg class="chart" viewBox="0 0 ' + W + " " + H + '" preserveAspectRatio="none">';
+    for (var g = 0; g <= 4; g++) {
+      var v = lo + (hi - lo) * g / 4;
+      svg += '<line x1="' + P.l + '" x2="' + (W - P.r) + '" y1="' + y(v) + '" y2="' + y(v) + '" stroke="var(--line)"/>' +
+        '<text x="' + (P.l - 8) + '" y="' + (y(v) + 4) + '" fill="var(--dim)" font-size="11" text-anchor="end">' + signed(v) + " bb</text>";
+    }
+    svg += '<line x1="' + P.l + '" x2="' + (W - P.r) + '" y1="' + y(0) + '" y2="' + y(0) + '" stroke="var(--dim)" stroke-dasharray="4,3"/>';
+    tables.forEach(function (L) { svg += '<path d="' + path(L) + '" fill="none" stroke="var(--accent)" stroke-opacity=".3" stroke-width="1"/>'; });
+    var end = chips.total.length ? chips.total[chips.total.length - 1][1] : 0;
+    svg += '<path d="' + path(chips.total) + '" fill="none" stroke="' + (end >= 0 ? "var(--win)" : "var(--loss)") + '" stroke-width="2.5"/>';
+    svg += '<text x="' + P.l + '" y="' + (H - 8) + '" fill="var(--dim)" font-size="11">hand 0</text><text x="' + (W - P.r) +
+      '" y="' + (H - 8) + '" fill="var(--dim)" font-size="11" text-anchor="end">hand ' + num(last) + " of each table</text></svg>";
+    return svg;
+  }
+
+  // ---- the list ----
+  function row(s) {
+    var live = playing(s);
+    return '<tr class="row' + (live ? " pinned" : "") + '" data-id="' + esc(s.id) + '">' +
+      "<td>" + (live ? '<span class="dot"></span>' : "") + '<a class="open" data-key="open-' + esc(s.id) + '" href="' + BASE + "/" +
+      encodeURIComponent(s.id) + '">' + esc(when(s.started)) + "</a></td>" +
+      "<td>" + esc(s.challenger) + "</td>" +
+      '<td class="num">' + num(s.tables) + "</td>" +
+      '<td class="num">' + num(s.hands) + (live ? ' <span class="note">' + Math.round(100 * s.progress) + "%</span>" : "") + "</td>" +
+      '<td class="num ' + (s.bb_per_100 == null ? "" : cls(s.bb_per_100)) + '">' + (s.bb_per_100 == null ? "\u2014" : signed(s.bb_per_100, 1)) +
+      (s.se_bb_per_100 != null ? ' <span class="note">\u00B1 ' + num(s.se_bb_per_100, 1) + "</span>" : "") + "</td>" +
+      '<td class="num ' + cls(s.net_bb) + '">' + signed(s.net_bb, 1) + "</td>" +
+      "<td>" + (s.state === "unpublished" ? '<span class="chip failed">no result</span>' : s.state === "ending" ? '<span class="chip playing">finishing</span>' : live ? '<span class="chip playing">playing</span>' : "") + "</td>" +
+      "<td>" + sparkline(s.chips, 160, 30) + "</td></tr>";
+  }
+
+  function listPage() {
+    var main = document.getElementById("content");
+    function draw(list) {
+      header("list", list);
+      var rows = list.sessions.slice().sort(function (a, b) { return playing(b) - playing(a); });
+      redraw(main, "<h1>Sessions</h1>" +
+        '<p class="sub">Your bot\u2019s sessions at the six-seat tables, the newest first.</p>' +
+        (rows.length
+          ? '<table class="list"><thead><tr><th>Started</th><th>Bot</th><th class="num">Tables</th><th class="num">Hands</th>' +
+            '<th class="num">bb/100</th><th class="num">Net bb</th><th></th><th>Chips</th></tr></thead><tbody>' +
+            rows.map(row).join("") + "</tbody></table>"
+          : '<p class="empty">No sessions yet.</p>'));
+      return rows.some(function (s) { return playing(s); });
+    }
+    function tick() {
+      get("/list").then(draw).then(function (live) { setTimeout(tick, live ? POLL_MS : IDLE_MS); },
+        function (e) { redraw(main, '<p class="error">' + esc(e.message) + "</p>"); });
+    }
+    tick();
+  }
+
+  // ---- one session ----
+  function card(k, v) { return '<div class="card"><div class="k">' + k + '</div><div class="v">' + v + "</div></div>"; }
+
+  function tableCard(r, done) {
+    var chip = r.state === "done" ? '<span class="chip done">' + esc(STOPS[r.stop_reason] || r.stop_reason) + "</span>"
+      : r.state === "failed" ? '<span class="chip failed">failed</span>' : '<span class="chip playing">' + esc(r.state) + "</span>";
+    var net = (r.chal ? r.chal.net : 0) / 100;
+    return '<div class="tcard"><div class="top"><span>Table ' + r.table + "</span>" + chip + "</div>" +
+      '<div class="hzv">' + num(r.wall ? r.wall.hz : 0) + " <small>Hz</small></div>" +
+      '<div class="top"><span>' + num(r.hands) + " / " + num(r.hand_cap) + ' hands</span><span class="' + cls(net) + '">' + signed(net, 1) + " bb</span></div>" +
+      '<div class="prog"><div style="width:' + 100 * done + '%"></div></div></div>';
+  }
+
+  function boards(s, st) {
+    var opp = st.opponents.map(function (o) {
+      return "<tr><td>" + esc(o.name) + (o.copies > 1 ? ' <span class="note">\u00D7' + o.copies + "</span>" : "") + "</td><td>" + num(o.hands) +
+        "</td><td>" + pct(o.vpip, o.seat_hands) + "</td><td>" + pct(o.pfr, o.seat_hands) +
+        "</td><td>" + num(o.together) + '</td><td class="' + cls(o.challenger_net) + '">' + signed(o.challenger_net, 1) +
+        '</td><td class="' + cls(o.net) + '">' + signed(o.net, 1) + "</td></tr>";
+    }).join("");
+    var pos = st.positions.map(function (p) {
+      return "<tr><td>" + p.position + "</td><td>" + num(p.hands) + '</td><td class="' + cls(p.net_bb) + '">' + signed(p.net_bb, 1) +
+        '</td><td class="' + cls(p.net_bb) + '">' + (p.hands ? signed(p.net_bb / p.hands * 100, 1) : "\u2014") + "</td></tr>";
+    }).join("");
+    var tabs = s.tables.map(function (r) {
+      var net = r.chal.net / 100;
+      return "<tr><td>Table " + r.table + "</td><td>" + num(r.hands) + '</td><td class="' + cls(net) + '">' + signed(net, 1) +
+        "</td><td>" + num(r.wall.hz) + "</td><td>" + num(r.wall.load_ms / 1000, 1) + " s</td><td>" + num(r.wall.replace_ms / 1000, 1) +
+        " s</td><td>" + esc(STOPS[r.stop_reason] || r.stop_reason) + (r.error ? ': <span class="error">' + esc(r.error) + "</span>" : "") + "</td></tr>";
+    }).join("");
+    return '<div class="boards">' +
+      '<div class="panel"><h2>Opponents</h2><table class="board"><thead><tr><th>Bot</th><th>Hands</th><th>VPIP</th><th>PFR</th>' +
+      "<th>Pots with you</th><th>Your net against it</th><th>Its net</th></tr></thead><tbody>" + opp + "</tbody></table>" +
+      '<p class="note">\u00D7N: up to N copies of it at your table at once; hands count once however many sat in. VPIP and PFR: how often a copy put chips in, and raised, before the flop by choice. Pots with you: hands you both put chips in by choice (a call, bet or raise; a blind alone is not). Your net against it: each hand\u2019s chips go from those who lost them to those who won them, so these add up to your net.</p></div>' +
+      '<div class="panel"><h2>Your positions</h2><table class="board"><thead><tr><th>Seat</th><th>Hands</th><th>Net bb</th><th>bb/100</th></tr></thead><tbody>' +
+      pos + "</tbody></table></div></div>" +
+      '<div class="panel"><h2>Tables</h2><table class="board"><thead><tr><th>Table</th><th>Hands</th><th>Net bb</th><th>Hz</th><th>Load</th>' +
+      "<th>Replacements</th><th>Stopped by</th></tr></thead><tbody>" + tabs + "</tbody></table></div>";
+  }
+
+  function logPanel(log, open) {
+    var lines = log.map(function (l) {
+      return '<div data-field="' + esc(l.field) + '"><span class="ts">' + (l.hand ? "hand " + l.hand : "") + "</span>" + esc(l.text) + "</div>";
+    }).join("");
+    return '<details class="panel"' + (open ? " open" : "") + '><summary data-key="log">Run log</summary>' + '<div class="log">' + lines + "</div></details>";
+  }
+
+  function sessionPage() {
+    var main = document.getElementById("content");
+    var id = decodeURIComponent(location.pathname.slice(BASE.length + 1).replace(/\/$/, ""));
+    function draw(list, one, st) {
+      header("session", list);
+      var s = one.session, plan = s.plan, res = s.result, live = playing(s);
+      var hands = s.tables.reduce(function (a, r) { return a + r.hands; }, 0);
+      var net = s.tables.reduce(function (a, r) { return a + r.chal.net; }, 0) / 100;
+      var hz = s.tables.reduce(function (a, r) { return a + (r.wall ? r.wall.hz : 0); }, 0);
+      var cards = res
+        ? card("Hands", num(res.hands)) + card("bb/100", '<span class="' + cls(res.bb_per_100) + '">' + signed(res.bb_per_100, 1) +
+            '</span> <span class="note">\u00B1 ' + num(res.se_bb_per_100, 1) + "</span>") +
+          card("Net", '<span class="' + cls(res.net_bb) + '">' + signed(res.net_bb, 1) + " bb</span>") + card("Hz", num(res.hz)) +
+          card("Stopped by", Object.keys(res.stops).map(function (k) { return esc(STOPS[k] || k) + " \u00D7 " + res.stops[k]; }).join(", "))
+        : card("Hands", num(hands) + ' <span class="note">' + Math.round(100 * s.progress) + "% done</span>") +
+          card("Net so far", '<span class="' + cls(net) + '">' + signed(net, 1) + " bb</span>") + card("Hz", num(hz));
+      redraw(main,
+        '<a class="back" data-key="back" href="' + BASE + '/">\u2190 Sessions</a>' +
+        "<h1>" + (live ? '<span class="dot"></span>' : "") + esc(plan.challenger.name) + " at " + plan.tables + " tables</h1>" +
+        '<p class="sub">' + esc(when(s.started)) + " \u00B7 up to " + num(plan.hand_cap) + " hands a table \u00B7 against " +
+        esc(plan.pool.map(function (e) { return e.name; }).join(", ")) +
+        (s.state === "unpublished" ? ' \u00B7 <span class="error">its tables stopped and no result was published</span>' : "") + "</p>" +
+        '<div class="cards">' + cards + "</div>" +
+        (live ? '<div class="panel"><h2>Tables</h2><div class="tgrid">' + s.tables.map(function (r, i) { return tableCard(r, s.table_progress[i]); }).join("") + "</div></div>" : "") +
+        '<div class="panel"><h2>Your chips over hands</h2>' + (st.hands ? chart(st.chips) + '<p class="note">The bold line is your total at each table\u2019s hand 1, 2, 3\u2026; the faint lines are the tables, which ran at different speeds.</p>' : '<p class="empty">No hands yet.</p>') + "</div>" +
+        (live ? "" : boards(s, st)) +
+        logPanel(one.log, live));
+      return s.state;
+    }
+    function keep(fn) {  // a redraw keeps the run log as the reader left it; fn's result passes through
+      var d = main.querySelector("details"), l = main.querySelector(".log");
+      var was = d ? { open: d.open, top: l.scrollTop } : null;
+      var out = fn();
+      if (was) { main.querySelector("details").open = was.open; main.querySelector(".log").scrollTop = was.top; }
+      return out;
+    }
+    function tick() {
+      Promise.all([get("/list"), get("/s/" + encodeURIComponent(id)), get("/s/" + encodeURIComponent(id) + "/stats")])
+        .then(function (a) { return keep(function () { return draw(a[0], a[1], a[2]); }); })
+        .then(function (state) { if (state !== "done") setTimeout(tick, state === "unpublished" ? LATE_MS : POLL_MS); },
+          function (e) { redraw(main, '<a class="back" data-key="back" href="' + BASE + '/">\u2190 Sessions</a><p class="error">' + esc(e.status === 404 ? "No such session." : e.message) + "</p>"); });
+    }
+    tick();
+  }
+
+  if (document.body.dataset.page === "session") sessionPage(); else listPage();
+})();
