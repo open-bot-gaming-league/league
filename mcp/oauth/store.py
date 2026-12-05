@@ -57,7 +57,7 @@ import json
 import os
 import tempfile
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Protocol
 
 KINDS = (
@@ -71,6 +71,7 @@ KINDS = (
 )
 
 Record = dict[str, Any]
+Key = tuple[str, str]  # (kind, key): one record
 
 
 class AuthStore(Protocol):
@@ -100,6 +101,27 @@ class AuthStore(Protocol):
         `change` again on what the other wrote. So `change` must do
         nothing but compute. Returns what was filed (or None)."""
         ...
+
+    async def transact(self, keys: Sequence[Key],
+                       change: Callable[[dict[Key, Record | None]], Mapping[Key, Record] | None]) -> Mapping[Key, Record]:
+        """update() over several records at once: `change` gets each of
+        `keys`' records (its own copy, or None) and returns the records to
+        file, each under one of `keys` (one not named is left as it is), or
+        None to file nothing. All of them are filed or none is: a failure
+        part way (the process, the store) leaves every record as it was.
+        Under concurrent writers `change` may run again on what they wrote,
+        so it must do nothing but compute (it may raise, which files
+        nothing and raises to the caller). Returns what was filed."""
+        ...
+
+
+def _writes(keys: Sequence[Key], writes: Mapping[Key, Record] | None) -> dict[Key, Record]:
+    """A transaction's writes, checked: each under a key it read."""
+    writes = dict(writes or {})
+    stray = [k for k in writes if k not in keys]
+    if stray:
+        raise ValueError(f"a transaction may write only what it read: {stray!r}")
+    return writes
 
 
 def _check_kind(kind: str) -> None:
@@ -143,6 +165,31 @@ class MemoryStore:
             self._data[kind][key] = copy.deepcopy(value)
             self._changed()
         return value
+
+    async def transact(self, keys: Sequence[Key],
+                       change: Callable[[dict[Key, Record | None]], Mapping[Key, Record] | None]) -> Mapping[Key, Record]:
+        for kind, _ in keys:
+            _check_kind(kind)
+        writes = _writes(keys, change({(kind, key): copy.deepcopy(self._data[kind].get(key)) for kind, key in keys}))
+        if not writes:
+            return {}
+        before = {k: self._data[k[0]].get(k[1]) for k in writes}
+        try:
+            for (kind, key), value in writes.items():
+                self._write(kind, key, copy.deepcopy(value))
+            self._changed()
+        except BaseException:
+            for (kind, key), value in before.items():  # none of it, in memory as on disk
+                if value is None:
+                    self._data[kind].pop(key, None)
+                else:
+                    self._data[kind][key] = value
+            raise
+        return writes
+
+    def _write(self, kind: str, key: str, value: Record) -> None:
+        """One record of a transaction (a seam for the tests' injected failures)."""
+        self._data[kind][key] = value
 
     def _changed(self) -> None:
         """Hook for FileStore; nothing to do in memory."""
@@ -293,6 +340,32 @@ class FirestoreStore:
             # Ours, and gone. An expired one is gone too, but was never there to take.
             return self._live(snapshot)
 
+    async def transact(self, keys: Sequence[Key],
+                       change: Callable[[dict[Key, Record | None]], Mapping[Key, Record] | None]) -> Mapping[Key, Record]:
+        """A Firestore transaction: every record read in it, then the writes,
+        committed together; if another writer changed a record read since,
+        the commit is refused and it runs again (up to TRANSACT_ATTEMPTS)."""
+        refs = {k: self._doc(*k) for k in keys}
+        filed: dict[Key, Record] = {}
+
+        @self._firestore.async_transactional
+        async def run(transaction):
+            seen = {k: self._live(await ref.get(transaction=transaction)) for k, ref in refs.items()}
+            writes = _writes(keys, change(seen))
+            for k, value in writes.items():
+                self._write(transaction, refs[k], self._body(value))
+            filed.clear()
+            filed.update(writes)
+
+        await run(self._db().transaction(max_attempts=TRANSACT_ATTEMPTS))
+        return filed
+
+    @staticmethod
+    def _write(transaction, ref, body: dict[str, Any]) -> None:
+        """One record of a transaction: set, so a field not in the body
+        (an expires_at no longer there) goes. A seam for the tests."""
+        transaction.set(ref, body)
+
     async def update(self, kind: str, key: str, change: Callable[[Record | None], Record | None]) -> Record | None:
         """The write is conditional on the document being as read: created
         only if still absent, else replaced only if unchanged since the
@@ -319,6 +392,9 @@ class FirestoreStore:
                 # Changed since our read (Conflict: created since), or write contention.
                 continue
             return value
+
+
+TRANSACT_ATTEMPTS = 20  # a Firestore transaction's tries under contention before it gives up (raises)
 
 
 def _adc_project() -> str | None:

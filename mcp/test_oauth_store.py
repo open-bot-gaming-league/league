@@ -157,6 +157,105 @@ async def test_twenty_concurrent_updates_none_lost(open_store):
     assert sorted(got["items"]) == list(range(20)), got
 
 
+A, B, C = ("ranked-queue", "queue"), ("account-ranked", "github:1"), ("ranked-tables", "t1")
+
+
+@pytest.mark.asyncio
+async def test_transact_reads_every_record_and_writes_them_together(store):
+    await store.put(*A, {"tables": ["t0"]})
+    seen = {}
+
+    def change(r):
+        seen.update(r)
+        return {A: {"tables": [*r[A]["tables"], "t1"]}, B: {"tables": ["t1"]}, C: {"state": "queued", "expires_at": FAR}}
+
+    filed = await store.transact([A, B, C], change)
+    assert seen == {A: {"tables": ["t0"]}, B: None, C: None}
+    assert filed == {A: {"tables": ["t0", "t1"]}, B: {"tables": ["t1"]}, C: {"state": "queued", "expires_at": FAR}}
+    assert [await store.get(*k) for k in (A, B, C)] == [filed[A], filed[B], filed[C]]
+    # A record not named in the writes is left as it is; None files nothing.
+    assert await store.transact([A, B], lambda r: {B: {"tables": []}}) == {B: {"tables": []}}
+    assert await store.get(*A) == {"tables": ["t0", "t1"]}
+    assert await store.transact([A], lambda r: None) == {}
+
+
+@pytest.mark.asyncio
+async def test_transact_files_nothing_when_change_raises_or_writes_what_it_did_not_read(store):
+    await store.put(*A, {"n": 1})
+
+    def boom(r):
+        raise LookupError("refused (a test)")
+
+    with pytest.raises(LookupError):
+        await store.transact([A, B], boom)
+    with pytest.raises(ValueError):
+        await store.transact([A], lambda r: {A: {"n": 2}, B: {"n": 2}})
+    assert await store.get(*A) == {"n": 1} and await store.get(*B) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("at", [1, 2, 3])
+async def test_transact_is_all_or_nothing_under_a_failure_at_any_write(open_store, monkeypatch, at):
+    """The store fails as it writes the at-th record of three: none of the
+    three is filed, in this process or (reopened) on disk / in Firestore."""
+    store = open_store()
+    await store.put(*A, {"n": 0})
+    await store.put(*C, {"n": 0, "expires_at": FAR})
+    writes = []
+    real = type(store)._write
+
+    def failing(*args):
+        writes.append(args)
+        if len(writes) == at:
+            raise OSError("the store failed part way (a test)")
+        return real(*args)
+
+    monkeypatch.setattr(type(store), "_write", staticmethod(failing) if isinstance(store, FirestoreStore) else failing)
+    with pytest.raises(OSError):
+        await store.transact([A, B, C], lambda r: {A: {"n": 1}, B: {"n": 1}, C: {"n": 1}})
+    monkeypatch.undo()
+    for s in (store, open_store()):
+        assert [await s.get(*k) for k in (A, B, C)] == [{"n": 0}, None, {"n": 0, "expires_at": FAR}]
+
+
+@pytest.mark.asyncio
+async def test_file_store_transact_is_all_or_nothing_when_the_file_cannot_be_written(tmp_path, monkeypatch):
+    path = str(tmp_path / "oauth.json")
+    store = FileStore(path)
+    await store.put(*A, {"n": 0})
+
+    def no_disk(*args):
+        raise OSError("disk full (a test)")
+
+    monkeypatch.setattr(os, "replace", no_disk)
+    with pytest.raises(OSError):
+        await store.transact([A, B], lambda r: {A: {"n": 1}, B: {"n": 1}})
+    monkeypatch.undo()
+    assert [await store.get(*k) for k in (A, B)] == [{"n": 0}, None]
+    assert [await FileStore(path).get(*k) for k in (A, B)] == [{"n": 0}, None]
+
+
+@pytest.mark.asyncio
+async def test_eight_concurrent_transactions_none_lost(open_store):
+    """Eight transactions at once, each appending to two records, over
+    four store instances where the backend is shared: every append lands
+    in both, in the same order (Firestore runs a refused commit again).
+    Eight, not twenty: Firestore holds a transaction's reads under a lock,
+    and at twenty at once on two documents the emulator's lock timeouts use
+    up TRANSACT_ATTEMPTS (our writers are the server and two jobs)."""
+    first = open_store()
+    if isinstance(first, FileStore):
+        pytest.skip("a file store is one process's")
+    stores = [first] + [open_store() for _ in range(3)]
+
+    def append(i):
+        return lambda r: {k: {"items": [*(r[k] or {"items": []})["items"], i]} for k in (A, B)}
+
+    await asyncio.gather(*(stores[i % 4].transact([A, B], append(i)) for i in range(8)))
+    a, b = await stores[1].get(*A), await stores[2].get(*B)
+    assert sorted(a["items"]) == list(range(8)) and a == b, (a, b)
+
+
 @pytest.mark.asyncio
 async def test_survives_reopen(open_store):
     await open_store().put("accounts", "github:abc", {"provider": "github"})

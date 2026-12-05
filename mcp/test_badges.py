@@ -145,13 +145,36 @@ async def test_the_runner_awards_a_finished_tables_badges(tmp_path):
     assert view["points"] == 14 and view["season"] == "S9"
     assert {b["table"] for b in view["badges"]} == {table["id"]}
 
-    # Stopped after the award, before the table was done: the next runner
-    # plays it again and awards nothing new.
-    await store.put("ranked-tables", table["id"], {**await store.get("ranked-tables", table["id"]), "state": "queued"})
-    await store.put("ranked-queue", QUEUE, {"tables": [table["id"]]})
-    await runner.drain()
-    assert (await store.get("ranked-tables", table["id"]))["state"] == "done"
-    assert len(await tables.badges.all(ME)) == 3 and (await tables.badges.view(ME))["points"] == 14
+
+@pytest.mark.asyncio
+async def test_a_table_is_done_with_its_badges_and_off_the_queue_all_or_nothing(tmp_path):
+    """The runner's finish is one transaction: the badges, the table done,
+    off the queue. A failure at any of its writes files none of them."""
+    from test_finalize import Failing, every_write
+    store = Failing()
+    tables = RankedTables(store)
+    table = await _queued(tables, store, str(tmp_path / "files"))
+    held = await store.get("ranked-tables", table["id"])
+    runner = _runner(tables, tmp_path, 1)
+    assert await every_write(store, lambda: runner._finish(table["id"], held, "done", place=1, players=11)) == 3
+    assert (await store.get("ranked-tables", table["id"]))["state"] == "done" and await tables.queue() == []
+    assert (await tables.badges.view(ME))["points"] == 14
+
+
+@pytest.mark.asyncio
+async def test_a_done_table_the_runner_before_transactions_left_queued_is_not_played_again(tmp_path):
+    """The one state left by the runner before these transactions that the
+    runner still reads: a table marked done but stopped before it left the
+    queue. It leaves the queue, unplayed and with no new badges."""
+    store = MemoryStore()
+    tables = RankedTables(store)
+    table = await _queued(tables, store, str(tmp_path / "files"))
+    t = await store.get("ranked-tables", table["id"])
+    await store.put("ranked-tables", table["id"], {**t, "state": "done", "place": 6, "players": 11, "finished_at": 1})
+    await _runner(tables, tmp_path, 1).drain()
+    after = await store.get("ranked-tables", table["id"])
+    assert (after["state"], after["place"], after["attempts"]) == ("done", 6, 0) and await tables.queue() == []
+    assert await store.get("account-badges", ME) is None
 
 
 @pytest.mark.asyncio

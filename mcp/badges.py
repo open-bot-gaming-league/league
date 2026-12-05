@@ -8,9 +8,8 @@ A finished table earns every badge whose place it reached: a win is also a
 top 3 and a top 5 (default points 10 + 3 + 1). A badge names a place better
 than the table's last (a top 5 needs six players or more), so a small table
 earns only what it can mean. Each badge is awarded once per table: the
-runner awards a table's badges before it marks the table done, so a runner
-stopped in between plays the table again (the same seed: the same place)
-and awards nothing new.
+runner awards a table's badges in the transaction that marks the table
+done (ranked.py), and a table that has its badges gets no more.
 
 A badge keeps the points and the season it was awarded with: a coach's
 points are summed per season (the season is a setting: OBGL_SEASON, shared
@@ -83,23 +82,31 @@ class Badges:
         self.store, self.settings, self.clock = store, settings, clock
         self._names = {r.id: r.name for r in settings.rules}
 
-    async def award(self, table_id: str, table: Mapping) -> list[dict]:
-        """The badges a finished table earns its account (table: the
-        ranked table, with its place and players), filed once: a table
-        already awarded gets what it got then."""
+    def awarding(self, record: Mapping | None, table_id: str, table: Mapping) -> tuple[dict | None, list[dict]]:
+        """Computed only (in the runner's transaction that marks the table
+        done): the account's badges record with what a finished table earns
+        (table: the ranked table, with its place and players), or None if it
+        earns none or has its badges already; and the table's badges."""
+        had = (record or {"badges": []})["badges"]
+        mine = [b for b in had if b["table"] == table_id]
+        if mine:
+            return None, mine
         new = [{"badge": r.id, "table": table_id, "bot": table["bot"], "version": table["version"],
                 "season": self.settings.season, "points": r.points, "place": table["place"],
                 "players": table["players"], "awarded_at": int(self.clock())}
                for r in earned(table["place"], table["players"], self.settings.rules)]
+        return ({**(record or {}), "badges": [*had, *new]} if new else None), new
+
+    async def award(self, table_id: str, table: Mapping) -> list[dict]:
+        """awarding() on its own: the table's badges, filed once."""
+        got = {}
 
         def change(rec):
-            had = (rec or {"badges": []})["badges"]
-            if not new or any(b["table"] == table_id for b in had):
-                return None
-            return {"badges": [*had, *new]}
+            rec, got["badges"] = self.awarding(rec, table_id, table)
+            return rec
 
         await self.store.update("account-badges", table["account"], change)
-        return await self.for_table(table["account"], table_id)
+        return got["badges"]
 
     async def all(self, account: str) -> list[dict]:
         """The account's badges, oldest first."""

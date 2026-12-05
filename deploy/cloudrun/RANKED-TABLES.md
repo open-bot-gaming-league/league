@@ -37,7 +37,7 @@ A finished table earns its coach badges by the bot's place among the
 eleven: a top 5, a top 3, and a gold for a win (a win earns all three).
 Each is worth points (by default 1, 3 and 10); points are summed per
 season, and badges are kept across seasons. The job awards a table's
-badges, once, before it marks the table done (`oauth_account-badges`, by
+badges as it marks the table done, in one transaction (`oauth_account-badges`, by
 account: `mcp/badges.py`); the service shows them (`GET /table/api/badges`,
 the table page's Ranked tables, the end of `table_results`). The season and
 the points are settings, the same on both: `OBGL_SEASON` (default

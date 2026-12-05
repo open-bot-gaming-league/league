@@ -208,17 +208,15 @@ async def test_the_caps_and_the_manifest_are_checked_before_any_upload(env):
 
 
 @pytest.mark.asyncio
-async def test_a_filed_version_is_handed_on(env):
+async def test_a_filed_version_gets_its_ranked_table(env):
+    from ranked import QUEUE, RankedTables, table_id
     bots, _ = env
-    handed = []
-
-    async def queue(account, version):
-        handed.append((account, version["name"], version["version"]))
-        return {"id": "t1", "state": "queued"}
-
-    bots.on_finalized = queue
+    bots.ranked = ranked = RankedTables(bots.store)
     done = await submit(bots, ALICE)
-    assert done["table"] == "t1" and handed == [(ALICE, "mybot", 1)]
+    t = await bots.store.get("ranked-tables", done["table"])
+    assert done["table"] == table_id(done["id"]) and (t["account"], t["bot"], t["version"], t["state"]) == (ALICE, "mybot", 1, "queued")
+    assert await ranked.queue() == [done["table"]] == (await bots.store.get("account-ranked", ALICE))["tables"]
+    assert (await bots.store.get("ranked-queue", QUEUE))["tables"] == [done["table"]]
 
 
 @pytest.mark.asyncio
@@ -322,15 +320,16 @@ def test_local_upload_sessions_resume_and_keep_to_their_size(tmp_path):
 
 
 class Racing(MemoryStore):
-    """A store that runs `before` (once) just before its next account-bots update."""
+    """A store that runs `before` (once) just before its next transaction
+    on an account's record (between a finalize's look and its write)."""
 
     before = None
 
-    async def update(self, kind, key, change):
-        if kind == "account-bots" and self.before is not None:
+    async def transact(self, keys, change):
+        if any(kind == "account-bots" for kind, _ in keys) and self.before is not None:
             before, self.before = self.before, None
             await before()
-        return await super().update(kind, key, change)
+        return await super().transact(keys, change)
 
 
 @pytest.mark.asyncio
@@ -354,14 +353,12 @@ async def test_the_hourly_limit_is_counted_when_finalize_is_asked_on_any_server(
     assert e.value.status == 429 and e.value.problems == ["You can submit 3 bots an hour, refused ones included: try again at 09:00 UTC"]
     assert await two.queue.submissions() == []
 
-    # Two servers asking at once: the store's conditional write lets one in.
+    # Two servers asking at once: the store's transaction lets one in.
     clock.t += HOUR
     d = await one.create(ALICE, manifest(name="d"))
     upload_all(one, d, by_sha(WASM))
     store.before = lambda: two.finalize(ALICE, d["id"])  # server two asks between one's look and its write
-    with pytest.raises(Refused) as e:
-        await one.finalize(ALICE, d["id"])
-    assert e.value.status == 409 and e.value.problems == [BUSY_CHECKING]
+    assert (await one.finalize(ALICE, d["id"]))["state"] == "checking"  # asked already: the same answer
     assert await one.queue.submissions() == [d["id"]]  # queued once, by server two
 
 

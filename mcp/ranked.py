@@ -13,7 +13,7 @@ results (the table's results/<id> page; the table_results tool).
     ranked-queue    "queue" -> {tables: [table id, ...]}: the tables not yet
                     finished, in the order they were queued
     account-badges  the badges each account's tables earned (badges.py): the
-                    runner awards a table's before it marks the table done
+                    runner awards a table's as it marks the table done (one transaction)
 
 A finished table's record (package league's JSON) is kept in a RecordStore
 under the table's id, which is also its results' id: /table/results/<id>.
@@ -21,17 +21,18 @@ The record names the bot's owner (league.Owner): the account, the bot, the
 version and the submission.
 
 Who writes what. Whoever checks submissions (finalize.py: the server, or
-the finalize job), on filing a version, files the table (queued; its id
-comes from the submission's, so a filing done again files no second
-table), then appends it to the queue and to the account's list. From
+the finalize job) files the table (queued; its id comes from the
+submission's), on the queue and in the account's list, in the transaction
+that files the version (bots.py, through filing() and file()). From
 then on only the runner writes the table, and one runner plays at a time:
 the server's own (OBGL_RANKED_RUNNER=in-process, the local stack) or the
 Cloud Run job's (`python ranked.py run`, deploy/cloudrun/RANKED-TABLES.md),
 which is started when a table is queued and no runner holds the queue's
 head (OBGL_RANKED_JOB, jobs.py). The runner takes the queue's head, marks
 it running under a lease it renews while the table plays, plays it
-(`rankedtable play`, a subprocess), files the record, marks the table
-done or failed, and only then takes it off the queue. A runner
+(`rankedtable play`, a subprocess), files the record, then marks the
+table done (its badges awarded) or failed and takes it off the queue, in
+one transaction. A runner
 stopped anywhere in that loses nothing: the next one finds the head running
 with its lease run out and plays it again (the same seed: the same table),
 up to MAX_STARTS starts, after which the table fails as interrupted. A head
@@ -62,7 +63,7 @@ import anyio.to_thread
 
 from badges import Badges, BadgeSettings, settings_from_env as badge_settings_from_env
 from bot_files import bot_key
-from oauth.store import AuthStore
+from oauth.store import AuthStore, Key, Record
 from jobs import JobStarter, kick, taken
 
 log = logging.getLogger("obgl.ranked")
@@ -116,33 +117,47 @@ class RankedTables:
         self.badges = Badges(store, badges, clock)
         self._woken: list[anyio.Event] = []
 
-    async def enqueue(self, account: str, version: Mapping) -> dict:
-        """The ranked table for a version bots.py just filed: its view. A
-        version has one table (its id comes from the submission's), so a
-        filing done again (a runner stopped part way) queues nothing new."""
+    def filing(self, account: str, submission: str) -> list[Key]:
+        """The records filing a version's table reads and writes: for the
+        transaction that files the version (bots.py), which files its table too."""
+        return [("ranked-tables", table_id(submission)), ("ranked-queue", QUEUE), ("account-ranked", account)]
+
+    def file(self, records: Mapping[Key, Record | None], account: str, version: Mapping) -> tuple[dict[Key, Record], str]:
+        """Computed only (in a transaction, from filing()'s records): the
+        writes that file a version's table, queued, on the queue and the
+        account's list; and its id. A version has one table (its id comes
+        from the submission's), filed with the version: one already there
+        is an error, not something to file again."""
         tid = table_id(version["submission"])
-        new = {"account": account, "bot": version["name"], "version": version["version"],
-               "submission": version["submission"], "seed": secrets.randbits(63),
-               "state": "queued", "queued_at": int(self.clock()), "attempts": 0}
-        kept = {}
+        if records[("ranked-tables", tid)] is not None:
+            raise ValueError(f"ranked table {tid} is filed already")
+        table = {"account": account, "bot": version["name"], "version": version["version"],
+                 "submission": version["submission"], "seed": secrets.randbits(63),
+                 "state": "queued", "queued_at": int(self.clock()), "attempts": 0}
+        queue = records[("ranked-queue", QUEUE)] or {"tables": []}
+        mine = records[("account-ranked", account)] or {"tables": []}
+        return {("ranked-tables", tid): table,
+                ("ranked-queue", QUEUE): {**queue, "tables": [*queue["tables"], tid]},
+                ("account-ranked", account): {**mine, "tables": [*mine["tables"], tid]}}, tid
 
-        def file(t):
-            kept["table"] = t if t is not None else new
-            return None if t is not None else new
-
-        await self.store.update("ranked-tables", tid, file)
-        table = kept["table"]
-        if table["state"] == "queued":
-            await self.store.update("ranked-queue", QUEUE, lambda q: _with(q, tid))
-        await self.store.update("account-ranked", account, lambda a: _with(a, tid))
+    async def queued(self) -> None:
+        """After a transaction that queued a table: wake this process's runner, or start the job."""
         for event in self._woken:
             event.set()
         await self.kick()
-        return await self._view(tid, table)
 
-    async def of_submission(self, submission: str) -> dict | None:
-        """The table filed for a submission's version (its view), or None."""
-        return await self.view(table_id(submission))
+    async def enqueue(self, account: str, version: Mapping) -> dict:
+        """File and queue a version's table on its own (what bots.py does in
+        its own transaction; tests and tools): its view."""
+        got = {}
+
+        def file(records):
+            writes, got["id"] = self.file(records, account, version)
+            return writes
+
+        await self.store.transact(self.filing(account, version["submission"]), file)
+        await self.queued()
+        return await self.view(got["id"])
 
     async def view(self, tid: str) -> dict | None:
         """A table as its account's list shows it, or None."""
@@ -258,7 +273,9 @@ class Runner:
         table = await self.store.get("ranked-tables", tid)
         now = self.tables.clock()
         if table is None or table["state"] in ("done", "failed"):
-            await self._dequeue(tid)  # its account was deleted, or a runner stopped after finishing it
+            # Its account was deleted; or (done/failed) a head the runner before transactions finished and
+            # stopped before taking off the queue: never played again.
+            await self._dequeue(tid)
             return True
         if table["state"] == "running" and table["lease_until"] > now:
             return False
@@ -306,10 +323,7 @@ class Runner:
             await self._dequeue(tid)  # deleted while it played: keep nothing of it
             return True
         await anyio.to_thread.run_sync(lambda: self.records.put(tid, record))
-        # Before the table is done: a runner stopped between the two plays
-        # it again, and the award is once per table.
-        badges = await self.tables.badges.award(tid, {**table, "place": place, "players": players})
-        await self._finish(tid, table, "done", place=place, players=players)
+        badges = await self._finish(tid, table, "done", place=place, players=players)
         if badges:
             log.info("ranked: table %s earned %s", tid, ", ".join(b["badge"] for b in badges))
         return True
@@ -354,16 +368,31 @@ class Runner:
             return {**t, "lease_until": until}
         await self.store.update("ranked-tables", tid, change)
 
-    async def _finish(self, tid: str, table: dict, state: str, **fields) -> None:
-        def change(t):
-            if t is None:
-                return None  # the account was deleted
-            t = {k: v for k, v in t.items() if k != "lease_until"}
-            t.update(state=state, finished_at=int(self.tables.clock()), **fields)
-            return t
-        await self.store.update("ranked-tables", tid, change)
-        await self._dequeue(tid)
+    async def _finish(self, tid: str, table: dict, state: str, **fields) -> list[dict]:
+        """Mark the table done (its badges awarded) or failed, and take it off
+        the queue, in one transaction. The badges it earned (done)."""
+        mine, queue, held = ("ranked-tables", tid), ("ranked-queue", QUEUE), ("account-badges", table["account"])
+        got: dict = {"badges": []}
+
+        def change(r):
+            writes = {}
+            t = r[mine]
+            if t is not None:  # None: its account was deleted; it only leaves the queue
+                t = {k: v for k, v in t.items() if k != "lease_until"}
+                t.update(state=state, finished_at=int(self.tables.clock()), **fields)
+                writes[mine] = t
+                if state == "done":
+                    badges, got["badges"] = self.tables.badges.awarding(r[held], tid, t)
+                    if badges is not None:
+                        writes[held] = badges
+            q = r[queue]
+            if q is not None and tid in q["tables"]:
+                writes[queue] = {**q, "tables": [x for x in q["tables"] if x != tid]}
+            return writes
+
+        await self.store.transact([mine, queue, held] if state == "done" else [mine, queue], change)
         log.info("ranked: table %s %s%s", tid, state, f": {fields['reason']}" if "reason" in fields else "")
+        return got["badges"]
 
     async def _dequeue(self, tid: str) -> None:
         def change(q):
@@ -461,12 +490,6 @@ class Runner:
 def table_id(submission: str) -> str:
     """The ranked table's id for a finalized submission's version."""
     return hashlib.sha256(f"ranked table {submission}".encode()).hexdigest()[:32]
-
-
-def _with(record: dict | None, tid: str) -> dict | None:
-    """A {"tables": [...]} record with tid at the end (None: it has it already)."""
-    tables = (record or {"tables": []})["tables"]
-    return None if tid in tables else {**(record or {}), "tables": [*tables, tid]}
 
 
 def _placing(record: bytes) -> tuple[int, int]:

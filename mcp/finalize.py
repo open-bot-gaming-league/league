@@ -11,8 +11,9 @@ One runner checks at a time: the server's own (when no OBGL_FINALIZE_JOB is
 set: Finalizer.serve in the server) or the Cloud Run job's (`python
 finalize.py run`, deploy/cloudrun/finalize-job.yaml), which the server
 starts (jobs.py). The runner takes the queue's head under a lease on the
-submission's record, renewed while it works, and takes it off the queue
-when it is done. A runner stopped part way loses nothing: the next one
+submission's record, renewed while it works, and files the version or
+rejects the submission in one transaction that also takes it off the
+queue (bots.py). A runner stopped part way loses nothing: the next one
 finds the lease run out and checks it again, up to MAX_STARTS starts, after
 which the submission is rejected as interrupted.
 """
@@ -60,16 +61,8 @@ class Finalizer:
         if held(sub, now):
             return False
         if sub.get("attempts", 0) >= MAX_STARTS:
-            if sub["state"] == "checking":
-                await self.bots.reject(sid, sub, [f"the check was interrupted {sub['attempts']} times without "
-                                                  f"finishing: submit the bot again"])
-            else:
-                if await self.bots.settle_table(sid) is None:
-                    log.error("finalize: %s: its ranked table was not queued after %d starts", sid, sub["attempts"])
-                else:
-                    log.warning("finalize: %s: its ranked table was filed; its queuing finished and noted on it after %d starts",
-                                sid, sub["attempts"])
-            await self.bots.queue.remove(sid)
+            await self.bots.reject(sid, sub, [f"the check was interrupted {sub['attempts']} times without "
+                                              f"finishing: submit the bot again"])
             return True
         seen = (sub.get("lease_until"), sub.get("attempts", 0))
 
@@ -102,8 +95,7 @@ class Finalizer:
             with anyio.CancelScope(shield=True):
                 await self._release(sid, count=True)
             raise
-        await self.bots.queue.remove(sid)
-        after = await self.store.get("bot-submissions", sid)
+        after = await self.store.get("bot-submissions", sid)  # filed or rejected, and off the queue, in one transaction
         log.info("finalize: submission %s %s%s", sid, after["state"] if after else "deleted",
                  f": {'; '.join(after['problems'])}" if after and after.get("problems") else "")
         return True
