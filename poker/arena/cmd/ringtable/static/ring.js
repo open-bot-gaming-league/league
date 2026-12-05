@@ -36,7 +36,13 @@ const signed = c => (c > 0 ? '+' : c < 0 ? '\u2212' : '') + bb(Math.abs(c));
 /* ---------- the server ---------- */
 async function call(method, path, body) {
   const r = await fetch(path, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
-  const j = await r.json().catch(() => ({ error: r.statusText }));
+  let j;
+  try { j = await r.json(); } catch {
+    // An answer cut off or not JSON. A refusal still has its status; a success that cannot be read is no
+    // answer at all (a page leaving cuts its requests off after their headers), never a state to show.
+    if (r.ok) { const e = new Error('the table\u2019s answer could not be read'); e.status = 0; throw e; }
+    j = { error: r.statusText };
+  }
   if (!r.ok) {
     if (r.status === 401 && j.signIn) signIn(j.signIn);
     const e = new Error(j.error || r.statusText); e.status = r.status; throw e;
@@ -620,7 +626,8 @@ async function boot() {
   const want = new URLSearchParams(location.search).get('table') || localStorage.getItem('ringtable');
   let s = null;
   if (want) {
-    try { s = await stateOf(want); } catch (e) { if (e.status !== 404 && e.status !== 400) throw e; }
+    // Gone (404), not a table id (400), or its answer unreadable (0): go on as with no table remembered.
+    try { s = await stateOf(want); } catch (e) { if (e.status !== 404 && e.status !== 400 && e.status !== 0) throw e; }
   }
   show(s || await mine() || await newTable(false));
   $('pause').onclick = togglePause;

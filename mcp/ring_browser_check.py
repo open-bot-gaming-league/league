@@ -454,6 +454,31 @@ def main():
   return { inside: b.width > 0 && b.left >= 0 && b.right <= innerWidth, clipped: w.scrollWidth > w.clientWidth }; }""", 'Alexandria Catherine Montgomery-Williams of the Very Long Display Name')
             assert got == {"inside": True, "clipped": True}, got
 
+        @step("TORN: a table's answer the page cannot read is no table: it goes on at the user's table and remembers no other")
+        def _():
+            torn = []
+
+            def cut(route):  # the first state the page asks for answers 200 with nothing readable
+                if torn:
+                    return route.continue_()
+                torn.append(route.request.url)
+                route.fulfill(status=200, content_type="application/json", body="")
+            page.route("**/api/state?*", cut)
+            try:
+                page.reload()
+                wait(lambda: torn, 5, "the page asked for no table's state")
+                page.wait_for_timeout(1500)  # it goes on to some table, or (as it once did) shows the unreadable answer as one
+            finally:
+                page.unroute("**/api/state?*", cut)
+            remembered = page.evaluate("() => localStorage.getItem('ringtable')")
+            # The next visit asks for the table remembered. Were that the unreadable answer's missing id, it would
+            # ask for table=undefined and log a 404 no closed table accounts for: the ring check's stray 404.
+            page.goto(base)
+            wait(lambda: page.evaluate("() => !!window.ring"), 5, "no window.ring after a reload")
+            page.wait_for_timeout(1500)
+            assert not unexpected(), unexpected()
+            assert remembered in Fake.hands, f"after an unreadable answer the page remembered {remembered!r}, no table it has"
+
         for name, fn in steps:
             try:
                 fn()
