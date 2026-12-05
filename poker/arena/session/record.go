@@ -225,24 +225,20 @@ func (d Dir) Plan(p Plan) error {
 }
 
 func (d Dir) Record(r TableRecord) error {
-	b, err := json.Marshal(r)
+	b, err := recordJSON(r)
 	if err != nil {
 		return err
 	}
-	return replace(filepath.Join(string(d), "tables", fmt.Sprintf("%d.json", r.Table)), append(b, '\n'))
+	return replace(filepath.Join(string(d), "tables", fmt.Sprintf("%d.json", r.Table)), b)
 }
 
 func (d Dir) Hands(table int, lines []HandLine) error {
 	if len(lines) == 0 {
 		return nil
 	}
-	var b []byte
-	for _, l := range lines {
-		j, err := json.Marshal(l)
-		if err != nil {
-			return err
-		}
-		b = append(append(b, j...), '\n')
+	b, err := handsJSONL(lines)
+	if err != nil {
+		return err
 	}
 	f, err := os.OpenFile(filepath.Join(string(d), "hands", fmt.Sprintf("%d.jsonl", table)), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	if err != nil {
@@ -257,11 +253,42 @@ func (d Dir) Hands(table int, lines []HandLine) error {
 
 // Result writes the session's merged result, result.json.
 func (d Dir) Result(m SessionResult) error {
-	b, err := json.MarshalIndent(m, "", "  ")
+	b, err := resultJSON(m)
 	if err != nil {
 		return err
 	}
-	return replace(filepath.Join(string(d), "result.json"), append(b, '\n'))
+	return replace(filepath.Join(string(d), "result.json"), b)
+}
+
+// recordJSON, handsJSONL and resultJSON are the bytes of tables/<t>.json,
+// of the lines added to hands/<t>.jsonl, and of result.json. Every sink
+// writes these same bytes.
+func recordJSON(r TableRecord) ([]byte, error) {
+	b, err := json.Marshal(r)
+	if err != nil {
+		return nil, err
+	}
+	return append(b, '\n'), nil
+}
+
+func handsJSONL(lines []HandLine) ([]byte, error) {
+	var b []byte
+	for _, l := range lines {
+		j, err := json.Marshal(l)
+		if err != nil {
+			return nil, err
+		}
+		b = append(append(b, j...), '\n')
+	}
+	return b, nil
+}
+
+func resultJSON(m SessionResult) ([]byte, error) {
+	b, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append(b, '\n'), nil
 }
 
 // replace writes path whole: a temporary file beside it, renamed over it.
