@@ -6,12 +6,19 @@
 //
 // The request is one JSON object, and nothing after it:
 //
-//	{"session": "s-1", "owner": "github:1", "tables": 8, "hands": 0, "seed": "0",
-//	 "challenger": {"name": "Mine", "module_sha": "<hex>", "data_sha": "<hex>"},
-//	 "pool": [{"name": "Badger", "module_sha": "<hex>", "data_sha": "<hex>"}, ...]}
+//	{"session": "s-1", "owner": "github:1", "tables": 8, "memory_bytes": 17179869184,
+//	 "hands": 0, "seed": "0",
+//	 "challenger": {"name": "Mine", "module_sha": "<hex>", "data_sha": "<hex>", "data_bytes": 1024},
+//	 "pool": [{"name": "Badger", "module_sha": "<hex>", "data_sha": "<hex>", "data_bytes": 600,
+//	           "peak_bytes": 41943040}, ...]}
 //
-// seed is a decimal string; "0" or none draws one. hands caps each table
-// (0 or none: the plan's own cap). It exits 1, saying why on stderr, on a
+// tables is the most tables wanted; the plan has as many of them as fit in
+// memory_bytes, the job's memory (session.Tables), with the challenger's
+// seats at the whole seat limit and each defender's at its reservation
+// from its peak_bytes (session.Reserve; 0 or none: never measured). The
+// data, data_bytes for each data sha, counts against the memory too. seed
+// is a decimal string; "0" or none draws one. hands caps each table (0 or
+// none: the plan's own cap). It exits 1, saying why on stderr, on a
 // request it refuses.
 //
 // With -sha it reads a plan instead, as the session job reads the plan in
@@ -36,13 +43,24 @@ import (
 
 // request is what the league server asks for.
 type request struct {
-	Session    string            `json:"session"`
-	Owner      string            `json:"owner"`
-	Tables     int               `json:"tables"`
-	Hands      int               `json:"hands"`
-	Seed       uint64            `json:"seed,string"`
-	Challenger session.Entrant   `json:"challenger"`
-	Pool       []session.Entrant `json:"pool"`
+	Session    string `json:"session"`
+	Owner      string `json:"owner"`
+	Tables     int    `json:"tables"`
+	Memory     uint64 `json:"memory_bytes"`
+	Hands      int    `json:"hands"`
+	Seed       uint64 `json:"seed,string"`
+	Challenger seat   `json:"challenger"`
+	Pool       []seat `json:"pool"`
+}
+
+// seat is a bot in the request: an entrant, the size of its data, and its
+// peak memory as measured (0: never).
+type seat struct {
+	Name      string `json:"name"`
+	Module    string `json:"module_sha"`
+	Data      string `json:"data_sha"`
+	DataBytes uint64 `json:"data_bytes"`
+	Peak      uint64 `json:"peak_bytes"`
 }
 
 var (
@@ -112,10 +130,30 @@ func plan(r request) (session.Plan, error) {
 	if r.Hands < 0 {
 		return session.Plan{}, fmt.Errorf("sessionplan: hands %d", r.Hands)
 	}
-	for _, e := range append([]session.Entrant{r.Challenger}, r.Pool...) {
+	data := map[string]uint64{}
+	for _, e := range append([]seat{r.Challenger}, r.Pool...) {
 		if !sha256Hex.MatchString(e.Module) || (e.Data != "" && !sha256Hex.MatchString(e.Data)) {
 			return session.Plan{}, fmt.Errorf("sessionplan: %q: a module or data sha is 64 lowercase hex digits", e.Name)
 		}
+		if e.Data != "" {
+			data[e.Data] = max(data[e.Data], e.DataBytes)
+		}
+	}
+	staged := uint64(0)
+	for _, b := range data {
+		staged += b
+	}
+	challenger := session.Entrant{Name: r.Challenger.Name, Module: r.Challenger.Module, Data: r.Challenger.Data,
+		Memory: session.SeatMemory()}
+	var pool []session.Entrant
+	var reserved []uint64
+	for _, e := range r.Pool {
+		pool = append(pool, session.Entrant{Name: e.Name, Module: e.Module, Data: e.Data, Memory: session.Reserve(e.Peak)})
+		reserved = append(reserved, session.Reserve(e.Peak))
+	}
+	tables, err := session.Tables(r.Memory, staged, r.Tables, reserved)
+	if err != nil {
+		return session.Plan{}, fmt.Errorf("sessionplan: %w", err)
 	}
 	for r.Seed == 0 {
 		var b [8]byte
@@ -124,7 +162,7 @@ func plan(r request) (session.Plan, error) {
 		}
 		r.Seed = binary.BigEndian.Uint64(b[:])
 	}
-	p, err := session.NewPlan(r.Session, r.Seed, r.Tables, r.Challenger, r.Pool)
+	p, err := session.NewPlan(r.Session, r.Seed, tables, challenger, pool)
 	if err != nil {
 		return session.Plan{}, err
 	}

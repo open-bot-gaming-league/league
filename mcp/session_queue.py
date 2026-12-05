@@ -34,6 +34,9 @@ The env (queue_from_env):
     OBGL_SESSION_PLANS_TOPIC  projects/<project>/topics/<topic>: plans go there.
                               Unset: no sessions are queued here.
     OBGL_SESSIONPLAN          the sessionplan binary (the image sets it)
+    OBGL_SESSION_MEMORY       the session job's memory, bytes (default 16 GiB):
+                              a session plays as many tables as it holds
+                              (sessionplan; session.Tables)
     OBGL_SESSION_JOB          the session job, started once a session is
                               queued (projects/.../locations/.../jobs/...).
                               Unset: nothing is started here; a job started
@@ -68,6 +71,8 @@ SECRETS, SESSIONS, ACCOUNTS = "session-secrets", "sessions", "account-sessions"
 TOPIC = re.compile(r"projects/[a-z][a-z0-9-]{4,28}[a-z0-9]/topics/[A-Za-z][A-Za-z0-9._~%+-]{2,254}")
 SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")  # as sessionplan and session_dir have it
 SHA = re.compile(r"[0-9a-f]{64}")
+MAX_TABLES = 8  # session.MaxTables
+JOB_MEMORY = 16 << 30  # the session job's memory by default
 GS = re.compile(r"gs://[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]/\S*")
 
 
@@ -83,18 +88,21 @@ class Refused(RuntimeError):
 @dataclass(frozen=True)
 class Seat:
     """A bot for a session: its name at the table, its module's sha and
-    where the job fetches it, and its data's (DataSHA) and the prefix it is
-    under, if it has data."""
+    where the job fetches it, its data's (DataSHA), the prefix it is under
+    and its size, if it has data, and the most memory it has been seen to
+    use (0: never measured), from which a defender's reservation is made."""
 
     name: str
     module_sha: str
     module_url: str
     data_sha: str = ""
     data_url: str = ""
+    data_bytes: int = 0
+    peak_bytes: int = 0
 
     def entrant(self) -> dict:
-        e = {"name": self.name, "module_sha": self.module_sha}
-        return e | ({"data_sha": self.data_sha} if self.data_sha else {})
+        e = {"name": self.name, "module_sha": self.module_sha, "peak_bytes": self.peak_bytes}
+        return e | ({"data_sha": self.data_sha, "data_bytes": self.data_bytes} if self.data_sha else {})
 
 
 class Publisher(Protocol):
@@ -187,14 +195,17 @@ def _locations(seats: Sequence[Seat]) -> tuple[dict[str, str], dict[str, str]]:
 
 class SessionQueue:
     def __init__(self, store: AuthStore, planner: Planner, publisher: Publisher, starter: jobs.JobStarter | None = None,
-                 clock: Callable[[], float] = time.time, secret: Callable[[], str] = lambda: secrets.token_hex(32)) -> None:
+                 memory: int = JOB_MEMORY, clock: Callable[[], float] = time.time,
+                 secret: Callable[[], str] = lambda: secrets.token_hex(32)) -> None:
         self.store, self.planner, self.publisher, self.starter = store, planner, publisher, starter
-        self.clock, self.secret = clock, secret
+        self.memory, self.clock, self.secret = memory, clock, secret
 
-    async def add(self, owner: str, challenger: Seat, pool: Sequence[Seat], tables: int,
+    async def add(self, owner: str, challenger: Seat, pool: Sequence[Seat], tables: int = MAX_TABLES,
                   session_id: str | None = None, hands: int = 0, seed: int = 0) -> dict:
-        """Queue a session of `tables` tables for `owner`'s `challenger`
-        against defenders drawn from `pool`: its index record as filed.
+        """Queue a session for `owner`'s `challenger` against defenders
+        drawn from `pool`, at up to `tables` tables at once (as many as the
+        job's memory holds, with each seat's memory reserved): its index
+        record as filed.
         Raises QueueError for a request it refuses (the id is taken, a seat
         cannot be fetched, the plan refuses it), RuntimeError if Pub/Sub
         refused the plan message (the session is then marked failed, unless
@@ -206,7 +217,7 @@ class SessionQueue:
         if not owner:
             raise QueueError("a session needs its owner's account")
         modules, data = _locations([challenger, *pool])
-        request = {"session": sid, "owner": owner, "tables": tables, "hands": hands, "seed": str(seed),
+        request = {"session": sid, "owner": owner, "tables": tables, "memory_bytes": self.memory, "hands": hands, "seed": str(seed),
                    "challenger": challenger.entrant(), "pool": [s.entrant() for s in pool]}
         plan_bytes = await anyio.to_thread.run_sync(self.planner, request)
         plan_sha = hashlib.sha256(plan_bytes).hexdigest()
@@ -245,7 +256,7 @@ class SessionQueue:
             # mark here, and the job is started as for any queued session.
             log.exception("session %s queued, but whether its plan was published is not known", sid)
             mid = "unknown"
-        log.info("session %s queued for %s: %d tables, plan %s, message %s", sid, owner, tables, plan_sha[:12], mid)
+        log.info("session %s queued for %s: %d tables, plan %s, message %s", sid, owner, plan["tables"], plan_sha[:12], mid)
         if self.starter is not None:
             await jobs.start(self.starter, log, f"session {sid} queued")
         return index
@@ -269,4 +280,8 @@ def queue_from_env(env: Mapping[str, str], store: AuthStore | None) -> SessionQu
         publisher = PubSubTopic(topic, emulator=env.get("PUBSUB_EMULATOR_HOST", ""))
     except ValueError as e:
         raise ValueError(f"OBGL_SESSION_PLANS_TOPIC: {e}") from None
-    return SessionQueue(store, GoPlanner(command), publisher, jobs.starter_from_env(env, "OBGL_SESSION_JOB"))
+    memory = env.get("OBGL_SESSION_MEMORY", "")
+    if memory and not (memory.isdigit() and int(memory) > 0):
+        raise ValueError(f"OBGL_SESSION_MEMORY is the session job's memory in bytes, got {memory!r}")
+    return SessionQueue(store, GoPlanner(command), publisher, jobs.starter_from_env(env, "OBGL_SESSION_JOB"),
+                        memory=int(memory) if memory else JOB_MEMORY)

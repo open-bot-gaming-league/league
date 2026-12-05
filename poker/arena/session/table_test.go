@@ -507,3 +507,30 @@ func TestSwap(t *testing.T) {
 	}
 	netsAddUp(t, res)
 }
+
+// A player swapped out is given to Retire before its successor sits down.
+func TestSwapRetires(t *testing.T) {
+	var retired []sdk.Bot
+	ps := six(Random{})
+	old := &dies{name: "old", at: 1000}
+	ps[3] = old
+	tb, err := NewTable(Config{Seed: 3, Players: ps, HandCap: 3, Retire: func(p sdk.Bot) { retired = append(retired, p) }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tb.Advance(); err != nil {
+		t.Fatal(err)
+	}
+	if err := tb.Swap(3, Caller{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(retired) != 0 {
+		t.Fatal("retired before the hand ended")
+	}
+	if err := tb.Advance(); err != nil {
+		t.Fatal(err)
+	}
+	if len(retired) != 1 || retired[0] != old || tb.Seated(3).Player != (Caller{}) {
+		t.Fatalf("retired %v; chair 3 holds %v", retired, tb.Seated(3).Player)
+	}
+}

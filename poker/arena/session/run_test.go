@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -367,5 +368,73 @@ func TestRunFailures(t *testing.T) {
 	s.fail = errors.New("disk full")
 	if _, err := Run(context.Background(), p, Options{Seat: seatTicking(c, time.Second), Sink: s, Clock: c}); err == nil {
 		t.Fatal("the sink failed and Run did not say so")
+	}
+}
+
+// closing is a bot that logs when it is closed, as a sandbox frees its
+// memory; it passes on the bot's fault.
+type closing struct {
+	sdk.Bot
+	id  int
+	log *[]string
+}
+
+func (b *closing) Close() error { *b.log = append(*b.log, fmt.Sprint("close ", b.id)); return nil }
+func (b *closing) Fault() *arena.Fault {
+	if f, ok := b.Bot.(Faulter); ok {
+		return f.Fault()
+	}
+	return nil
+}
+
+// doa is a bot that has faulted before it plays a hand.
+type doa struct{}
+
+func (doa) Act(s sdk.State) sdk.Action { return s.CheckOrFold() }
+func (doa) Fault() *arena.Fault        { return &arena.Fault{Kind: arena.FaultTrap, Detail: "doa"} }
+
+// A bot that stands up is closed before its replacement starts, and so is
+// a replacement that faulted before playing a hand: a chair never holds
+// two bots' sandboxes at once.
+func TestRunRetiresBeforeReplacing(t *testing.T) {
+	p, c, s := plan(t, 1), newClock(), newCalls(t)
+	var log []string
+	seats := 0
+	seat := func(_ int, e Entrant) (sdk.Bot, error) {
+		seats++
+		var b sdk.Bot = Random{}
+		switch {
+		case seats == Seats+1: // the first replacement is dead on arrival
+			b = doa{}
+		case seats <= Seats && e.Name != p.Challenger.Name:
+			b = &dies{name: e.Name, at: 2}
+		}
+		log = append(log, fmt.Sprint("start ", seats))
+		return &closing{Bot: &ticking{Bot: b, c: c, d: time.Millisecond}, id: seats, log: &log}, nil
+	}
+	if _, err := Run(context.Background(), p, Options{Seat: seat, Sink: s, Clock: c}); err != nil {
+		t.Fatal(err)
+	}
+	if seats < Seats+2 {
+		t.Fatalf("%d seated: no replacement after the dead one", seats)
+	}
+	at := map[string]int{}
+	for i, l := range log {
+		if _, ok := at[l]; !ok {
+			at[l] = i
+		}
+	}
+	// Every bot that stood up (all but the last in each chair) was closed
+	// before the next bot started.
+	for k := Seats + 1; k <= seats; k++ {
+		closed := 0
+		for id := 1; id < k; id++ {
+			if i, ok := at[fmt.Sprint("close ", id)]; ok && i < at[fmt.Sprint("start ", k)] {
+				closed++
+			}
+		}
+		if want := k - Seats; closed < want {
+			t.Fatalf("bot %d started with only %d bots closed before it, not %d: %v", k, closed, want, log)
+		}
 	}
 }

@@ -72,8 +72,9 @@ class Started:
         return f"execution {self.n}"
 
 
-MINE = Seat("Mine & Ünïcode", A, "gs://bots/bots/github:1001/a.wasm", C, "gs://bots/data/c/")
-POOL = [Seat("Badger", B, "gs://house/ring/tgen.wasm", C, "gs://bots/data/c/"), Seat("Orca", A, "gs://bots/bots/github:1001/a.wasm")]
+MINE = Seat("Mine & Ünïcode", A, "gs://bots/bots/github:1001/a.wasm", C, "gs://bots/data/c/", data_bytes=600)
+POOL = [Seat("Badger", B, "gs://house/ring/tgen.wasm", C, "gs://bots/data/c/", data_bytes=600, peak_bytes=40 << 20),
+        Seat("Orca", A, "gs://bots/bots/github:1001/a.wasm", peak_bytes=100 << 20)]
 
 
 def queue(sessionplan, store=None, publisher=None, starter=None, planner=None):
@@ -280,3 +281,33 @@ async def test_on_the_emulators(sessionplan):
     assert m["secret"] == secret["secret"] and go_sha(sessionplan, json.dumps(m["plan"]).encode()) == ix["plan_sha"]
     with pytest.raises(QueueError, match="already queued"):
         await q.add(ME, MINE, POOL, tables=2, session_id="s-emu")
+
+
+@pytest.mark.asyncio
+async def test_the_tables_are_what_the_job_holds(sessionplan):
+    """The planner is asked for the job's memory and each seat's data and
+    peak; the plan has as many tables as fit, each seat with its limit."""
+    asked = []
+    planner = GoPlanner(sessionplan)
+    q = SessionQueue(MemoryStore(), lambda r: asked.append(r) or planner(r), Published(), memory=16 << 30)
+    ix = await q.add(ME, MINE, POOL, session_id="s-1")
+    assert asked[0]["memory_bytes"] == 16 << 30 and asked[0]["tables"] == 8
+    assert asked[0]["pool"][0] == {"name": "Badger", "module_sha": B, "peak_bytes": 40 << 20, "data_sha": C, "data_bytes": 600}
+    plan = ix["plan"]
+    # Orca's 100 MiB peak reserves 150 MiB: 2 GiB + 5 x 150 MiB a table, in 16 GiB less the job's own 1 GiB
+    assert plan["tables"] == (15 << 30) // ((2 << 30) + 5 * (150 << 20)) == 5
+    assert [e["memory_bytes"] for e in [plan["challenger"], *plan["pool"]]] == [2 << 30, 64 << 20, 150 << 20]
+    unmeasured = [POOL[0], Seat("New", B, "gs://house/ring/tgen.wasm")]
+    ix = await q.add(ME, MINE, unmeasured, session_id="s-2")
+    assert ix["plan"]["tables"] == 1 and ix["plan"]["pool"][1]["memory_bytes"] == 2 << 30
+    with pytest.raises(QueueError, match="one table needs"):
+        await SessionQueue(MemoryStore(), planner, Published(), memory=4 << 30).add(ME, MINE, unmeasured, session_id="s-3")
+
+
+def test_env_memory(sessionplan):
+    base = {"OBGL_SESSION_PLANS_TOPIC": "projects/demo-obgl/topics/plans", "OBGL_SESSIONPLAN": sessionplan}
+    assert queue_from_env(base, MemoryStore()).memory == 16 << 30
+    assert queue_from_env(base | {"OBGL_SESSION_MEMORY": str(8 << 30)}, MemoryStore()).memory == 8 << 30
+    for bad in ("16G", "0", "-1"):
+        with pytest.raises(ValueError, match="OBGL_SESSION_MEMORY"):
+            queue_from_env(base | {"OBGL_SESSION_MEMORY": bad}, MemoryStore())

@@ -34,8 +34,14 @@ func Limits() arena.Limits {
 // a module that fails to load, a heads-up one among them, is a bot with a
 // Fault, which stands up before it plays a hand. Close it when the table is
 // done.
-func Seat(p *arena.Program, data fs.FS) (*arena.Bot, error) {
-	return p.Start(arena.Config{Data: data, Ring: true, Limits: Limits()})
+func Seat(p *arena.Program, data fs.FS) (*arena.Bot, error) { return SeatWithin(p, data, 0) }
+
+// SeatWithin is Seat with the bot's wasm memory limited to memory bytes
+// (0: Limits' own).
+func SeatWithin(p *arena.Program, data fs.FS, memory uint64) (*arena.Bot, error) {
+	l := Limits()
+	l.MemoryBytes = memory
+	return p.Start(arena.Config{Data: data, Ring: true, Limits: l})
 }
 
 // RingTag is the build tag that makes a Go bot a ring module (package

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -22,7 +23,7 @@ func ask(t *testing.T, req string) ([]byte, error) {
 }
 
 func TestPlanIsTheJobsPlan(t *testing.T) {
-	req := `{"session": "s-1", "owner": "github:1", "tables": 3, "hands": 40, "seed": "77",
+	req := `{"session": "s-1", "owner": "github:1", "tables": 3, "memory_bytes": 68719476736, "hands": 40, "seed": "77",
 		"challenger": {"name": "Mine & Ünïcode", "module_sha": "` + shaA + `", "data_sha": "` + shaB + `"},
 		"pool": [{"name": "Badger", "module_sha": "` + shaB + `"}, {"name": "Orca", "module_sha": "` + shaA + `", "data_sha": "` + shaB + `"}]}`
 	got, err := ask(t, req)
@@ -40,8 +41,9 @@ func TestPlanIsTheJobsPlan(t *testing.T) {
 	if !bytes.Equal(p.JSON(), got) {
 		t.Fatalf("the plan written is not its own JSON:\n%s", got)
 	}
-	want, err := session.NewPlan("s-1", 77, 3, session.Entrant{Name: "Mine & Ünïcode", Module: shaA, Data: shaB},
-		[]session.Entrant{{Name: "Badger", Module: shaB}, {Name: "Orca", Module: shaA, Data: shaB}})
+	cap := session.SeatMemory()
+	want, err := session.NewPlan("s-1", 77, 3, session.Entrant{Name: "Mine & Ünïcode", Module: shaA, Data: shaB, Memory: cap},
+		[]session.Entrant{{Name: "Badger", Module: shaB, Memory: cap}, {Name: "Orca", Module: shaA, Data: shaB, Memory: cap}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +54,7 @@ func TestPlanIsTheJobsPlan(t *testing.T) {
 }
 
 func TestNoSeedDrawsOne(t *testing.T) {
-	req := `{"session": "s-1", "tables": 1, "challenger": {"name": "M", "module_sha": "` + shaA + `"}, "pool": [{"name": "B", "module_sha": "` + shaB + `"}]}`
+	req := `{"session": "s-1", "tables": 1, "memory_bytes": 17179869184, "challenger": {"name": "M", "module_sha": "` + shaA + `"}, "pool": [{"name": "B", "module_sha": "` + shaB + `"}]}`
 	a, err := ask(t, req)
 	if err != nil {
 		t.Fatal(err)
@@ -66,16 +68,18 @@ func TestNoSeedDrawsOne(t *testing.T) {
 }
 
 func TestRefused(t *testing.T) {
-	ok := `"challenger": {"name": "M", "module_sha": "` + shaA + `"}, "pool": [{"name": "B", "module_sha": "` + shaB + `"}]`
+	ok := `"memory_bytes": 17179869184, "challenger": {"name": "M", "module_sha": "` + shaA + `"}, "pool": [{"name": "B", "module_sha": "` + shaB + `"}]`
 	for name, req := range map[string]string{
 		"session id":    `{"session": "../x", "tables": 1, ` + ok + `}`,
 		"empty id":      `{"session": "", "tables": 1, ` + ok + `}`,
 		"tables":        `{"session": "s", "tables": 0, ` + ok + `}`,
 		"hands":         `{"session": "s", "tables": 1, "hands": -1, ` + ok + `}`,
-		"module sha":    `{"session": "s", "tables": 1, "challenger": {"name": "M", "module_sha": "AB"}, "pool": [{"name": "B", "module_sha": "` + shaB + `"}]}`,
-		"data sha":      `{"session": "s", "tables": 1, "challenger": {"name": "M", "module_sha": "` + shaA + `", "data_sha": "x"}, "pool": [{"name": "B", "module_sha": "` + shaB + `"}]}`,
-		"two names":     `{"session": "s", "tables": 1, "challenger": {"name": "B", "module_sha": "` + shaA + `"}, "pool": [{"name": "B", "module_sha": "` + shaB + `"}]}`,
-		"no pool":       `{"session": "s", "tables": 1, "challenger": {"name": "M", "module_sha": "` + shaA + `"}, "pool": []}`,
+		"module sha":    `{"session": "s", "tables": 1, "memory_bytes": 17179869184, "challenger": {"name": "M", "module_sha": "AB"}, "pool": [{"name": "B", "module_sha": "` + shaB + `"}]}`,
+		"data sha":      `{"session": "s", "tables": 1, "memory_bytes": 17179869184, "challenger": {"name": "M", "module_sha": "` + shaA + `", "data_sha": "x"}, "pool": [{"name": "B", "module_sha": "` + shaB + `"}]}`,
+		"two names":     `{"session": "s", "tables": 1, "memory_bytes": 17179869184, "challenger": {"name": "B", "module_sha": "` + shaA + `"}, "pool": [{"name": "B", "module_sha": "` + shaB + `"}]}`,
+		"no pool":       `{"session": "s", "tables": 1, "memory_bytes": 17179869184, "challenger": {"name": "M", "module_sha": "` + shaA + `"}, "pool": []}`,
+		"no memory":     `{"session": "s", "tables": 1, "challenger": {"name": "M", "module_sha": "` + shaA + `"}, "pool": [{"name": "B", "module_sha": "` + shaB + `"}]}`,
+		"too little":    `{"session": "s", "tables": 1, "memory_bytes": 3221225472, ` + ok[len(`"memory_bytes": 17179869184, `):] + `}`,
 		"unknown field": `{"session": "s", "tables": 1, "extra": 1, ` + ok + `}`,
 		"seed number":   `{"session": "s", "tables": 1, "seed": 5, ` + ok + `}`,
 		"after":         `{"session": "s", "tables": 1, ` + ok + `} {}`,
@@ -87,7 +91,7 @@ func TestRefused(t *testing.T) {
 }
 
 func TestSHAReadsAPlanAsTheJobDoes(t *testing.T) {
-	got, err := ask(t, `{"session": "s-1", "tables": 2, "seed": "9", "challenger": {"name": "M & Ü", "module_sha": "`+shaA+`"}, "pool": [{"name": "B", "module_sha": "`+shaB+`"}]}`)
+	got, err := ask(t, `{"session": "s-1", "tables": 2, "memory_bytes": 68719476736, "seed": "9", "challenger": {"name": "M & Ü", "module_sha": "`+shaA+`"}, "pool": [{"name": "B", "module_sha": "`+shaB+`"}]}`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,5 +113,42 @@ func TestSHAReadsAPlanAsTheJobDoes(t *testing.T) {
 	extra, _ := json.Marshal(m)
 	if err := planSHA(bytes.NewReader(extra), new(bytes.Buffer)); err == nil {
 		t.Fatal("a plan with a field the job does not know was read")
+	}
+}
+
+// The tables are as many as the job's memory holds: the challenger at the
+// seat limit and each other chair at the pool's largest reservation, the
+// data counted once a sha; each entrant carries its reservation.
+func TestTablesFitTheMemory(t *testing.T) {
+	const gib = 1 << 30
+	pool := `[{"name": "B", "module_sha": "` + shaB + `", "data_sha": "` + shaA + `", "data_bytes": 1073741824, "peak_bytes": 41943040},
+		{"name": "O", "module_sha": "` + shaA + `", "data_sha": "` + shaA + `", "data_bytes": 1073741824, "peak_bytes": 104857600}]`
+	ask16 := func(want int, pool string) (session.Plan, error) {
+		got, err := ask(t, `{"session": "s", "tables": `+strconv.Itoa(want)+`, "memory_bytes": 17179869184, "seed": "3",
+			"challenger": {"name": "M", "module_sha": "`+shaA+`"}, "pool": `+pool+`}`)
+		var p session.Plan
+		json.Unmarshal(got, &p)
+		return p, err
+	}
+	p, err := ask16(8, pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// O's 100 MiB peak reserves 150 MiB: a table is 2 GiB + 5 x 150 MiB;
+	// 16 GiB less 1 GiB of the job's own and 1 GiB of data (one sha).
+	table := uint64(2*gib + 5*150<<20)
+	if want := int((16*gib - session.Overhead - gib) / table); p.Tables != want || want != 5 {
+		t.Fatalf("%d tables, want %d", p.Tables, want)
+	}
+	if p.Challenger.Memory != 2*gib || p.Pool[0].Memory != 64<<20 || p.Pool[1].Memory != 150<<20 {
+		t.Fatalf("reserved %d, %d, %d", p.Challenger.Memory, p.Pool[0].Memory, p.Pool[1].Memory)
+	}
+	if p, _ := ask16(2, pool); p.Tables != 2 {
+		t.Fatalf("%d tables, want the 2 asked for", p.Tables)
+	}
+	// A defender never measured is reserved the whole seat limit.
+	unmeasured := `[{"name": "B", "module_sha": "` + shaB + `", "peak_bytes": 41943040}, {"name": "N", "module_sha": "` + shaA + `"}]`
+	if p, err := ask16(8, unmeasured); err != nil || p.Pool[1].Memory != 2*gib || p.Tables != int((16*gib-session.Overhead)/(12*gib)) {
+		t.Fatalf("%d tables, N reserved %d, %v", p.Tables, p.Pool[1].Memory, err)
 	}
 }

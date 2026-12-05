@@ -130,3 +130,9 @@ func dataFiles(dir string) (arena.Files, error) {
 
 // Start loads the bot for a ring seat (Seat).
 func (m *Module) Start() (*arena.Bot, error) { return Seat(m.prog, m.data) }
+
+// StartWithin loads the bot for a ring seat with its memory limited to
+// memory bytes (SeatWithin; 0: Limits' own).
+func (m *Module) StartWithin(memory uint64) (*arena.Bot, error) {
+	return SeatWithin(m.prog, m.data, memory)
+}

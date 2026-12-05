@@ -186,7 +186,7 @@ func play(ctx context.Context, c config, m pubsub.Received) error {
 	if err != nil {
 		return err
 	}
-	seat := func(_ int, e session.Entrant) (sdk.Bot, error) { return mods[e.Name].Start() }
+	seat := func(_ int, e session.Entrant) (sdk.Bot, error) { return mods[e.Name].StartWithin(e.Memory) }
 	recs, err := session.Run(ctx, p, session.Options{Seat: seat, Sink: sink})
 	if err != nil {
 		return err

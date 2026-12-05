@@ -130,7 +130,7 @@ func (r *runner) run() (TableRecord, error) {
 	r.rec.State = "hand1"
 	r.write(false)
 	t, err := NewTable(Config{Seed: r.tp.Seed, Players: players, Challenger: r.tp.Challenger(), HandCap: r.p.HandCap,
-		Replace: r.replace, Stop: r.cut, OnHand: r.hand})
+		Replace: r.replace, Retire: retire, Stop: r.cut, OnHand: r.hand})
 	if err != nil {
 		return r.fail(err)
 	}
@@ -149,6 +149,15 @@ func (r *runner) run() (TableRecord, error) {
 	}
 	r.write(true)
 	return r.rec, r.err
+}
+
+// retire closes a bot that stood up, so that its sandbox's memory is
+// freed before its replacement starts: a table holds one bot's memory per
+// chair, as the job's memory budget counts (Tables). Its report stays.
+func retire(b sdk.Bot) {
+	if c, ok := b.(io.Closer); ok {
+		c.Close()
+	}
 }
 
 // seat starts e and keeps it as the next entry's entrant.

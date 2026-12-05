@@ -30,6 +30,10 @@ type Entrant struct {
 	Name   string `json:"name"`
 	Module string `json:"module_sha"`         // SHA-256 of its wasm module, hex
 	Data   string `json:"data_sha,omitempty"` // DataSHA of its data, if it has any
+	// Memory is its seats' wasm memory limit in this session, bytes (0:
+	// the plan's limits.memory_bytes): what the session reserves for it
+	// (Reserve). A seat that grows past it has a memory fault.
+	Memory uint64 `json:"memory_bytes,omitempty"`
 }
 
 // Plan is a session as promised before any table starts: what each table

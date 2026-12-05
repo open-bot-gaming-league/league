@@ -367,3 +367,70 @@ func TestJobNoPlan(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 }
+
+// Each seat plays within its entrant's memory reservation (the plan's
+// memory_bytes for it): a defender that grows past its 256 MiB has a
+// memory fault there, well under the seat limit, and its table plays on.
+func TestJobSeatsWithinTheirReservation(t *testing.T) {
+	hog, err := session.Build("../../../testdata/guests/membomb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hogPath := filepath.Join(t.TempDir(), "membomb.wasm")
+	if err := os.WriteFile(hogPath, hog, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	files := &fakeFiles{local: map[string]string{}, got: map[string]int{}}
+	msg := planMessage{V: 1, Secret: "s3cret", Modules: map[string]string{}, Data: map[string]string{}}
+	var es []session.Entrant
+	for _, b := range []struct{ name, wasm, data string }{
+		{"Badger", tgenWasm(t), guests + "tgen/animals/badger"}, {"Hog", hogPath, ""}, {"Jaguar", tgenWasm(t), guests + "tgen/animals/jaguar"},
+	} {
+		m, err := session.Load(b.name, b.wasm, b.data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		es = append(es, m.Entrant)
+		msg.Modules[m.Module] = "gs://bots/modules/" + m.Module
+		files.local["bots/modules/"+m.Module] = b.wasm
+		if m.Data != "" {
+			msg.Data[m.Data] = "gs://bots/data/" + m.Data + "/"
+			files.local["bots/data/"+m.Data+"/"] = b.data
+		}
+	}
+	es[1].Memory = 256 << 20
+	p, err := session.NewPlan("sess-1", 7, 1, es[0], es[1:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.HandCap = 20
+	msg.Plan = p.JSON()
+	b, _ := json.Marshal(msg)
+	ps := &fakePlans{queue: []pubsub.Received{{AckID: "a", ID: "m", Data: b, Attributes: map[string]string{"session": p.Session, "plan_sha": p.SHA()}}}}
+	pub := &published{}
+	if err := job(t.Context(), testConfig(t, ps, pub, files)); err != nil {
+		t.Fatal(err)
+	}
+	var last session.TableRecord
+	for i, m := range pub.msgs {
+		if m["kind"] == "record" {
+			last = session.TableRecord{}
+			if err := json.Unmarshal(pub.data[i], &last); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	hogs := 0
+	for _, e := range last.Entries {
+		if e.Name != "Hog" {
+			continue
+		}
+		hogs++
+		if !strings.Contains(e.Fault, "memory") || e.Memory > 256<<20 || e.Memory < 128<<20 {
+			t.Fatalf("Hog: fault %q at %d MiB, want a memory fault at its 256 MiB", e.Fault, e.Memory>>20)
+		}
+	}
+	if hogs == 0 || last.Hands != 20 {
+		t.Fatalf("%d hands, %d Hog seats in %+v", last.Hands, hogs, last.Entries)
+	}
+}

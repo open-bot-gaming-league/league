@@ -42,6 +42,10 @@ type Config struct {
 	// on k (and the table's seed), so that a replay seats the same bots. A
 	// table whose defenders may fault needs it.
 	Replace func(k int) (sdk.Bot, error)
+	// Retire, if set, is given each player that stands up, once it has
+	// played its last hand and before anything takes its chair: whatever
+	// it holds (a sandbox's memory) can go before its replacement starts.
+	Retire func(sdk.Bot)
 	// HandCap is the most hands the table plays.
 	HandCap int
 	// Stop, if set, is asked before every hand after the first whether to
@@ -360,6 +364,7 @@ func (t *Table) swap() {
 		if !ok {
 			continue
 		}
+		t.retire(chair)
 		t.sit(chair, p)
 	}
 	t.swaps = nil
@@ -380,6 +385,7 @@ func (t *Table) standUp(k int) error {
 			if tries == maxReplace {
 				return fmt.Errorf("session: before hand %d, %d replacements in a row for chair %d faulted; the last: %v", k, tries, i, e.Fault)
 			}
+			t.retire(i)
 			t.replaced++
 			p, err := t.cfg.Replace(t.replaced)
 			if err != nil {
@@ -389,6 +395,13 @@ func (t *Table) standUp(k int) error {
 		}
 	}
 	return nil
+}
+
+// retire gives the player in chair to Retire, before it stands up.
+func (t *Table) retire(chair int) {
+	if t.cfg.Retire != nil {
+		t.cfg.Retire(t.entry(chair).Player)
+	}
 }
 
 // faulted is p's Fault, if p can fault.
