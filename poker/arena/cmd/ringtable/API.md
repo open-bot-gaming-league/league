@@ -93,3 +93,18 @@ the events up to the person's decision, and `won` 0.
 A bot that stops for good (a crash, a time-out) stands up after the hand:
 its chips go with it, and a bot drawn from the pool takes the chair with a
 fresh buy-in. A seat that runs out of chips buys in again in place.
+
+## Log
+
+Besides its start-up line, the server writes one JSON line to stderr (Go's
+`log/slog` JSON) for each of these, about the table and its bots only:
+
+- `"msg":"seat fault"`: a seat's bot stopped for good and stands up.
+  `table`, `seat` (the chair), `bot` (its name at the table), `fault` (the
+  kind: `decision fuel`, `match fuel`, `deadline`, `memory`, `trap`, ...),
+  `hand` and `decision` (where it stopped; 0 for the load), `detail`.
+- `"msg":"table end"`: the table has ended. `table`, `stopped` (as in
+  `state`), `hands`.
+
+An illegal move or an error reply is not a fault: the bot's move is
+checked or folded for it and it stays seated.

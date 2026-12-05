@@ -10,7 +10,9 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"net/http"
+	"os"
 	"reflect"
 	"sort"
 	"strings"
@@ -67,13 +69,16 @@ type server struct {
 	now       func() time.Time
 	seed      func() uint64 // a table's seed when none is given
 
+	log *slog.Logger // a JSON line when a seat faults and when a table ends (report)
+
 	mu     sync.Mutex
 	tables map[string]*table
 	mine   map[string]string // each owner's play table: the one they opened last
 }
 
 func newServer(pool []entrant, hands, maxTables int, idle time.Duration) *server {
-	return &server{pool: pool, hands: hands, maxTables: maxTables, idle: idle, now: time.Now, seed: randomSeed, tables: map[string]*table{}, mine: map[string]string{}}
+	return &server{pool: pool, hands: hands, maxTables: maxTables, idle: idle, now: time.Now, seed: randomSeed,
+		log: slog.New(slog.NewJSONHandler(os.Stderr, nil)), tables: map[string]*table{}, mine: map[string]string{}}
 }
 
 // randomSeed is a seed no one can guess: never 0, which asks for one.
@@ -95,6 +100,8 @@ type table struct {
 	names   map[string]bool
 	used    atomic.Int64 // when it was last asked about, unix nanoseconds: read without mu
 	closed  bool         // evicted: a request that found it before then gets 404
+	log     *slog.Logger
+	logged  map[int]bool // the entries (by Result index) whose fault report has logged
 }
 
 func (s *server) handler(page fs.FS) http.Handler {
@@ -264,7 +271,7 @@ func (s *server) newTable(r *http.Request) (any, error) {
 	}
 	var id [8]byte
 	rand.Read(id[:])
-	tb := &table{id: hex.EncodeToString(id[:]), seed: q.Seed, you: -1, names: map[string]bool{}}
+	tb := &table{id: hex.EncodeToString(id[:]), seed: q.Seed, you: -1, names: map[string]bool{}, log: s.log, logged: map[int]bool{}}
 	if q.Play {
 		tb.owner = q.Owner
 	}
@@ -481,12 +488,35 @@ func (s *server) open(id, owner string) (*table, error) {
 // person is to act; the caller holds tb.mu.
 func (tb *table) advance() (any, error) {
 	for {
-		if err := tb.t.Advance(); err != nil {
+		err := tb.t.Advance()
+		tb.report()
+		if err != nil {
 			return nil, err
 		}
 		h, _ := tb.t.Hand()
 		if _, waits := tb.t.Waiting(); tb.t.Done() || h.Over() || waits {
 			return tb.state(), nil
 		}
+	}
+}
+
+// report logs, once each, what the table's operators need to see from
+// outside: a seat that faulted (it stands up; its replacement sits down)
+// and the table's end. One JSON line each, about the table and its bots
+// only: never its owner. Both happen only in Advance (a person's move by
+// act plays that move and nothing else), so advance reports after each.
+// The caller holds tb.mu.
+func (tb *table) report() {
+	res := tb.t.Result()
+	for i, e := range res.Entries {
+		if e.Fault == nil || tb.logged[i] {
+			continue
+		}
+		tb.logged[i] = true
+		tb.log.Info("seat fault", "table", tb.id, "seat", e.Chair, "bot", e.Player.(*player).name,
+			"fault", string(e.Fault.Kind), "hand", e.Fault.Hand, "decision", e.Fault.Decision, "detail", e.Fault.Detail)
+	}
+	if tb.t.Done() { // once: a table that has ended is not moved on again (next and act refuse it)
+		tb.log.Info("table end", "table", tb.id, "stopped", res.Stopped, "hands", res.Hands)
 	}
 }

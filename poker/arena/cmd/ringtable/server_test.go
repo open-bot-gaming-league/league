@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -324,19 +325,132 @@ func TestWasmSeatsAndStandUp(t *testing.T) {
 		}
 		pool = append(pool, entrant{Name: g.name, Seat: func() (sdk.Bot, error) { return session.Seat(p, nil) }})
 	}
-	ts := serve(t, newServer(pool, 100, 4, time.Hour))
-	st := open(t, ts, 9)
-	stood := false
+	s := newServer(pool, 100, 4, time.Hour)
+	var logged bytes.Buffer
+	s.log = slog.New(slog.NewJSONHandler(&logged, nil))
+	ts := serve(t, s)
+	owner := "github:4242" // a table with a person keeps its owner: no line may name it
+	st := openPlay(t, ts, owner)
+	stood := map[string]bool{} // each fault the page showed, with the chair and the name it showed it at
 	for range 30 {
-		call(t, ts, "POST", "/api/next", map[string]any{"table": st.Table, "hand": st.Hand}, &st)
-		checkHand(t, st)
+		st = playHand(t, ts, st, owner)
 		for _, s := range st.Seats {
-			stood = stood || s.Fault != ""
+			if s.Fault != "" {
+				stood[fmt.Sprint(s.Chair, " ", s.Name, " ", s.Fault)] = true
+			}
 		}
 	}
-	if !stood {
+	if len(stood) == 0 {
 		t.Fatal("no seat faulted in 30 hands with a fuel burner in the pool")
 	}
+	// Each fault is one log line, with the table, the chair the burner sat
+	// in and its name there, and the fault's kind and hand.
+	// The seats that have stood up so far (a bot that faulted in the last
+	// hand stands up before the next): one line each.
+	s.mu.Lock()
+	tb := s.tables[st.Table]
+	s.mu.Unlock()
+	tb.mu.Lock()
+	up := map[string]bool{}
+	for _, e := range tb.t.Result().Entries {
+		if e.Fault != nil {
+			up[fmt.Sprint(e.Chair, " ", e.Player.(*player).name, " ", e.Fault.String())] = true
+		}
+	}
+	tb.mu.Unlock()
+	faults := logLines(t, &logged, "seat fault")
+	if len(up) == 0 || len(faults) != len(up) {
+		t.Fatalf("%d fault lines for the %d seats that stood up:\n%s", len(faults), len(up), logged.String())
+	}
+	for _, l := range faults {
+		bot, _ := l["bot"].(string)
+		kind, _ := l["fault"].(string)
+		f := arena.Fault{Kind: arena.FaultKind(kind), Decision: int(l["decision"].(float64)), Hand: int(l["hand"].(float64)),
+			Detail: l["detail"].(string)}
+		if l["table"] != st.Table || !strings.HasPrefix(bot, "Burn") || f.Hand < 1 ||
+			(f.Kind != arena.FaultMatchFuel && f.Kind != arena.FaultDecisionFuel) ||
+			!stood[fmt.Sprint(l["seat"], " ", bot, " ", f.String())] || !up[fmt.Sprint(l["seat"], " ", bot, " ", f.String())] {
+			t.Fatalf("a fault line that is not a seat that stood up as the page showed it (chair, name, fault): %v\nshown: %v", l, stood)
+		}
+	}
+	noOwner(t, &logged, owner)
+}
+
+// A table that ends logs it once: its id, why it stopped, and its hands.
+// No line names its owner (a table with a person keeps one).
+func TestTableEndLogged(t *testing.T) {
+	s, ts := playServer(t, 3)
+	var logged bytes.Buffer
+	s.log = slog.New(slog.NewJSONHandler(&logged, nil))
+	owner := "github:4242"
+	st := openPlay(t, ts, owner)
+	for !st.Done {
+		st = playHand(t, ts, st, owner)
+	}
+	call(t, ts, "POST", "/api/next", map[string]any{"table": st.Table, "owner": owner, "hand": st.Hand}, nil) // 409: ended
+	if st.Stopped != "cap" || st.Hand != 3 {
+		t.Fatalf("the table after its cap: stopped %q, hand %d", st.Stopped, st.Hand)
+	}
+	ends := logLines(t, &logged, "table end")
+	if len(ends) != 1 || ends[0]["table"] != st.Table || ends[0]["stopped"] != "cap" || ends[0]["hands"] != float64(3) {
+		t.Fatalf("the end lines: %v", ends)
+	}
+	noOwner(t, &logged, owner)
+}
+
+// playHand deals the owner's play table its next hand and plays it out,
+// the person checking or folding.
+func playHand(t *testing.T, ts *httptest.Server, st state, owner string) state {
+	t.Helper()
+	if c := call(t, ts, "POST", "/api/next", map[string]any{"table": st.Table, "owner": owner, "hand": st.Hand}, &st); c != 200 {
+		t.Fatalf("next after hand %d: %d", st.Hand, c)
+	}
+	for !st.Over {
+		kind := "fold"
+		if st.Legal.Check {
+			kind = "check"
+		}
+		m := map[string]any{"table": st.Table, "owner": owner, "hand": st.Hand, "step": st.Step, "kind": kind}
+		if c := call(t, ts, "POST", "/api/act", m, &st); c != 200 {
+			t.Fatalf("hand %d: %v: %d", st.Hand, m, c)
+		}
+	}
+	return st
+}
+
+// noOwner fails if a log line has an owner field or a value that holds
+// owner (the whole account id: a table id, being hex, never does).
+func noOwner(t *testing.T, b *bytes.Buffer, owner string) {
+	t.Helper()
+	for _, l := range logLines(t, b, "") {
+		for k, v := range l {
+			if s, _ := v.(string); k == "owner" || strings.Contains(s, owner) {
+				t.Fatalf("a log line names the owner: %v", l)
+			}
+		}
+	}
+}
+
+// A table id may hold the owner's digits: only the account id counts.
+func TestNoOwnerIsExact(t *testing.T) {
+	b := bytes.NewBufferString(`{"msg":"table end","table":"00424242ff","stopped":"cap","hands":3}` + "\n")
+	noOwner(t, b, "github:4242")
+}
+
+// logLines is the JSON lines in b whose msg is msg; every line for "".
+func logLines(t *testing.T, b *bytes.Buffer, msg string) []map[string]any {
+	t.Helper()
+	var out []map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(b.String()), "\n") {
+		var l map[string]any
+		if err := json.Unmarshal([]byte(line), &l); err != nil {
+			t.Fatalf("a log line that is not JSON: %q", line)
+		}
+		if msg == "" || l["msg"] == msg {
+			out = append(out, l)
+		}
+	}
+	return out
 }
 
 // The page and every file it loads are in the binary: its scripts, the
