@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 )
 
 // Config is one character.
@@ -49,9 +50,10 @@ type AllInCall struct {
 
 var streetNames = [...]string{"flop", "turn", "river"}
 
-// ParseConfig reads a Config from JSON. Unknown fields, a missing street
-// and rates outside 0..1 are errors: a typo must not leave a character
-// playing with a zero it never had.
+// ParseConfig reads a Config from one JSON object and nothing after it.
+// Unknown fields (a misspelt name), a missing street and rates outside
+// 0..1 are errors. A scalar field left out is its zero value: false, or
+// 0 where 0 is in range.
 func ParseConfig(data []byte) (Config, error) {
 	var c Config
 	dec := json.NewDecoder(bytes.NewReader(data))
@@ -59,8 +61,8 @@ func ParseConfig(data []byte) (Config, error) {
 	if err := dec.Decode(&c); err != nil {
 		return Config{}, fmt.Errorf("rules: config: %w", err)
 	}
-	if dec.More() {
-		return Config{}, errors.New("rules: config: more than one JSON value")
+	if err := dec.Decode(new(json.RawMessage)); err != io.EOF {
+		return Config{}, errors.New("rules: config: something follows the JSON object")
 	}
 	return c, c.Check()
 }

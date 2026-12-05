@@ -165,6 +165,9 @@ func TestParseConfig(t *testing.T) {
 		"rate above 1":  strings.Replace(good, `"Aggression":0.5`, `"Aggression":1.5`, 1),
 		"no river":      strings.Replace(good, `,"river":{"BetSize":0.8,"CbetFrequency":0.3}`, "", 1),
 		"two values":    good + good,
+		"stray ]":       good + "]",
+		"stray }":       good + "}",
+		"trailing junk": good + " x",
 	} {
 		if _, err := ParseConfig([]byte(bad)); err == nil {
 			t.Errorf("%s: accepted", name)
