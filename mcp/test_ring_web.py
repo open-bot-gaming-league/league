@@ -383,3 +383,23 @@ async def test_a_ring_table_link_comes_back_whole_after_sign_in(ring_site):
         assert await ot.table_sign_in(http, ring_site.base, "github", next_path=link) == link
         page = await http.get(link)
         assert page.status_code == 200 and '<base href="/table/ring/">' in page.text
+
+
+@pytest.mark.asyncio
+async def test_a_watch_table_link_opens_the_same_table_for_any_signed_in_account(ring_site):
+    """A watch table (bots only, every card shown, no one's seat): its
+    ?table= id is a link, not a key. Another account that opens it watches
+    the same table, and the ring table is told that account as the owner,
+    never the opener's, so it gets no seat. (A table with a person is its
+    opener's alone: another account's id there is a 404,
+    test_a_ring_table_is_its_openers_alone.)"""
+    async with ring_site.browser(USER_A) as alice:
+        made = (await alice.post("/table/ring/api/new", json={})).json()
+        link = f"/table/ring/api/state?table={made['table']}"
+        as_alice = (await alice.get(link)).json()
+    async with ring_site.browser(USER_B) as bob:
+        FakeRing.seen.clear()
+        r = await bob.get(link)
+        assert r.status_code == 200 and r.json() == as_alice
+        assert [(m, urlsplit(u).path, parse_qs(urlsplit(u).query)) for m, u in FakeRing.seen] == [
+            ("GET", "/api/state", {"table": [made["table"]], "owner": [f"github:{USER_B['id']}"]})]  # bob as bob, not as the opener
