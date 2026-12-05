@@ -60,6 +60,9 @@ and score() return the table's address for the user; a move someone else
 made first comes back from act() and next_hand() as the new state with a
 note, and the bot and seat are the user's to pick on the page.
 
+OBGL_RING_URL, if set, points at the six-seat ring table to watch
+(poker/arena/cmd/ringtable), served at /table/ring/ with the same sign-in.
+
 OBGL_TABLE_URL points at the table; defaults to
 http://localhost:9777/poker/ for a local non-container run. Inside the
 deploy/cloudrun/ container the entrypoint sets it to the table's own
@@ -99,7 +102,7 @@ from session import (  # noqa: E402
     summarize_state,
 )
 from table_client import TableClient, TableError  # noqa: E402
-from table_web import TableWeb, register_table_routes  # noqa: E402
+from table_web import RingWeb, TableWeb, register_ring_routes, register_table_routes  # noqa: E402
 from bot_web import bots_from_env, register_bot_routes  # noqa: E402
 from bots import Bots  # noqa: E402
 from badges import settings_from_env as badge_settings_from_env  # noqa: E402
@@ -280,8 +283,11 @@ def _register_docs_routes(server: MCPServer, oauth: OAuthConfig | None) -> None:
 
 
 def build_server(base_url: str | None = None, oauth: OAuthConfig | None = None, bots: Bots | None = None,
-                 ranked: RankedTables | None = None) -> MCPServer:
+                 ranked: RankedTables | None = None, ring_url: str | None = None) -> MCPServer:
+    """ring_url: the six-seat ring table (the arena's cmd/ringtable), served
+    at /table/ring/ with sign-in; default $OBGL_RING_URL, and none if unset."""
     client = TableClient(base_url)
+    ring_url = ring_url or os.environ.get("OBGL_RING_URL")
 
     # One PokerSession per connection that has one (see _SHARED_SESSION_KEY
     # and the module docstring for stdio's fallback). `ctx.session` (the
@@ -389,6 +395,8 @@ def build_server(base_url: str | None = None, oauth: OAuthConfig | None = None, 
     if provider is not None:
         register_login_routes(server, provider)
         register_table_routes(server, web)
+        if ring_url:
+            register_ring_routes(server, RingWeb(web, TableClient(ring_url)))
         # Submitted bots (bots.py) and their ranked tables (ranked.py) on
         # the table's API: the same program token; answered 503 when no bot
         # store is configured.

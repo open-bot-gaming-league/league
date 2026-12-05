@@ -73,6 +73,13 @@ class TableClient:
         except urllib.error.URLError as e:
             raise TableError(0, f"table unreachable: {e.reason}") from e
 
+    def request_json(self, method: str, path: str, *, query: dict | None = None, body: dict | None = None) -> dict:
+        """Any JSON call: for a server whose API this client does not
+        spell out (the ring table, table_web.RingWeb)."""
+        if method == "GET":
+            return self._get(path, **(query or {}))
+        return self._post(path, body or {})
+
     def asset(self, path: str) -> tuple[int, str, bytes]:
         """A file of the table's page ("" is index.html): (status, content
         type, body). For the MCP server's /table, which serves the page the

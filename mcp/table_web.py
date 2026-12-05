@@ -554,3 +554,80 @@ def register_table_routes(server: MCPServer, web: TableWeb) -> None:
     }
     for (method, name), route in api.items():
         server.custom_route(f"{COOKIE_PATH}/api/{name}", methods=[method])(route)
+
+
+RING_PATH = COOKIE_PATH + "/ring"
+
+
+class RingWeb:
+    """/table/ring/: the six-seat table of bots to watch (the arena's
+    cmd/ringtable and its API.md). Its page and API are proxied as the
+    heads-up table's are, behind the same sign-in: any signed-in account may
+    open tables there from the page, and a table is open to whoever has its
+    id. A program token is not a key to it (403).
+
+        GET  /table/ring/                the page (sign-in first if needed)
+        GET  /table/ring/<file>          the page's files: scripts, card faces, the mark
+        GET  /table/ring/api/info        the ring table's api/info
+        GET  /table/ring/api/state       ?table=ID
+        POST /table/ring/api/new         {seed}
+        POST /table/ring/api/next        {table, hand}
+    """
+
+    def __init__(self, web: TableWeb, client: TableClient) -> None:
+        self.web, self.client = web, client
+
+    async def page(self, request: Request) -> Response:
+        account, fresh = await self.web.signed_in(request)
+        if account is None:
+            return RedirectResponse(self.web.signin_url(RING_PATH + "/"), status_code=303,
+                                    headers={"Cache-Control": "no-store"})
+        status, _, body = await anyio.to_thread.run_sync(lambda: self.client.asset(""))
+        if status != 200:
+            raise TableError(status, "the ring table did not serve its page")
+        head = b"<head>"
+        assert body.count(head) == 1, "the ring table page has no single <head>"
+        body = body.replace(head, head + f'\n<base href="{RING_PATH}/">'.encode(), 1)
+        return self.web._finish(Response(body, media_type="text/html; charset=utf-8", headers=_PAGE_HEADERS), fresh)
+
+    async def asset(self, request: Request) -> Response:
+        name = request.path_params["name"]
+        if ".." in name.split("/") or name.startswith("api/"):
+            return Response(b"", status_code=404)
+        status, ctype, body = await anyio.to_thread.run_sync(lambda: self.client.asset(quote(name)))
+        return Response(body, status_code=status, media_type=ctype, headers={"Cache-Control": "no-cache"})
+
+    def api(self, method: str, name: str) -> Callable:
+        async def route(request: Request) -> Response:
+            fresh, headers = None, {"Cache-Control": "no-store"}
+            try:
+                account, fresh, party = await self.web.caller(request)
+                if account is None:
+                    raise ApiError(401, "sign in first", signIn=self.web.signin_url(RING_PATH + "/"))
+                if party is None or party.kind != BROWSER:
+                    raise ApiError(403, "only the ring table page can do this, signed in")
+                if method == "POST":
+                    body = await self.web.json_body(request)
+                    call = lambda: self.client.request_json("POST", "api/" + name, body=body)  # noqa: E731
+                else:
+                    query = {k: request.query_params[k] for k in ("table",) if k in request.query_params}
+                    call = lambda: self.client.request_json("GET", "api/" + name, query=query)  # noqa: E731
+                try:
+                    result = await anyio.to_thread.run_sync(call)
+                except TableError as e:
+                    raise ApiError(e.status if e.status in (400, 404, 409) else 502, e.message) from e
+                response = JSONResponse(result, headers=headers)
+            except ApiError as e:
+                response = JSONResponse(e.body, status_code=e.status, headers={**headers, **e.headers})
+            return self.web._finish(response, fresh)
+
+        return route
+
+
+def register_ring_routes(server: MCPServer, ring: RingWeb) -> None:
+    """The ring table's routes, its API before the catch-all for its files."""
+    for path in (RING_PATH, RING_PATH + "/"):
+        server.custom_route(path, methods=["GET"])(ring.page)
+    for method, name in (("GET", "info"), ("GET", "state"), ("POST", "new"), ("POST", "next")):
+        server.custom_route(f"{RING_PATH}/api/{name}", methods=[method])(ring.api(method, name))
+    server.custom_route(RING_PATH + "/{name:path}", methods=["GET"])(ring.asset)
