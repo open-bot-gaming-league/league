@@ -195,6 +195,15 @@ def check_outcome(page):
     return text
 
 
+def overlaps(page, a, b):
+    """The first elements matching a and b share any area on screen."""
+    return page.evaluate(
+        """([a, b]) => { const r = document.querySelector(a).getBoundingClientRect(), s = document.querySelector(b).getBoundingClientRect();
+            return r.left < s.right && s.left < r.right && r.top < s.bottom && s.top < r.bottom; }""",
+        [a, b],
+    )
+
+
 def within_viewport(page, selector):
     """Every element matching `selector` lies wholly inside the viewport."""
     return page.evaluate(
@@ -513,7 +522,10 @@ def main():
                     page.get_by_role("button", name="Continue with GitHub").click()  # the fake GitHub approves
                     page.wait_for_url(BASE + "/table/")
                     settle(page)
-                    assert page.locator("#league").is_visible() and page.locator("#account-name").inner_text() == "alice"
+                    # Who is signed in, in the felt's top row (the page's header), with Sign out.
+                    assert page.locator("#account").is_visible() and page.locator("#account-name").inner_text() == "alice"
+                    assert page.locator("#account #sign-out").is_visible()
+                    assert within_viewport(page, "#account"), "the signed-in line is not wholly in view"
                     before = check_score(page)[0]
                     hand = play_hand(page)
                     assert check_score(page)[0] == before + 1, "the score did not count the hand just played"
@@ -703,6 +715,42 @@ def main():
                     page.wait_for_function("() => window.table.behind === 0", timeout=3000)
                     settle(page)
                     say(f"OK {waiting}")
+                elif cmd[0] == "LINK":
+                    # A table link, query and all, survives the sign-in it needs; the sign-in page on the way,
+                    # in the league's look, at desktop and phone widths.
+                    fresh = browser.new_context(viewport={"width": 1280, "height": 800}).new_page()
+                    fresh.on("pageerror", lambda e: problems.append(f"page error: {e}"))
+                    fresh.goto(BASE + "/table/?from=link")
+                    assert fresh.url.startswith(BASE + "/login"), f"an unsigned table link went to {fresh.url}"
+                    shot(fresh, "signin")
+                    fresh.set_viewport_size({"width": 390, "height": 844})
+                    shot(fresh, "signin-390")
+                    fresh.set_viewport_size({"width": 1280, "height": 800})
+                    fresh.get_by_role("button", name="Continue with GitHub").click()  # the fake GitHub approves
+                    fresh.wait_for_url(BASE + "/table/?from=link")
+                    settle(fresh)
+                    assert fresh.locator("#account-name").inner_text() == "alice", fresh.locator("#account-name").inner_text()
+                    for other in ("#seat-bot", "#hand-label", "#stats"):
+                        assert not overlaps(fresh, "#account", other), f"the signed-in line covers {other} at 1280 px"
+                    # A long display name shrinks to an ellipsis; Sign out stays whole and on screen.
+                    got = fresh.evaluate("""(name) => { const a = document.getElementById('account'); a.hidden = false; document.getElementById('account-name').textContent = name;
+  const r = a.getBoundingClientRect(), b = document.getElementById('sign-out').getBoundingClientRect(), n = document.getElementById('account-name');
+  return { inside: b.width > 0 && b.left >= r.left - 0.5 && b.right <= r.right + 0.5 && b.right <= innerWidth, clipped: n.scrollWidth > n.clientWidth }; }""", 'Alexandria Catherine Montgomery-Williams of the Very Long Display Name')
+                    assert got == {"inside": True, "clipped": True}, got
+                    fresh.evaluate("n => document.getElementById('account-name').textContent = n", "alice")
+                    # A phone: the felt's top row is the bot's cards and plate, so the line heads the drawer.
+                    fresh.set_viewport_size({"width": 390, "height": 844})
+                    settle(fresh)
+                    # (the media query's change event places it: wait for it, the machine may be busy)
+                    fresh.wait_for_function("() => !!document.querySelector('#side > #account') && !document.querySelector('#felt #account')", timeout=5000)
+                    fresh.locator("#drawer-btn").click()
+                    fresh.wait_for_timeout(400)                          # it slides in
+                    assert within_viewport(fresh, "#account"), "the signed-in line is not in view in the open drawer"
+                    shot(fresh, "header-390")
+                    fresh.set_viewport_size({"width": 1280, "height": 800})  # and back on the felt on a wide window
+                    fresh.wait_for_function("() => !!document.querySelector('#felt > #account')", timeout=5000)
+                    fresh.context.close()
+                    say("OK")
                 elif cmd[0] == "OLDLINK":
                     fresh = browser.new_context(viewport={"width": 1600, "height": 900}).new_page()
                     fresh.on("pageerror", lambda e: problems.append(f"page error: {e}"))

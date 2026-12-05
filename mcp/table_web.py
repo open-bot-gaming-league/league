@@ -67,6 +67,7 @@ from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Re
 
 import programs
 from oauth.provider import LeagueOAuthProvider, pkce_pair
+from oauth.web import league_page
 from pages import render
 from programs import ProgramTokens
 from table_client import TableClient, TableError
@@ -274,11 +275,8 @@ class TableWeb:
 
     def _signin_failed(self, why: str, next_path: str = COOKIE_PATH + "/") -> Response:
         again = html.escape(self.signin_url(_safe_next(next_path)))
-        return HTMLResponse(
-            render("Sign-in failed", f"<h1>Not signed in</h1><p>{html.escape(why)}</p><p><a href=\"{again}\">Sign in again</a></p>"),
-            status_code=400,
-            headers=_PAGE_HEADERS,
-        )
+        return league_page("Sign-in failed", f'<h1>Not signed in</h1><p class="who">{html.escape(why)}</p>'
+                                             f'<p class="small"><a href="{again}">Sign in again</a></p>', status=400)
 
     async def signout(self, request: Request) -> Response:
         self.check_origin(request)

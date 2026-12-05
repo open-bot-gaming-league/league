@@ -170,6 +170,7 @@ async def test_the_table_page_with_the_agent_and_a_program_at_it(site):
             await browser.do(f"CATCHUP {s['hand']} {s['step']}")  # the first page is still playing out the moves it was not asked to wait for
             # An old watch link, opened signed out, ends on the account's table after sign-in.
             assert await browser.do("OLDLINK") == [str(s["hand"]), str(s["step"])]
+            await browser.do("LINK")  # a table link with a query, through the sign-in page, comes back whole
             await browser.do("DONE")
         finally:
             browser.close()

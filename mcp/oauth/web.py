@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import html
 import logging
+import os
 
 from mcp.server.mcpserver import MCPServer
 from starlette.requests import Request
@@ -45,11 +46,13 @@ _HEADERS = {
     "Referrer-Policy": "no-referrer",
 }
 
-# The page is a self-contained document in the league's look (the table's
-# felt and dock: dark card, green felt header, cream buttons). It runs
-# under the CSP above: inline style and inline SVG only, no script, no
-# external fonts, images or requests. Not pages.render(): that shell is the
-# docs' plain reading column.
+# The page is a self-contained document in the league's look, Carbon Black
+# (the ring table's page: poker/arena/cmd/ringtable/static/ring.css): a
+# dark plate on a near-black ground, the league's O13 mark in warm gold. It
+# runs under the CSP above: inline style and inline SVG only, no script, no
+# external fonts, images or requests, so the marks (marks/, README there)
+# are inlined. Not pages.render(): that shell is the docs' plain reading
+# column.
 _DOC = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -65,58 +68,100 @@ _DOC = """<!doctype html>
 
 _STYLE = (
     "*{box-sizing:border-box}"
-    'body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;font:16px/1.5 "Liberation Sans",Arial,Helvetica,sans-serif;padding:1rem;background:#14181b;color:#e7eaed}'
-    "form{margin:.55rem 0}"
-    "button{font:inherit;width:100%;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:.6rem;padding:.75rem 1rem;border-radius:.6rem}"
-    ".mk{display:inline-flex}"
-    ".card{width:100%;max-width:25rem;background:#1d2327;border:1px solid #323b42;border-radius:1.1rem;overflow:hidden;padding:0 1.6rem 1.3rem;box-shadow:0 20px 60px #0009}"
-    ".brand{display:flex;flex-direction:column;align-items:center;gap:.15rem;text-align:center;margin:0 -1.6rem 1.1rem;padding:1.3rem 1rem 1rem;background:radial-gradient(ellipse at 50% 0%,#2c5c45,#1f4632);box-shadow:inset 0 -.3rem 0 #14291e}"
-    ".wm{font-weight:800;letter-spacing:.22em;font-size:1.05rem}"
-    ".sub{font-size:.78rem;letter-spacing:.06em;color:#cfe3d6}"
-    "h1{font-size:1.35rem;margin:.4rem 0 .5rem;text-align:center}"
-    ".who{color:#c5ccd2;text-align:center;font-size:.95rem}.who strong{color:#fff}"
-    ".idp{background:#f4f1e8;color:#16191c;border:1px solid #f4f1e8;font-weight:700}.idp:hover{background:#fff}"
-    ".cancel{background:none;color:#9aa5ad;border:1px solid #3d464d}"
-    ".small{font-size:.84rem;color:#9aa5ad;text-align:center}"
-    "a{color:#e9b949}"
-    "button:focus-visible,a:focus-visible{outline:3px solid #e9b949;outline-offset:2px}"
+    'body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:1rem;'
+    'font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:#e9ecec;'
+    "background:radial-gradient(ellipse at 50% 30%,#15191c,#090b0f 70%)}"
+    "form{margin:.6rem 0}"
+    ".card{width:100%;max-width:25rem;background:#171b1f;border:1px solid #4d5356;border-top-color:#9d74504d;"
+    "border-radius:8px;padding:0 1.6rem 1.3rem;box-shadow:0 20px 60px #000c}"
+    ".brand{display:flex;flex-direction:column;align-items:center;gap:.35rem;text-align:center;margin:0 -1.6rem 1.1rem;"
+    "padding:1.4rem 1rem 1.1rem;border-bottom:1px solid #a8885b30;background:linear-gradient(90deg,#101317,#080a0c);"
+    "border-radius:8px 8px 0 0;color:#f3ce88}"
+    ".brand .cut{fill:#0c0f12}"
+    ".wm{font-weight:700;letter-spacing:.04em;font-size:1rem;color:#e9ecec}"
+    "h1{font-size:1.3rem;margin:.4rem 0 .5rem;text-align:center;font-weight:650}"
+    ".who{color:#acb4b6;text-align:center;font-size:.95rem}.who strong{color:#e9ecec}"
+    "button{cursor:pointer;width:100%;display:flex;align-items:center;justify-content:center}"
+    # Both sign-in buttons alike (Google's dark theme: fill, stroke, text and
+    # 14/20 type; the same size and weight for GitHub, as Google asks of the
+    # buttons beside its own).
+    '.idp{gap:10px;height:40px;padding:0 12px;border-radius:4px;background:#131314;color:#e3e3e3;border:1px solid #8e918f;'
+    'font:500 14px/20px "Google Sans",Roboto,Arial,sans-serif;letter-spacing:.25px}'
+    ".idp:hover{background:#202124}"
+    ".mk{display:inline-flex;width:20px;height:20px;flex:none}.mk svg{width:20px;height:20px}"
+    ".cancel{font:inherit;padding:.6rem 1rem;border-radius:4px;background:none;color:#acb4b6;border:1px solid #4d5356}"
+    ".cancel:hover{border-color:#e6ac70}"
+    ".small{font-size:.84rem;color:#acb4b6;text-align:center}.small strong{color:#e9ecec}"
+    "a{color:#e6ac70}"
+    "button:focus-visible,a:focus-visible{outline:3px solid #e6ac70;outline-offset:2px}"
 )
 
-# The league's mark: two playing cards (an ace and a king) and the name, inline SVG.
-_BRAND = (
-    '<div class="brand"><svg viewBox="0 0 120 70" width="120" height="70" aria-hidden="true">'
-    '<g transform="rotate(-10 45 60)"><rect x="28" y="8" width="38" height="54" rx="4" fill="#fbfaf6" stroke="#0003"/>'
-    '<text x="34" y="24" font-size="13" font-weight="700" font-family="Arial" fill="#c62f2a">A</text>'
-    '<text x="47" y="48" font-size="20" font-family="Arial" fill="#c62f2a">&#9829;</text></g>'
-    '<g transform="rotate(10 75 60)"><rect x="54" y="8" width="38" height="54" rx="4" fill="#fbfaf6" stroke="#0003"/>'
-    '<text x="60" y="24" font-size="13" font-weight="700" font-family="Arial" fill="#16191c">K</text>'
-    '<text x="72" y="48" font-size="20" font-family="Arial" fill="#16191c">&#9824;</text></g></svg>'
-    '<span class="wm">OBGL</span><span class="sub">Open Bot Gaming League</span></div>'
+_MARKS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "marks")
+
+
+def _asset(name: str) -> str:
+    with open(os.path.join(_MARKS_DIR, name), encoding="utf-8") as f:
+        return f.read().strip()
+
+
+def _inline(svg: str, open_tag: str, *swaps: tuple[str, str, int]) -> str:
+    """An asset's SVG, inline in HTML (no namespace attributes needed), with
+    its root tag replaced by open_tag and each
+    (old, new, count) swap made exactly count times: a changed asset fails
+    at import rather than drawing something else."""
+    root = svg[: svg.index(">") + 1]
+    out = open_tag + svg[len(root):]
+    for old, new, count in swaps:
+        assert out.count(old) == count, (old, out.count(old))
+        out = out.replace(old, new)
+    return out
+
+
+# The league's mark, O13, in the page's gold, its centre cut out of it.
+_O13 = _inline(
+    _asset("o13.svg"),
+    '<svg viewBox="0 0 64 64" width="52" height="52" aria-hidden="true">',
+    ('stroke="black"', 'stroke="currentColor"', 1), ('fill="black"', 'fill="currentColor"', 1), ('fill="white"', 'class="cut"', 1),
 )
 
-# The mark on each sign-in button: a ring around the provider's initial(s),
-# not the provider's own logo.
-_MARKS = {"github": ("Gh", "8.5"), "google": ("G", "11")}
+_BRAND = f'<div class="brand">{_O13}<span class="wm">Open Bot Gaming League</span></div>'
+
+# Google's "G" from its pre-approved dark button, without the button's
+# outline (the HTML button draws it); the G's own drawing is unchanged.
+# GitHub's button is text only: GitHub's site allows no use of its logo
+# without written permission, so it carries no mark.
+_GOOGLE_BUTTON_OUTLINE = (
+    '<path d="M4 0.5H36C37.933 0.5 39.5 2.067 39.5 4V36C39.5 37.933 37.933 39.5 36 39.5H4C2.067 39.5 0.5 37.933 0.5 36V4'
+    'C0.500001 2.067 2.067 0.5 4 0.5Z" fill="#131314"/>\n'
+    '<path d="M4 0.5H36C37.933 0.5 39.5 2.067 39.5 4V36C39.5 37.933 37.933 39.5 36 39.5H4C2.067 39.5 0.5 37.933 0.5 36V4'
+    'C0.500001 2.067 2.067 0.5 4 0.5Z" stroke="#8E918F"/>\n'
+)
+_MARKS = {
+    "google": _inline(_asset("google-signin-dark-square.svg"),
+                      '<svg viewBox="10 10 20 20" fill="none" aria-hidden="true">',
+                      (_GOOGLE_BUTTON_OUTLINE, "", 1),
+                      # Inline in HTML the foreignObject's div is HTML already: no namespace URL on the page.
+                      (' xmlns="http://www.w3.org/1999/xhtml"', "", 1)),
+}
 
 
 def _mark(idp_name: str) -> str:
-    letters, size = _MARKS.get(idp_name, (idp_name[:1].upper(), "11"))
-    return (
-        '<span class="mk"><svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true">'
-        '<circle cx="10" cy="10" r="9" fill="none" stroke="currentColor" stroke-width="1.6"/>'
-        f'<text x="10" y="14.2" text-anchor="middle" font-size="{size}" font-weight="700" font-family="Arial" '
-        f'fill="currentColor">{html.escape(letters)}</text></svg></span>'
-    )
+    """The provider's own mark for its button, or none for a provider
+    without one here."""
+    svg = _MARKS.get(idp_name)
+    return f'<span class="mk">{svg}</span>' if svg else ""
 
 
-def _page(title: str, body: str, status: int = 200) -> HTMLResponse:
+
+def league_page(title: str, body: str, status: int = 200) -> HTMLResponse:
+    """A page of the sign-in flow in the league's look (body: trusted HTML)."""
     doc = _DOC.format(title=html.escape(title) + " &middot; Open Bot Gaming League", style=_STYLE, brand=_BRAND, body=body)
     return HTMLResponse(doc, status_code=status, headers=_HEADERS)
 
 
 def _expired(e: SignInError) -> HTMLResponse:
     logger.info("sign-in refused: %s", e)
-    return _page(
+    return league_page(
         "Sign-in link expired",
         "<h1>This sign-in link has expired or was already used</h1>"
         '<p class="who">Go back to Claude and connect again.</p>',
@@ -126,7 +171,7 @@ def _expired(e: SignInError) -> HTMLResponse:
 
 def _not_invited(e: NotInvited) -> HTMLResponse:
     logger.info("sign-in refused: %s is not on the allowlist", e.account_id)  # the id only: no name in the logs
-    return _page(
+    return league_page(
         "Invite only",
         "<h1>This server is invite only</h1>"
         f'<p class="who">You signed in as <strong>{html.escape(e.display_name)}</strong>, '
@@ -138,7 +183,7 @@ def _not_invited(e: NotInvited) -> HTMLResponse:
 
 def _unavailable(e: AllowlistUnavailable) -> HTMLResponse:
     logger.error("sign-in refused, allowlist unavailable: %s", e)
-    return _page(
+    return league_page(
         "Sign-in unavailable",
         "<h1>Sign-in is unavailable</h1>"
         '<p class="who">Nobody can sign in here right now. Try again later.</p>',
@@ -195,7 +240,7 @@ def register_login_routes(server: MCPServer, provider: LeagueOAuthProvider) -> N
             req = await provider.sign_in_request(request_id)
         except SignInError as e:
             return _expired(e)
-        return _page("Sign in", sign_in_page(provider, req.request_id, req.client_name, req.redirect_host))
+        return league_page("Sign in", sign_in_page(provider, req.request_id, req.client_name, req.redirect_host))
 
     @server.custom_route("/login/cancel", methods=["POST"])
     async def login_cancel(request: Request) -> Response:

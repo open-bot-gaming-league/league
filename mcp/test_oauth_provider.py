@@ -20,7 +20,7 @@ import pytest_asyncio
 
 import oauth_testing as ot
 import server as server_module
-from oauth import OAuthConfig
+from oauth import OAuthConfig, web
 from oauth.idp import UpstreamIdentity, github, idps_from_env
 from oauth.provider import PENDING_TTL, LeagueOAuthProvider, SignInError
 from oauth.store import FileStore, FirestoreStore, MemoryStore, store_from_env
@@ -211,8 +211,10 @@ async def test_sign_in_page(http):
         'By continuing you agree to the <a href="/docs/terms" target=_blank rel=noopener>Terms of Service</a>'
         ' and <a href="/docs/privacy" target=_blank rel=noopener>Privacy Policy</a>.'
     ) in page.text
-    # Only GitHub is configured in this fixture: no Google button.
-    assert "Google" not in page.text
+    # Only GitHub is configured in this fixture: no Google button, and
+    # GitHub's is text only (no mark without GitHub's permission).
+    assert "/login/google" not in page.text and "Continue with Google" not in page.text
+    assert web._MARKS["google"] not in page.text and "<svg" not in page.text.split("/login/github", 1)[1].split("</button>", 1)[0]
     assert page.headers["x-frame-options"] == "DENY"
     # The page's look is inline style and inline SVG only: the CSP stays as strict as it was.
     assert page.headers["content-security-policy"] == (
