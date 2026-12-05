@@ -1,6 +1,8 @@
 """A headless-browser check that the ring table page (poker/arena/cmd/ringtable/static)
 goes to sleep: it stops asking for hands when its tab is hidden or nobody has touched it,
 shows the pause screen, stays asleep when the tab comes back, and Resume starts it again.
+At a table the person plays, it looks for moves made elsewhere (the user's agent) only awake,
+and such a move keeps it awake.
 Run by mcp/test_ring_browser.py; not shipped.
 
     <python with playwright> ring_browser_check.py
@@ -69,6 +71,8 @@ class Fake(BaseHTTPRequestHandler):
     hands = {}
     you = {}
     acts = []
+    mine = None  # the table the person last opened to play: api/info's mine
+    moved = 0  # moves made elsewhere (the user's agent) at the person's decision: each one a new step
 
     def log_message(self, *args):
         pass
@@ -84,12 +88,16 @@ class Fake(BaseHTTPRequestHandler):
     def do_GET(self):
         path, _, query = self.path.partition("?")
         if path == "/api/info":
-            return self.send(200, {"seats": 6, "smallBlind": 50, "bigBlind": 100, "buyIn": 20000, "hands": 100000, "pool": NAMES})
+            info = {"seats": 6, "smallBlind": 50, "bigBlind": 100, "buyIn": 20000, "hands": 100000, "pool": NAMES}
+            return self.send(200, {**info, **({"mine": Fake.mine} if Fake.mine else {})})
         if path == "/api/state":
             t = query.removeprefix("table=")
             if t not in self.hands:
                 return self.send(404, {"error": "no table"})
-            return self.send(200, state(t, self.hands[t], self.you.get(t), decide=True))
+            s = state(t, self.hands[t], self.you.get(t), decide=True)
+            if s.get("legal"):
+                s["step"] += Fake.moved
+            return self.send(200, s)
         name = "index.html" if path == "/" else path.lstrip("/")
         full = os.path.normpath(os.path.join(STATIC, name))
         if not full.startswith(os.path.normpath(STATIC) + os.sep) or not os.path.isfile(full):
@@ -102,6 +110,8 @@ class Fake(BaseHTTPRequestHandler):
             t = "t%d" % (len(self.hands) + 1)
             self.hands[t] = 0
             self.you[t] = 0 if body.get("play") else None
+            if body.get("play"):
+                Fake.mine = t
             return self.send(200, state(t, 0, self.you[t]))
         if self.path == "/api/next":
             t = body.get("table")
@@ -154,6 +164,16 @@ def main():
             while time.monotonic() < deadline:
                 page.mouse.move(300 + int(time.monotonic() * 10) % 200, 300)
                 page.wait_for_timeout(500)
+
+        def wait_nudged(cond, seconds, what):
+            """wait(), with input every half second, so the page does not fall asleep meanwhile."""
+            deadline = time.monotonic() + seconds
+            while time.monotonic() < deadline:
+                if cond():
+                    return
+                page.mouse.move(300 + int(time.monotonic() * 10) % 200, 300)
+                page.wait_for_timeout(500)
+            raise AssertionError(what)
 
         def hide(hidden):
             page.evaluate(
@@ -214,7 +234,7 @@ def main():
             page.locator("#resume").click()
             wait(lambda: hands_asked() > n, 1.5, "no hand asked for within 1.5 s of Resume")
 
-        @step("PAUSED: a page paused by hand does not also fall asleep")
+        @step("PAUSED: at a table only watched, a page paused by hand does not also fall asleep")
         def _():
             page.locator("#pause").click()
             page.wait_for_timeout((IDLE + 2) * 1000)
@@ -263,6 +283,56 @@ def main():
             page.keyboard.press("f")
             wait(lambda: len(Fake.acts) == n + 1, 2, "F sent no move awake: the step cannot see the guard")
             assert Fake.acts[-1].get("kind") == "fold", Fake.acts[-1]
+
+        @step("AGENT: at a table played, asleep asks nothing; awake, a move made elsewhere is shown and keeps it awake")
+        def _():
+            page.goto(base + "#idle=%d" % IDLE)  # LIMITS left the page without #idle
+            page.reload()
+            wait(lambda: page.evaluate("() => !!window.ring"), 5, "no window.ring")
+            page.locator("#play").click()  # a new table to play: hand 1 stops at the person's decision
+            wait(lambda: page.locator("#actions button[data-key=F]").count() == 1, 5, "not at the person's decision")
+            hide(True)
+            wait(asleep, 1, "no pause screen within 1 s of the tab going to the background")
+            hide(False)
+            quiet(3)  # the page looks for moves made elsewhere every 2 s, but not asleep
+            page.locator("#resume").click()
+            wait(lambda: not asleep(), 1, "still asleep after Resume")
+            n = len(requests)
+            until = time.time() + IDLE + 3
+            while time.time() < until:  # no input; the agent moves every second
+                Fake.moved += 1
+                page.wait_for_timeout(1000)
+                assert not asleep(), "asleep while the agent was moving"
+            assert sum("/api/state" in u for u in requests[n:]) >= 2, "the page did not look for moves made elsewhere"
+            wait(asleep, IDLE + 3, "awake after the agent stopped and nobody touched the page")
+
+        @step("PAUSED-PLAYED: at a table played, a page paused by hand still sleeps, asks nothing asleep, and wakes still paused")
+        def _():
+            page.locator("#resume").click()
+            wait(lambda: not asleep(), 1, "still asleep after Resume")
+            page.locator("#pause").click()
+            hide(True)
+            wait(asleep, 1, "a paused page at a table played did not sleep with its tab in the background")
+            hide(False)
+            quiet(3)  # awake and paused, it would look for moves made elsewhere every 2 s
+            page.locator("#resume").click()
+            wait(lambda: not asleep(), 1, "still asleep after Resume")
+            assert page.locator("#pause").text_content() == "Play", "Resume took the pause off"
+            page.locator("#pause").click()
+
+        @step("REPLACED: a page whose table is replaced elsewhere follows the user's new table and deals its first hand")
+        def _():
+            old = page.evaluate("() => localStorage.getItem('ringtable')")
+            t = "t%d" % (len(Fake.hands) + 1)  # what the user's agent opening a new table does: the old one closes
+            Fake.hands[t], Fake.you[t], Fake.mine = 0, 0, t
+            del Fake.hands[old]
+            n = len(errors)
+            wait_nudged(lambda: Fake.hands[t] >= 1, 6, "the page did not deal the user's new table")
+            assert page.evaluate("() => localStorage.getItem('ringtable')") == t
+            # Chrome logs the old table's 404, which is how the page learns it has gone; nothing else may be logged.
+            seen = errors[n:]
+            assert all("status of 404" in e for e in seen), seen
+            del errors[n:]
 
         for name, fn in steps:
             try:

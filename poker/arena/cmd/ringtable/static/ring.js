@@ -321,14 +321,15 @@ function idle() {
 async function send(path, body) {                // a request that moves the table on; its state is queued
   if (asking || asleep) return;                   // asleep, nothing moves the table: not a key, a click or a focused button
   asking = true; ui();
+  let other = null;                               // the table to go on at, if this one has gone
   try {
     take(await call('POST', path, { table: tableId, ...body }));
   } catch (e) {
     if (e.status === 409) take(await call('GET', 'api/state?table=' + tableId));   // another page moved it on
-    else if (e.status === 404) show(await newTable(playing()));
+    else if (e.status === 404) other = (playing() && await mine()) || await newTable(playing());
     else { console.error(e); paused = true; showPaused(); $('turn').textContent = e.message; }
   } finally { asking = false; }
-  ui();
+  if (other) adopt(other); else ui();
 }
 function take(s) {
   st = s;
@@ -336,20 +337,46 @@ function take(s) {
   if (s.done) $('hand-label').textContent = `Table ended after ${s.hand} hands`;
 }
 function showHand(n) { $('hand-label').innerHTML = `Hand <b id="hand-number">${n || '\u2013'}</b>`; }
+// At a table with a person, the page also looks for moves made elsewhere: the user's agent plays the same
+// seat. While it waits at the person's decision, or is paused between hands, it asks for the table's state
+// every POLL ms and plays out anything new, which counts as activity: a page whose user's agent is playing
+// does not fall asleep. Asleep, it asks nothing. If the table is gone, it follows the user's current one.
+const POLL = 2000;
+async function poll() {
+  if (asleep || !playing() || asking || switching || M.busy || !(st.legal || st.over && paused)) return;
+  let s = null;
+  try { s = await call('GET', 'api/state?table=' + tableId); } catch (e) {
+    if (e.status !== 404) return;
+    try { s = await mine(); } catch { return; }   // the next poll tries again
+    if (s && !asleep && !asking && !switching) adopt(s);
+    return;
+  }
+  if (asleep || asking || switching || M.busy || s.table !== tableId) return;
+  if (s.hand !== st.hand || s.step !== st.step || s.over !== st.over) { lastActive = Date.now(); take(s); ui(); }
+}
+async function mine() {                           // the user's table to play at, if they have one
+  const id = (await call('GET', 'api/info')).mine;
+  if (!id) return null;
+  try { return await call('GET', 'api/state?table=' + id); } catch (e) { if (e.status === 404) return null; throw e; }
+}
+// Another table in place of this one (the user, or their agent, opened a new one): shown as it stands, and
+// dealt on from there as any table is, unless paused or asleep. Shown alone, a table between hands would wait.
+function adopt(s) { show(s); ask(); }
 function ask() { if (!paused && !asleep && !asking && !switching && st && st.over && !st.done && !M.busy) send('api/next', { hand: st.hand }); }
 function act(move) { send('api/act', { hand: st.hand, step: st.step, ...move }); }
 function showPaused() { $('pause').textContent = paused ? 'Play' : 'Pause'; document.body.classList.toggle('paused', paused || asleep); }
 function togglePause() { if (asleep) { resume(); return; } paused = !paused; showPaused(); if (!paused) ask(); }
 
-// Asleep: no requests at all, a pause screen over the table, until Resume. A page paused by hand asks
-// nothing either, so it does not also fall asleep.
+// Asleep: no requests at all, a pause screen over the table, until Resume. A page paused by hand at a table
+// only watched asks nothing either, so it does not also fall asleep; at a table the person plays it still
+// looks for moves made elsewhere, so it sleeps as an unpaused page does, and wakes still paused.
 let asleep = false, lastActive = Date.now();
 const idleMs = () => 1000 * (IDLE_SET || (playing() ? 300 : 1800));
 window.ring = { get asleep() { return asleep; }, idleMs };   // for the browser check
 // Under the pause screen the page is inert: Tab cannot reach a control there, so nothing under it is clicked.
 const inert = on => { for (const el of document.querySelectorAll('body > header, body > main')) el.inert = on; };
 function sleep(why) {
-  if (asleep || paused) return;
+  if (asleep || paused && !playing()) return;
   asleep = true;
   inert(true);
   $('asleep-why').textContent = why;
@@ -531,6 +558,7 @@ async function newTable(play) {
 function show(s) {                                // a table as it stands: its seats, and a hand in play from its deal
   clearHand();
   st = s;
+  tableId = s.table; localStorage.setItem('ringtable', tableId);
   document.body.classList.toggle('playing', playing());
   $('note').textContent = playing()
     ? 'You sit at the bottom; the other five seats are bots. You see your own cards, and the others\u2019 only at a showdown. A seat with no chips buys in again for 200 bb.'
@@ -569,7 +597,7 @@ async function boot() {
   if (tableId) {
     try { s = await call('GET', 'api/state?table=' + tableId); } catch (e) { if (e.status !== 404) throw e; }
   }
-  show(s || await newTable(false));
+  show(s || await mine() || await newTable(false));
   $('pause').onclick = togglePause;
   $('play').onclick = () => open(true);
   $('watch').onclick = () => open(false);
@@ -582,6 +610,7 @@ async function boot() {
   addEventListener('keydown', onKey);
   $('resume').onclick = resume;
   setInterval(idleCheck, 1000);
+  setInterval(poll, POLL);
   if (document.hidden) sleep('This tab was in the background.');
   ask();
 }
