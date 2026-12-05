@@ -15,7 +15,8 @@ on stdout ("OK ..." or "FAIL ..."):
                      the chip, clamped), and the keys 1-6, arrows, Shift+arrows and PageUp/PageDown move the size
                      and the Raise button follows, without sending anything; R sends it: the table logs a bet
                      to exactly the chips shown, and remembers the size as a unit
-    KEYS             F folds, C checks or calls, N deals the next hand, Enter bets the shown size (and deals
+    KEYS             F folds (pressed while the page's look for moves made elsewhere is out: it goes after
+                     it, unless the page fell asleep meanwhile), C checks or calls, N deals the next hand, Enter bets the shown size (and deals
                      when the hand is over); A no longer goes all-in
     MEMORY           the size bet in a spot comes back in that spot in later hands (preflop, as 4x), a
                      remembered pot fraction in the postflop bet spot, and a spot's memory is its own
@@ -555,7 +556,49 @@ def main():
                 elif cmd[0] == "KEYS":
                     st = advance_to(page, lambda s: bool(s["legal"].get("fold")))
                     blur(page)
-                    mine = logged_bet(page, st, lambda: page.keyboard.press("f"))
+                    # F pressed while the page's look for moves made elsewhere is out: the fold waits for that
+                    # answer and then goes (it used to be dropped: the look holds the page's one request).
+                    held = []
+                    page.route("**/table/api/state?since=*", lambda route: held.append(route))
+
+                    def look_held():                                # a look out and held (perhaps one already)
+                        for _ in range(100):
+                            if held:
+                                return
+                            page.wait_for_timeout(100)
+                        raise AssertionError("the page did not look for moves made elsewhere within 10 s")
+
+                    def release():
+                        while held:
+                            held.pop(0).continue_()
+
+                    # ... but not if the page fell asleep meanwhile: asleep at the answer, or asleep and woken again
+                    for wake in (False, True):
+                        look_held()
+                        blur(page)                                  # (Resume keeps the focus: F there is its own key)
+                        page.keyboard.press("f")
+                        set_hidden(page, True)
+                        set_hidden(page, False)
+                        if wake:
+                            page.locator("#resume").click()
+                            page.wait_for_function("() => !window.table.asleep")
+                        release()
+                        page.wait_for_timeout(800)
+                        assert page.evaluate("() => window.table.st.events.length") == st["step"], f"a fold pressed before a sleep was sent (woken: {wake})"
+                        if not wake:
+                            page.locator("#resume").click()
+                            page.wait_for_function("() => !window.table.asleep")
+                            look_held()                             # Resume looks at once: let that look answer
+                            release()
+                        settle(page)
+                    blur(page)
+                    look_held()
+                    page.keyboard.press("f")
+                    page.wait_for_timeout(300)
+                    assert page.evaluate("() => window.table.st.events.length") == st["step"], "the fold went before the look's answer"
+                    release()                                       # the look's answer, then no more holding
+                    page.unroute("**/table/api/state?since=*")
+                    mine = logged_bet(page, st, lambda: None)
                     assert mine["seat"] == "you" and mine["kind"] == "fold", mine
                     assert page.evaluate("() => window.table.st.over"), "F did not fold"
                     assert "folded" in check_outcome(page), "a fold's outcome line should say so"

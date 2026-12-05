@@ -210,6 +210,13 @@ def site(request, serve_asgi, free_port):
 
 
 @pytest.fixture(params=["memory", "firestore"])
+def site_on(request, serve_asgi, free_port):
+    """`site` in front of a given Go table, for a test that needs no live
+    one: `with site_on(table_url) as site`."""
+    return lambda table_url: _site(serve_asgi, free_port, _site_store(request.param), table_url=table_url)
+
+
+@pytest.fixture(params=["memory", "firestore"])
 def bot_site(request, serve_asgi, free_port):
     """`site` with bot submissions on: call it with the Bots maker, as a
     context manager: `with bot_site(lambda base, store: Bots(...)) as site`

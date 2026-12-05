@@ -520,7 +520,16 @@ function load(s) {
   receive(s);
 }
 // One request at a time, and none while the table is still moving.
+const decisionAt = () => st ? [st.session, st.hand, st.step, st.over].join(':') : '';
 async function send(fn, whole) {
+  // A look for moves made elsewhere (poll) holds `net` while it is out, with the dock still live: a move made
+  // then waits for it and goes after, rather than being dropped. It is for the decision it was pressed at: if
+  // the table moved meanwhile, or the page fell asleep (even if it woke again), it is not sent.
+  if (pollOut && !M.busy) {
+    const at = decisionAt(), nap = naps;
+    await pollOut;
+    if (asleep || naps !== nap || decisionAt() !== at) return;
+  }
   if (net || M.busy) return;
   net = true; $('error').textContent = ''; ui();
   skipAnswer = false;
@@ -740,14 +749,14 @@ function schedulePoll() {
   pollTimer = setTimeout(poll, replayOn() ? POLL.replay : someoneElse() ? POLL.busy : POLL.quiet);
 }
 // Asleep: no polling at all, a pause screen over the table, until Resume.
-let asleep = false, lastActive = Date.now(), idleTimer = null;
+let asleep = false, naps = 0, lastActive = Date.now(), idleTimer = null;   // naps: times fallen asleep
 function idleCheck() {
   if (net || M.busy) lastActive = Date.now();     // the table is still showing what came in: that is activity
   else if (Date.now() - lastActive >= IDLE_MS) sleep('Nothing has happened here for a while.');
 }
 function sleep(why) {
   if (asleep || !league) return;
-  asleep = true;
+  asleep = true; naps++;
   clearTimeout(pollTimer); clearInterval(idleTimer); idleTimer = null;
   $('asleep-why').textContent = why;
   $('asleep').hidden = false; $('resume').focus();
@@ -761,17 +770,20 @@ function resume() {                               // one fetch of the state, the
 $('resume').onclick = resume;
 for (const ev of ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart']) addEventListener(ev, () => { lastActive = Date.now(); }, { capture: true, passive: true });
 document.addEventListener('visibilitychange', () => { if (document.hidden) sleep('This tab was in the background.'); });
+let pollOut = null;                               // the look out now (poll), until its answer is taken in
 async function poll() {
   // Replaying, the page asks while the table still moves (what it gets is queued behind), once what is
   // waiting runs low; otherwise only once the table has shown the last answer.
   if (net || (M.busy && !replayOn()) || queued.size >= 3) { schedulePoll(); return; }
   net = true;
+  let done; pollOut = new Promise(r => { done = r; });
   try {
     const s = await call('GET', `api/state?since=${lastQueued}`);
     net = false;
     if (s.session !== st.session) { queued.clear(); load(await call('GET', 'api/state')); ui(); schedulePoll(); return; }   // reset elsewhere
     take(s);
   } catch (err) { net = false; $('error').textContent = err.message; }
+  finally { pollOut = null; done(); }
   ui(); schedulePoll();
 }
 

@@ -15,6 +15,8 @@ import base64
 import json
 import os
 import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -405,25 +407,54 @@ async def test_a_hand_made_signin_cookie_is_refused_or_sent_to_the_table(site):
         assert "obgl_table_at" in r.cookies
 
 
+class _InfoTable(BaseHTTPRequestHandler):
+    """A Go table that answers api/info only: what the league's api/info
+    asks of it before adding who is signed in."""
+
+    def do_GET(self):  # noqa: N802
+        body = json.dumps({"smallBlind": 50, "bigBlind": 100}).encode() if self.path == "/api/info" else b"{}"
+        self.send_response(200 if self.path == "/api/info" else 404)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture
+def info_table():
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), _InfoTable)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    yield f"http://127.0.0.1:{httpd.server_address[1]}/"
+    httpd.shutdown()
+    thread.join(timeout=5)
+    httpd.server_close()
+
+
 @pytest.mark.asyncio
-async def test_the_browser_stays_signed_in_through_a_refresh_and_signs_out(site):
-    async with site.browser(USER_A) as browser:
-        assert (await browser.get("/table/api/info")).json()["league"]["account"]["name"] == "alice"
-        old_refresh = browser.cookies.get("obgl_table_rt")
-        # The access token runs out (here: is gone): the refresh token signs the
-        # browser in again, as the same account, and both cookies rotate.
-        browser.cookies.set("obgl_table_at", "obgl_at_expired", domain="127.0.0.1", path="/table")
-        r = await browser.get("/table/api/info")
-        assert r.json()["league"]["account"]["name"] == "alice"
-        assert "obgl_table_at=" in r.headers.get("set-cookie", "")
-        assert browser.cookies.get("obgl_table_rt") != old_refresh
-        # Sign out: the tokens are revoked and the cookies cleared.
-        tokens = (browser.cookies.get("obgl_table_at"), browser.cookies.get("obgl_table_rt"))
-        assert (await browser.post("/table/signout", json={})).status_code == 200
-        assert (await browser.get("/table/api/info")).json()["league"]["account"] is None
-        browser.cookies.set("obgl_table_at", tokens[0], domain="127.0.0.1", path="/table")
-        browser.cookies.set("obgl_table_rt", tokens[1], domain="127.0.0.1", path="/table")
-        assert (await browser.get("/table/api/info")).json()["league"]["account"] is None
+async def test_the_browser_stays_signed_in_through_a_refresh_and_signs_out(site_on, info_table):
+    # Its own table for api/info, so it runs with or without a live one.
+    with site_on(info_table) as site:
+        async with site.browser(USER_A) as browser:
+            assert (await browser.get("/table/api/info")).json()["league"]["account"]["name"] == "alice"
+            old_refresh = browser.cookies.get("obgl_table_rt")
+            # The access token runs out (here: is gone): the refresh token signs the
+            # browser in again, as the same account, and both cookies rotate.
+            browser.cookies.set("obgl_table_at", "obgl_at_expired", domain="127.0.0.1", path="/table")
+            r = await browser.get("/table/api/info")
+            assert r.json()["league"]["account"]["name"] == "alice"
+            assert "obgl_table_at=" in r.headers.get("set-cookie", "")
+            assert browser.cookies.get("obgl_table_rt") != old_refresh
+            # Sign out: the tokens are revoked and the cookies cleared.
+            tokens = (browser.cookies.get("obgl_table_at"), browser.cookies.get("obgl_table_rt"))
+            assert (await browser.post("/table/signout", json={})).status_code == 200
+            assert (await browser.get("/table/api/info")).json()["league"]["account"] is None
+            browser.cookies.set("obgl_table_at", tokens[0], domain="127.0.0.1", path="/table")
+            browser.cookies.set("obgl_table_rt", tokens[1], domain="127.0.0.1", path="/table")
+            assert (await browser.get("/table/api/info")).json()["league"]["account"] is None
 
 
 def test_every_file_the_page_imports_is_served():
