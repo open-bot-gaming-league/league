@@ -351,6 +351,8 @@ document fields `record` and, on some, `expires_at`):
 | `oauth_account-bots` | the account id | by id |
 | `oauth_bot-submissions` | the submission id | scan for `record.account` equal to the account id |
 | `oauth_access`, `oauth_refresh`, `oauth_codes` | sha256 of the token (not reversible) | scan each for `record.subject` equal to the account id |
+| `oauth_account-sessions` | the account id | by id |
+| `oauth_sessions`, `oauth_session-secrets` | the session id | scan each for `record.owner` equal to the account id |
 
 `oauth_clients`, `oauth_pending` and `oauth_finalize-queue` hold no account id and are left alone.
 
@@ -376,6 +378,13 @@ account under the same id.
 The account's submitted bots' files are in Cloud Storage, not Firestore:
 the script prints the `gcloud storage rm` that removes them
 (`BOT-STORAGE.md`, "Deleting an account"); run it too.
+
+Its sessions' hand logs are in the hand-log bucket, under
+`sessions/<session id>/`: the script prints the `gcloud storage rm -r` that
+removes them, one prefix per session it found (`--hands-bucket`, or
+`OBGL_SESSION_HANDS_BUCKET`); run it too. The bucket's lifecycle rule
+would delete them after 14 days anyway; a deletion asked for should not
+wait for it.
 
 Not covered: the hands. They are in the game server's `hands.jsonl` on
 the container's disk (Session state, above), which nothing prunes by

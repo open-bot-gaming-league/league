@@ -31,6 +31,12 @@ with a durable backend, across restarts) is a JSON object filed under a
     account-badges    the badges an account's ranked tables earned, by account id (mcp/badges.py)
     signin-allowlist  the accounts that may sign in, when the allowlist is on (one record, key "list";
                       oauth/allowlist.py)
+    session-secrets   a queued session's secret and plan sha, by session id: read only by the
+                      session worker, to check the session's messages
+    sessions          a session's index: owner, state, plan, its tables' latest records, its
+                      hand-log chunks filed, result, by session id
+    account-sessions  an account's session ids, newest first, by account id
+    (the last three: made by SessionQueue; filed into by session_worker.py, read by session_store.py)
 
 Bearer secrets (codes, tokens) are filed by their sha256, never in the
 clear, so a copy of the store is not a copy of anyone's tokens. (Registered
@@ -69,6 +75,7 @@ KINDS = (
     "ranked-tables", "account-ranked", "ranked-queue",
     "account-badges",
     "signin-allowlist",
+    "session-secrets", "sessions", "account-sessions",
 )
 
 Record = dict[str, Any]

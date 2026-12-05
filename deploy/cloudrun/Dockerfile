@@ -46,6 +46,8 @@ RUN go build -o /out/botcheck ./cmd/botcheck
 # rankedtable plays a ranked table (mcp/ranked.py's runner runs it).
 RUN go build -o /out/rankedtable ./cmd/rankedtable
 RUN go build -o /out/ringtable ./cmd/ringtable
+# sessionplan draws a session's plan for the server (mcp/session_queue.py).
+RUN go build -o /out/sessionplan ./session/cmd/sessionplan
 
 # ---- stage 1c: the house bots as wasm guests, for ranked tables ----------
 # (poker/arena/guests: the starters, and the house guest Turtle and Ox
@@ -87,8 +89,12 @@ COPY mcp/bots.py mcp/bot_web.py mcp/bot_files.py mcp/bot_files_gcs.py ./mcp/
 # The session pages (mcp/session_web.py): off unless OBGL_SESSIONS_DIR is
 # set, and no deploy sets it; the server imports them either way.
 COPY mcp/session_dir.py mcp/session_web.py ./mcp/
+# Queuing sessions for the session job (mcp/session_queue.py): off unless
+# OBGL_SESSION_PLANS_TOPIC is set; the server imports it either way.
+COPY mcp/session_queue.py ./mcp/
 COPY mcp/sessions/ ./mcp/sessions/
 COPY --from=arenabuilder /out/botcheck ./arena/bin/botcheck
+COPY --from=arenabuilder /out/sessionplan ./arena/bin/sessionplan
 # Checking submissions (mcp/finalize.py): the same image, run as the Cloud
 # Run job `python ./mcp/finalize.py run`, which the service starts
 # (mcp/jobs.py). Ranked tables (mcp/ranked.py; RANKED-TABLES.md): queued
@@ -162,6 +168,10 @@ ENV OBGL_AUTH_STORE=firestore
 # (OBGL_BOT_STORE=gcs:<bucket>) is the deploy's to set, and until it does
 # the submission API answers 503.
 ENV OBGL_BOTCHECK=/app/arena/bin/botcheck
+# Sessions: how the server draws a plan. Where plans go
+# (OBGL_SESSION_PLANS_TOPIC) and the job it starts (OBGL_SESSION_JOB) are
+# the deploy's to set; until they are, no session is queued.
+ENV OBGL_SESSIONPLAN=/app/arena/bin/sessionplan
 # Ranked tables: what the runner plays them with. Where the records go
 # (OBGL_RECORDS, also the table's -records) and where the bots' files are
 # (OBGL_BOT_FILES_DIR) are the deploy's: RANKED-TABLES.md. The house bots'

@@ -29,11 +29,20 @@ def test_version_returns_the_sha_from_the_environment(monkeypatch):
     r = _get_version(monkeypatch, SHA)
     assert r.status_code == 200
     assert r.headers["content-type"].startswith("application/json")
-    assert r.json() == {"sha": SHA, "signin_allowlist": False}
+    assert r.json() == {"sha": SHA, "signin_allowlist": False, "session_queue": False}
 
 
 def test_version_says_unknown_when_nobody_set_it(monkeypatch):
     for unset in (None, ""):
         r = _get_version(monkeypatch, unset)
         assert r.status_code == 200
-        assert r.json() == {"sha": "unknown", "signin_allowlist": False}
+        assert r.json() == {"sha": "unknown", "signin_allowlist": False, "session_queue": False}
+
+
+def test_version_says_whether_sessions_are_queued_here():
+    from oauth.store import MemoryStore
+    from session_queue import SessionQueue
+
+    q = SessionQueue(MemoryStore(), planner=lambda r: b"", publisher=None)
+    app = server_module.build_server("http://127.0.0.1:1/", session_queue=q).streamable_http_app()
+    assert TestClient(app).get("/version").json()["session_queue"] is True

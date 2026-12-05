@@ -1,0 +1,268 @@
+"""session_queue.py: queue a session for the session job.
+
+SessionQueue.add() draws the session's plan with the Go sessionplan
+command (poker/arena/session/cmd/sessionplan), so the plan is drawn by the
+same code the job checks it with and its sha is the sha of Go's own bytes.
+It then files, in one store transaction,
+
+    store "session-secrets"   {secret, plan_sha, owner}: read only by the
+                              session worker, to check the session's messages
+    store "sessions"          the session's index, {owner, state "queued",
+                              plan, plan_sha, queued_at}
+    store "account-sessions"  the owner's session ids, newest first
+
+publishes the plan message to the plans topic, and starts one execution
+of the session job (jobs.py). The plan message is one JSON object,
+
+    {"v": 1, "plan": <the plan>, "secret": "<64 hex>",
+     "modules": {"<module sha>": "gs://..."}, "data": {"<data sha>": "gs://.../"}}
+
+with the attributes session and plan_sha. The job pulls it, checks the
+plan's sha against plan_sha and each file it fetches against its sha,
+plays the session and publishes what it played (session_worker.py reads
+it). If Pub/Sub refuses the plan message, the session is marked failed
+(unless a run has already filed into it) and add() raises; if the publish
+ends without an answer (a timeout, a lost connection, a 429, a 5xx),
+whether it was published is not known, so the session stays queued and the
+job is started: a run plays it, or the sweep gives it up. If the job cannot be
+started, that is logged and the session stays queued for the next
+execution, which takes any plan waiting.
+
+The env (queue_from_env):
+
+    OBGL_SESSION_PLANS_TOPIC  projects/<project>/topics/<topic>: plans go there.
+                              Unset: no sessions are queued here.
+    OBGL_SESSIONPLAN          the sessionplan binary (the image sets it)
+    OBGL_SESSION_JOB          the session job, started once a session is
+                              queued (projects/.../locations/.../jobs/...).
+                              Unset: nothing is started here; a job started
+                              another way takes the plan.
+    PUBSUB_EMULATOR_HOST      host:port of a Pub/Sub emulator: publish there,
+                              with no credentials
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import os
+import re
+import secrets
+import subprocess
+import time
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any, Protocol
+
+import anyio.to_thread
+
+import jobs
+from oauth.store import AuthStore
+
+log = logging.getLogger("obgl.sessions")
+
+SECRETS, SESSIONS, ACCOUNTS = "session-secrets", "sessions", "account-sessions"
+TOPIC = re.compile(r"projects/[a-z][a-z0-9-]{4,28}[a-z0-9]/topics/[A-Za-z][A-Za-z0-9._~%+-]{2,254}")
+SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")  # as sessionplan and session_dir have it
+SHA = re.compile(r"[0-9a-f]{64}")
+GS = re.compile(r"gs://[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]/\S*")
+
+
+class QueueError(ValueError):
+    """A session add() refuses: the id is taken, or a seat is not one the job could fetch."""
+
+
+class Refused(RuntimeError):
+    """Pub/Sub answered and did not take the message: it was not published.
+    Any other failure to publish leaves it unknown whether it was."""
+
+
+@dataclass(frozen=True)
+class Seat:
+    """A bot for a session: its name at the table, its module's sha and
+    where the job fetches it, and its data's (DataSHA) and the prefix it is
+    under, if it has data."""
+
+    name: str
+    module_sha: str
+    module_url: str
+    data_sha: str = ""
+    data_url: str = ""
+
+    def entrant(self) -> dict:
+        e = {"name": self.name, "module_sha": self.module_sha}
+        return e | ({"data_sha": self.data_sha} if self.data_sha else {})
+
+
+class Publisher(Protocol):
+    def publish(self, data: bytes, attributes: Mapping[str, str]) -> str:
+        """Publish one message; its id. Raises Refused if it was not
+        published, anything else if that is not known."""
+        ...
+
+
+Planner = Callable[[dict], bytes]  # a plan request -> the plan's JSON, as Go wrote it
+
+
+class GoPlanner:
+    """sessionplan: the request on stdin, the plan's JSON on stdout, 1 and
+    the reason on stderr for a request it refuses (QueueError); any other
+    ending is the command's own failure."""
+
+    def __init__(self, command: str, timeout: float = 30) -> None:
+        self.command, self.timeout = command, timeout
+
+    def __call__(self, request: dict) -> bytes:
+        done = subprocess.run([self.command], input=json.dumps(request).encode(), capture_output=True, timeout=self.timeout)
+        reason = done.stderr.decode(errors="replace").strip()
+        if done.returncode == 1 and reason:
+            raise QueueError(reason)
+        if done.returncode != 0 or not done.stdout:
+            raise RuntimeError(f"sessionplan failed (exit {done.returncode}): {reason[-500:]}")
+        return done.stdout
+
+
+class PubSubTopic:
+    """A Pub/Sub topic, published to over REST: the emulator at
+    PUBSUB_EMULATOR_HOST with no credentials, else Pub/Sub as this
+    process's own account (Application Default Credentials). One try, with
+    a timeout. A 4xx answer is Refused, but for a 429; a timeout, a lost
+    connection, a 429 or a 5xx leaves it unknown whether Pub/Sub took the
+    message."""
+
+    SCOPE = "https://www.googleapis.com/auth/pubsub"
+
+    def __init__(self, topic: str, emulator: str = "", session: Any = None, timeout: float = 10) -> None:
+        if not TOPIC.fullmatch(topic):
+            raise ValueError(f"a topic is projects/<project>/topics/<name>, got {topic!r}")
+        self.topic, self.timeout, self._session = topic, timeout, session
+        self.base = f"http://{emulator}/v1" if emulator else "https://pubsub.googleapis.com/v1"
+        if emulator and session is None:
+            import requests
+
+            self._session = requests.Session()
+
+    def _authorized(self):
+        if self._session is None:
+            import google.auth
+            from google.auth.transport.requests import AuthorizedSession
+
+            credentials, _ = google.auth.default(scopes=[self.SCOPE])
+            self._session = AuthorizedSession(credentials)
+        return self._session
+
+    def publish(self, data: bytes, attributes: Mapping[str, str]) -> str:
+        import base64
+
+        body = {"messages": [{"data": base64.b64encode(data).decode(), "attributes": dict(attributes)}]}
+        r = self._authorized().post(f"{self.base}/{self.topic}:publish", json=body, timeout=self.timeout)
+        if 400 <= r.status_code < 500 and r.status_code != 429:  # a 429 is backpressure: it may take the next one
+            raise Refused(f"publish to {self.topic}: HTTP {r.status_code}: {r.text[:500]}")
+        if not 200 <= r.status_code < 300:
+            raise RuntimeError(f"publish to {self.topic}: HTTP {r.status_code}: {r.text[:500]}")
+        ids = r.json().get("messageIds") or []
+        if len(ids) != 1:
+            raise RuntimeError(f"publish to {self.topic}: no message id in {r.text[:200]!r}")
+        return ids[0]
+
+
+def _locations(seats: Sequence[Seat]) -> tuple[dict[str, str], dict[str, str]]:
+    """The plan message's modules and data: each sha's one location."""
+    modules: dict[str, str] = {}
+    data: dict[str, str] = {}
+    for s in seats:
+        if not SHA.fullmatch(s.module_sha) or not GS.fullmatch(s.module_url):
+            raise QueueError(f"{s.name!r}: a module is a sha (64 lowercase hex) and a gs:// path")
+        if bool(s.data_sha) != bool(s.data_url) or (s.data_sha and (not SHA.fullmatch(s.data_sha)
+                                                                     or not GS.fullmatch(s.data_url) or not s.data_url.endswith("/"))):
+            raise QueueError(f"{s.name!r}: data is a sha and a gs:// prefix ending in /, both or neither")
+        for into, sha, url in ((modules, s.module_sha, s.module_url), (data, s.data_sha, s.data_url)):
+            if sha and into.setdefault(sha, url) != url:
+                raise QueueError(f"{s.name!r}: sha {sha} is at two places, {into[sha]} and {url}")
+    return modules, data
+
+
+class SessionQueue:
+    def __init__(self, store: AuthStore, planner: Planner, publisher: Publisher, starter: jobs.JobStarter | None = None,
+                 clock: Callable[[], float] = time.time, secret: Callable[[], str] = lambda: secrets.token_hex(32)) -> None:
+        self.store, self.planner, self.publisher, self.starter = store, planner, publisher, starter
+        self.clock, self.secret = clock, secret
+
+    async def add(self, owner: str, challenger: Seat, pool: Sequence[Seat], tables: int,
+                  session_id: str | None = None, hands: int = 0, seed: int = 0) -> dict:
+        """Queue a session of `tables` tables for `owner`'s `challenger`
+        against defenders drawn from `pool`: its index record as filed.
+        Raises QueueError for a request it refuses (the id is taken, a seat
+        cannot be fetched, the plan refuses it), RuntimeError if Pub/Sub
+        refused the plan message (the session is then marked failed, unless
+        a run has filed into it). A publish whose outcome is unknown leaves
+        the session queued, and add() returns."""
+        sid = session_id or f"s-{secrets.token_hex(8)}"
+        if not SESSION_ID.fullmatch(sid):
+            raise QueueError(f"a session id is 1 to 100 of A-Z a-z 0-9 . _ -, starting with a letter or digit: {sid!r}")
+        if not owner:
+            raise QueueError("a session needs its owner's account")
+        modules, data = _locations([challenger, *pool])
+        request = {"session": sid, "owner": owner, "tables": tables, "hands": hands, "seed": str(seed),
+                   "challenger": challenger.entrant(), "pool": [s.entrant() for s in pool]}
+        plan_bytes = await anyio.to_thread.run_sync(self.planner, request)
+        plan_sha = hashlib.sha256(plan_bytes).hexdigest()
+        plan = json.loads(plan_bytes)
+        if plan.get("session") != sid or plan.get("owner") != owner:
+            raise RuntimeError(f"sessionplan answered for session {plan.get('session')!r}, owner {plan.get('owner')!r}")
+        secret = self.secret()
+        index = {"owner": owner, "state": "queued", "plan": plan, "plan_sha": plan_sha, "queued_at": self.clock()}
+        keys = [(SECRETS, sid), (SESSIONS, sid), (ACCOUNTS, owner)]
+
+        def file(got):
+            if got[(SESSIONS, sid)] is not None or got[(SECRETS, sid)] is not None:
+                raise QueueError(f"session {sid} is already queued")
+            ids = (got[(ACCOUNTS, owner)] or {}).get("ids", [])
+            return {(SECRETS, sid): {"secret": secret, "plan_sha": plan_sha, "owner": owner},
+                    (SESSIONS, sid): index, (ACCOUNTS, owner): {"ids": [sid, *ids]}}
+
+        await self.store.transact(keys, file)
+        message = json.dumps({"v": 1, "plan": plan, "secret": secret, "modules": modules, "data": data},
+                             separators=(",", ":")).encode()
+        try:
+            mid = await anyio.to_thread.run_sync(self.publisher.publish, message, {"session": sid, "plan_sha": plan_sha})
+        except Refused as e:
+            log.exception("session %s queued, but its plan was not published", sid)
+            # As the session worker gives a session up: failed, with no
+            # result; only if no run has filed into it since.
+            await self.store.update(SESSIONS, sid, lambda ix: {**ix, "state": "failed", "updated": self.clock()}
+                                    if ix is not None and ix.get("state") == "queued" and "attempt" not in ix else None)
+            raise RuntimeError(f"session {sid}: the plan was not published: {e}") from e
+        except Exception:
+            # Pub/Sub may have taken it: if it did, a run plays it; if not,
+            # the session stays queued with no run, and the sweep
+            # gives it up. Either way it is not ours to
+            # mark here, and the job is started as for any queued session.
+            log.exception("session %s queued, but whether its plan was published is not known", sid)
+            mid = "unknown"
+        log.info("session %s queued for %s: %d tables, plan %s, message %s", sid, owner, tables, plan_sha[:12], mid)
+        if self.starter is not None:
+            await jobs.start(self.starter, log, f"session {sid} queued")
+        return index
+
+
+def queue_from_env(env: Mapping[str, str], store: AuthStore | None) -> SessionQueue | None:
+    """The queue the env names, or None if OBGL_SESSION_PLANS_TOPIC is
+    unset. Raises if it is set but the rest is not there to use."""
+    topic = env.get("OBGL_SESSION_PLANS_TOPIC", "")
+    if not topic:
+        for var in ("OBGL_SESSION_JOB",):
+            if env.get(var):
+                raise ValueError(f"{var} is set but OBGL_SESSION_PLANS_TOPIC is not: no session is queued to start it for")
+        return None
+    if store is None:
+        raise ValueError("OBGL_SESSION_PLANS_TOPIC needs sign-in (OBGL_PUBLIC_URL): a session is filed under its owner")
+    command = env.get("OBGL_SESSIONPLAN", "")
+    if not command:
+        raise ValueError("OBGL_SESSION_PLANS_TOPIC is set but OBGL_SESSIONPLAN is not: the server cannot draw a plan")
+    try:
+        publisher = PubSubTopic(topic, emulator=env.get("PUBSUB_EMULATOR_HOST", ""))
+    except ValueError as e:
+        raise ValueError(f"OBGL_SESSION_PLANS_TOPIC: {e}") from None
+    return SessionQueue(store, GoPlanner(command), publisher, jobs.starter_from_env(env, "OBGL_SESSION_JOB"))

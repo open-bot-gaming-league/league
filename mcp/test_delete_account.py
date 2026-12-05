@@ -24,7 +24,7 @@ FAR = 4_000_000_000
 
 
 def _run(project, *args):
-    env = {k: v for k, v in os.environ.items() if k not in ("OBGL_BOTS_BUCKET", "OBGL_RECORDS_BUCKET")}
+    env = {k: v for k, v in os.environ.items() if k not in ("OBGL_BOTS_BUCKET", "OBGL_RECORDS_BUCKET", "OBGL_SESSION_HANDS_BUCKET")}
     env["GOOGLE_CLOUD_PROJECT"] = project
     return subprocess.run([sys.executable, SCRIPT, "--project", project, *args], capture_output=True, text=True, env=env, timeout=60)
 
@@ -50,6 +50,9 @@ async def _populate(store, account, sessions, old_sessions=0):
     await store.put("account-ranked", account, {"tables": [f"{account}-table"]})
     await store.put("ranked-tables", f"{account}-table", {"account": account, "state": "done"})
     await store.put("account-badges", account, {"badges": [{"badge": "win", "table": f"{account}-table"}]})
+    await store.put("account-sessions", account, {"ids": [f"{account}-run"]})
+    await store.put("sessions", f"{account}-run", {"owner": account, "state": "queued", "plan": {}, "plan_sha": "0" * 64})
+    await store.put("session-secrets", f"{account}-run", {"owner": account, "secret": "s", "plan_sha": "0" * 64})
     programs = ProgramTokens(store)
     used = await programs.create(account, "one")
     assert await programs.check(used["token"]) is not None  # writes its program-usage record
@@ -71,13 +74,13 @@ async def test_dry_run_lists_then_delete_removes_only_that_account():
     listed = dry.stdout.splitlines()
     # account + its list + its program list, each session (+ an old one's watch token),
     # access + refresh, the program token + its usage record, its bot list + a submission,
-    # its ranked tables' list + a table, its badges
-    assert len(listed) == 3 + (new + old) + old + 2 + 1 + 1 + 2 + 2 + 1, listed
+    # its ranked tables' list + a table, its badges, its sessions' list + a session's index and secret
+    assert len(listed) == 3 + (new + old) + old + 2 + 1 + 1 + 2 + 2 + 1 + 3, listed
     assert all(line.startswith("would delete oauth_") for line in listed) and not any("github:2" in line for line in listed)
     assert await store.get("accounts", ME) is not None  # a dry run deletes nothing
 
-    assert "gs://BOTS_BUCKET/bots/github:1/" in dry.stderr  # no bucket named: the command says where it goes
-    done = _run(project, ME, "--delete", "--bots-bucket", "the-bots", "--records-bucket", "the-records")
+    assert "gs://BOTS_BUCKET/bots/github:1/" in dry.stderr and "gs://HANDS_BUCKET/sessions/github:1-run/" in dry.stderr  # no bucket named: the command says where it goes
+    done = _run(project, ME, "--delete", "--bots-bucket", "the-bots", "--records-bucket", "the-records", "--hands-bucket", "the-hands")
     assert done.returncode == 0, done.stderr
     assert await store.get("accounts", ME) is None
     assert await store.get("account-tables", ME) is None
@@ -87,6 +90,9 @@ async def test_dry_run_lists_then_delete_removes_only_that_account():
     assert f"gs://the-records/{ME}-table.json" in done.stderr
     assert await store.get("ranked-tables", f"{ME}-table") is None and await store.get("account-ranked", ME) is None
     assert await store.get("account-badges", ME) is None
+    assert f"gs://the-hands/sessions/{ME}-run/" in done.stderr and f"{OTHER}-run" not in done.stderr
+    for kind, key in (("account-sessions", ME), ("sessions", f"{ME}-run"), ("session-secrets", f"{ME}-run")):
+        assert await store.get(kind, key) is None, kind
     assert await store.get("table-sessions", f"{ME}-s0") is None
     assert await store.get("table-sessions", f"{ME}-s{new + old - 1}") is None
     assert await store.get("watch-tokens", hashlib.sha256(f"watch-{ME}-s0".encode()).hexdigest()) is None
@@ -102,6 +108,7 @@ async def test_dry_run_lists_then_delete_removes_only_that_account():
     assert await store.get("bot-submissions", f"{OTHER}-bot") is not None
     assert await store.get("ranked-tables", f"{OTHER}-table") is not None
     assert await store.get("account-badges", OTHER) is not None
+    assert await store.get("sessions", f"{OTHER}-run") is not None and await store.get("session-secrets", f"{OTHER}-run") is not None
 
     again = _run(project, ME)
     assert again.returncode == 1 and "no account record" in again.stderr

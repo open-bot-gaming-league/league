@@ -2,7 +2,7 @@
 """delete_account.py: delete one account's records from the Open Bot Gaming League's Firestore
 database (CLOUDRUN.md, "Deleting an account"). A dry run unless --delete.
 
-  delete_account.py ACCOUNT_ID --project PROJECT [--bots-bucket B] [--records-bucket R] [--delete]
+  delete_account.py ACCOUNT_ID --project PROJECT [--bots-bucket B] [--records-bucket R] [--hands-bucket H] [--delete]
 
 ACCOUNT_ID is "github:<id>" or "google:<sub>" (or "guest:<random>", for an
 account left from before guest sign-in was dropped). Run it with
@@ -13,11 +13,13 @@ deletes them only with --delete. Exit 1 if it finds no account record.
 It reads whole collections (the store keeps `record` as one unindexed JSON
 string, so there is no query): fine at this scale, not a thing to run in a loop.
 It does not touch the game server's hands file (CLOUDRUN.md, "Session state"),
-nor the account's submitted bots' files and ranked tables' records in Cloud
-Storage: it prints the commands that remove those (BOT-STORAGE.md and
-RANKED-TABLES.md, "Deleting an account"), with the buckets' names from
---bots-bucket and --records-bucket (or OBGL_BOTS_BUCKET, OBGL_RECORDS_BUCKET;
-neither: the commands name BOTS_BUCKET and RECORDS_BUCKET). A deleted table
+nor the account's submitted bots' files, ranked tables' records and
+sessions' hand logs in Cloud Storage: it prints the commands that remove
+those (BOT-STORAGE.md and RANKED-TABLES.md, "Deleting an account"; a
+session's hand logs are under sessions/<id>/ in the hand-log bucket), with
+the buckets' names from --bots-bucket, --records-bucket and --hands-bucket
+(or OBGL_BOTS_BUCKET, OBGL_RECORDS_BUCKET, OBGL_SESSION_HANDS_BUCKET;
+none: the commands name BOTS_BUCKET, RECORDS_BUCKET and HANDS_BUCKET). A deleted table
 still in the ranked queue is skipped by the runner.
 """
 
@@ -33,11 +35,11 @@ from google.cloud import firestore
 def find(db, account):
     """[(collection, document id)] holding `account`'s data."""
     refs = [(c, account) for c in ("oauth_accounts", "oauth_account-tables", "oauth_account-programs", "oauth_account-bots",
-                                   "oauth_account-ranked", "oauth_account-badges")
+                                   "oauth_account-ranked", "oauth_account-badges", "oauth_account-sessions")
             if db.collection(c).document(account).get().exists]
     for collection, field in (("table-sessions", "owner"), ("access", "subject"), ("refresh", "subject"), ("codes", "subject"),
                               ("program-tokens", "account"), ("program-usage", "account"), ("bot-submissions", "account"),
-                              ("ranked-tables", "account")):
+                              ("ranked-tables", "account"), ("sessions", "owner"), ("session-secrets", "owner")):
         for doc in db.collection(f"oauth_{collection}").stream():
             record = json.loads(doc.get("record"))
             if record.get(field) != account:
@@ -56,6 +58,8 @@ def main():
                     help="the submitted bots' bucket, for the printed command (default: $OBGL_BOTS_BUCKET)")
     ap.add_argument("--records-bucket", default=os.environ.get("OBGL_RECORDS_BUCKET", "RECORDS_BUCKET"),
                     help="the ranked tables' records bucket, for the printed command (default: $OBGL_RECORDS_BUCKET)")
+    ap.add_argument("--hands-bucket", default=os.environ.get("OBGL_SESSION_HANDS_BUCKET", "HANDS_BUCKET"),
+                    help="the sessions' hand-log bucket, for the printed command (default: $OBGL_SESSION_HANDS_BUCKET)")
     ap.add_argument("--delete", action="store_true", help="delete what is listed (default: list only)")
     args = ap.parse_args()
     db = firestore.Client(project=args.project)
@@ -74,6 +78,10 @@ def main():
         # A ranked table's record names its owner's account (RANKED-TABLES.md).
         print("and its ranked tables' records: gcloud storage rm "
               + " ".join(f"gs://{args.records_bucket}/{t}.json" for t in records), file=sys.stderr)
+    sessions = [doc_id for c, doc_id in refs if c == "oauth_sessions"]
+    if sessions:
+        print("and its sessions' hand logs: gcloud storage rm -r "
+              + " ".join(f"gs://{args.hands_bucket}/sessions/{s}/" for s in sessions), file=sys.stderr)
     if args.delete:
         for collection, doc_id in refs:
             db.collection(collection).document(doc_id).delete()

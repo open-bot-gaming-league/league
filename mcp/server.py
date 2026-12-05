@@ -116,6 +116,7 @@ from badges import settings_from_env as badge_settings_from_env  # noqa: E402
 from finalize import Finalizer  # noqa: E402
 from jobs import starter_from_env, with_runner  # noqa: E402
 from ranked import RankedTables, runner_from_env  # noqa: E402
+from session_queue import SessionQueue, queue_from_env  # noqa: E402
 from programs import ProgramTokens  # noqa: E402
 from tables import Party, Tables  # noqa: E402
 
@@ -291,11 +292,13 @@ def _register_docs_routes(server: MCPServer, oauth: OAuthConfig | None) -> None:
 
 def build_server(base_url: str | None = None, oauth: OAuthConfig | None = None, bots: Bots | None = None,
                  ranked: RankedTables | None = None, ring_url: str | None = None,
-                 sessions_dir: str | None = None) -> MCPServer:
+                 sessions_dir: str | None = None, session_queue: SessionQueue | None = None) -> MCPServer:
     """ring_url: the six-seat ring table (the arena's cmd/ringtable), served
     at /table/ring/ with sign-in; default $OBGL_RING_URL, and none if unset.
     sessions_dir: the session runner's directory, its sessions shown at
-    /table/sessions/ with sign-in; default $OBGL_SESSIONS_DIR, none if unset."""
+    /table/sessions/ with sign-in; default $OBGL_SESSIONS_DIR, none if unset.
+    session_queue: where sessions are queued for the session job
+    (session_queue.py), or None: no sessions are queued here."""
     client = TableClient(base_url)
     ring_url = ring_url or os.environ.get("OBGL_RING_URL")
     sessions_dir = sessions_dir or os.environ.get("OBGL_SESSIONS_DIR")
@@ -685,8 +688,10 @@ def build_server(base_url: str | None = None, oauth: OAuthConfig | None = None, 
         # deploy/local/run.sh. "unknown" = nobody set it (a bare run).
         # signin_allowlist: whether only listed accounts can sign in
         # (oauth/allowlist.py), so a deploy can be checked from outside.
+        # session_queue: whether sessions are queued here (session_queue.py).
         return JSONResponse({"sha": os.environ.get("OBGL_GIT_SHA") or "unknown",
-                             "signin_allowlist": provider is not None and provider.allowlist.on})
+                             "signin_allowlist": provider is not None and provider.allowlist.on,
+                             "session_queue": session_queue is not None})
 
     return server
 
@@ -888,7 +893,10 @@ def main() -> None:
                              "and no OBGL_RANKED_RUNNER: the job is the runner")
         if os.environ.get("OBGL_FINALIZE_JOB") and bots is None:
             raise ValueError("OBGL_FINALIZE_JOB needs sign-in (OBGL_PUBLIC_URL) and bot submissions (OBGL_BOT_STORE)")
-        server = build_server(base_url, oauth, bots, ranked)
+        # Sessions (session_queue.py): queued here and played by the session
+        # job, when OBGL_SESSION_PLANS_TOPIC is set; a half-set env stops here.
+        session_queue = queue_from_env(os.environ, oauth.store if oauth else None)
+        server = build_server(base_url, oauth, bots, ranked, session_queue=session_queue)
         host = os.environ.get("HOST", "0.0.0.0")
         port = int(os.environ.get("PORT", "8080"))
         app = server.streamable_http_app(streamable_http_path=MCP_PATH, host=host)
