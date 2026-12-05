@@ -151,6 +151,7 @@ type Table struct {
 	k        int              // the current hand's number; 0 before the first
 	hand     *engine.RingHand // the current hand, or the last one
 	stacks   []int            // each chair's chips as the current hand began
+	swaps    map[int]sdk.Bot  // a player to seat in a chair before the next hand (Swap)
 	done     bool
 	err      error // a table that failed stays failed
 }
@@ -274,6 +275,7 @@ func (t *Table) between() error {
 		t.res.Stopped, t.done = "stop", true
 		return nil
 	}
+	t.swap()
 	if err := t.standUp(k); err != nil {
 		return err
 	}
@@ -329,6 +331,38 @@ func (t *Table) sit(chair int, p sdk.Bot) {
 		Stack: BuyIn, Bought: BuyIn})
 	t.chair[chair] = e
 	t.rands[chair] = stream(t.cfg.Seed, "entry", uint64(e))
+}
+
+// Swap seats p in a defender's chair from the next hand: the player there
+// now plays out a hand in progress, then stands up with its chips, as one
+// that faulted does (Result shows its Fault, if it had one), and p sits down
+// with a buy-in. A second Swap for the chair before then replaces the
+// first, and a nil p takes it back. The challenger's chair is not swapped.
+func (t *Table) Swap(chair int, p sdk.Bot) error {
+	if p == nil {
+		delete(t.swaps, chair)
+		return nil
+	}
+	if chair < 0 || chair >= len(t.chair) || chair == t.cfg.Challenger {
+		return fmt.Errorf("session: chair %d cannot be swapped (the challenger's is %d of %d)", chair, t.cfg.Challenger, len(t.chair))
+	}
+	if t.swaps == nil {
+		t.swaps = map[int]sdk.Bot{}
+	}
+	t.swaps[chair] = p
+	return nil
+}
+
+// swap, between hands, seats the players Swap queued.
+func (t *Table) swap() {
+	for chair := range t.chair {
+		p, ok := t.swaps[chair]
+		if !ok {
+			continue
+		}
+		t.sit(chair, p)
+	}
+	t.swaps = nil
 }
 
 // standUp, before hand k, stands up every defender that has faulted and

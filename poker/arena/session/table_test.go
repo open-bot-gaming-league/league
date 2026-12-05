@@ -443,3 +443,67 @@ func TestErrorEndsTable(t *testing.T) {
 		t.Fatal("Play returned no error")
 	}
 }
+
+// Swap seats a player in a defender's chair from the next hand: the one
+// there finishes the hand in play and leaves with its chips; the new one
+// sits down with a buy-in. A later Swap before then replaces an earlier;
+// the challenger's chair is refused; a swapped-out bot that had faulted
+// keeps its Fault.
+func TestSwap(t *testing.T) {
+	ps := six(Random{})
+	d := &dies{name: "d", at: 2}
+	ps[4] = d
+	var rec recorder
+	tb, err := NewTable(Config{Seed: 5, Players: ps, HandCap: 10, OnHand: rec.on})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tb.Swap(0, Caller{}); err == nil {
+		t.Fatal("swapped the challenger")
+	}
+	for _, bad := range []int{-1, 6} {
+		if err := tb.Swap(bad, Caller{}); err == nil {
+			t.Fatalf("swapped chair %d", bad)
+		}
+	}
+	if err := tb.Advance(); err != nil { // hand 1, played whole
+		t.Fatal(err)
+	}
+	if err := tb.Swap(2, Random{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tb.Swap(2, Caller{}); err != nil { // replaces the first
+		t.Fatal(err)
+	}
+	if tb.Swap(3, Caller{}) != nil || tb.Swap(3, nil) != nil { // taken back: chair 3 keeps its bot
+		t.Fatal("swap and take back chair 3")
+	}
+	for range 2 { // hands 2 and 3: d faults in hand 2 and is swapped before 3
+		if err := tb.Advance(); err != nil {
+			t.Fatal(err)
+		}
+		if _, k := tb.Hand(); k == 2 {
+			if err := tb.Swap(4, Caller{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	res := tb.Result()
+	if len(res.Entries) != 8 {
+		t.Fatalf("%d entries, want 6 + 2", len(res.Entries))
+	}
+	out, in := res.Entries[2], res.Entries[6]
+	if out.To != 1 || out.Stack != rec.hands[0].Stacks[2] || out.Fault != nil {
+		t.Fatalf("the bot swapped out: %+v (ended hand 1 with %d)", out, rec.hands[0].Stacks[2])
+	}
+	if in.Chair != 2 || in.Player != (Caller{}) || in.From != 2 || in.To != 3 || tb.Seated(2).Player != (Caller{}) {
+		t.Fatalf("the bot swapped in: %+v", in)
+	}
+	if start := rec.hands[1].Stacks[2] - rec.hands[1].Net[2]; start != BuyIn {
+		t.Fatalf("it started hand 2 with %d, not a buy-in", start)
+	}
+	if f := res.Entries[4]; f.Player != d || f.Fault == nil || f.To != 2 || res.Entries[7].Chair != 4 || res.Entries[7].From != 3 {
+		t.Fatalf("the faulted bot swapped out: %+v, then %+v", f, res.Entries[7])
+	}
+	netsAddUp(t, res)
+}
