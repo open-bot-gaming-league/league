@@ -332,3 +332,13 @@ func TestRingSidePotOneChipApart(t *testing.T) {
 		t.Fatalf("stacks %v, want [900 2 19699]: aces take the main pot, kings the 2-chip side pot", got)
 	}
 }
+
+// HandName reads a seat's hole cards with the whole board.
+func TestRingHandName(t *testing.T) {
+	h := newRing(t, []int{1000, 1000, 1000}, 0, 5, 10, "As Ah Kh Ks 3c 4d Kc Kd 7h 2s 9c")
+	for seat, want := range []string{"two pair", "four of a kind", "a pair"} {
+		if got := h.HandName(seat); got != want {
+			t.Errorf("seat %d: %q, want %q", seat, got, want)
+		}
+	}
+}

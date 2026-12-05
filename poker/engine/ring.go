@@ -168,6 +168,14 @@ func (h *RingHand) Pot() int {
 // Won[i] - Seats[i].Put.
 func (h *RingHand) Won() []int { return h.won }
 
+// HandName is what a seat's hole cards make with the whole board, as a
+// showdown names it: "two pair", "a flush". It reads all five board cards,
+// so call it only once the hand is over.
+func (h *RingHand) HandName(seat int) string {
+	s := &h.Seats[seat]
+	return CategoryName(HandCategory(holdemStrength(append(s.Hole[:], h.board[:]...))))
+}
+
 // Legal is what the seat to act may do.
 func (h *RingHand) Legal() TableLegal {
 	if h.over {
