@@ -1,0 +1,30 @@
+{
+ "PreflopTightness": 0.1,
+ "Aggression": 0.20282028058214546,
+ "BluffFrequency": 0.10545544840897715,
+ "PositionAware": true,
+ "StackAware": true,
+ "TrapMode": false,
+ "ThreeBetFrequency": 0.044426939208219635,
+ "ShoveThresholdBB": 21.40357177239278,
+ "Streets": {
+  "flop": {
+   "BetSize": 1.0126392490418088,
+   "CbetFrequency": 0.8228497068433468
+  },
+  "river": {
+   "BetSize": 1.1134112679865797,
+   "CbetFrequency": 0.24973374941964485
+  },
+  "turn": {
+   "BetSize": 1.06101661480093,
+   "CbetFrequency": 0.5308522858392279
+  }
+ },
+ "AllIn": {
+  "PreT0": 0.725,
+  "PreK": 0.025,
+  "PostE0": 0.3,
+  "PostK": 0.1
+ }
+}
