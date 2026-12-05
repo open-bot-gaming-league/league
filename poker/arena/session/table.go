@@ -59,6 +59,7 @@ type HandRecord struct {
 	Ring   *engine.RingHand // the hand itself: its log, board and holes
 	Net    []int            // each chair's result in the hand
 	Stacks []int            // each chair's chips after it, before any rebuy
+	Seated []int            // each chair's entry: an index into Result.Entries
 }
 
 // Entry is one bot's time in a chair: from the hand it sat down for to the
@@ -304,7 +305,8 @@ func (t *Table) play(a sdk.Action) error {
 		return nil
 	}
 	n := len(t.chair)
-	rec := HandRecord{Hand: t.k, Button: t.hand.Button, Ring: t.hand, Net: make([]int, n), Stacks: make([]int, n)}
+	rec := HandRecord{Hand: t.k, Button: t.hand.Button, Ring: t.hand, Net: make([]int, n), Stacks: make([]int, n),
+		Seated: append([]int(nil), t.chair...)}
 	for i, s := range t.hand.Seats {
 		e := t.entry(i)
 		rec.Stacks[i], rec.Net[i] = s.Stack, s.Stack-t.stacks[i]
