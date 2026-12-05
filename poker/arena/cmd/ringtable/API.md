@@ -12,7 +12,7 @@ Cards are two characters, rank then suit: `As`, `Td`, `2c`.
 | request | body or query | answer |
 |---|---|---|
 | `GET api/info` | | `{seats, smallBlind, bigBlind, buyIn, hands, pool}`: `hands` is the most a table plays; `pool` the bots' names. |
-| `POST api/new` | `{seed}`, or `{}` for any | a state with `hand` 0: the table, seated, no hand played yet. The same seed seats the same bots and deals the same cards. |
+| `POST api/new` | `{seed}`, a decimal string (`"77"`), or `{}` for any | a state with `hand` 0: the table, seated, no hand played yet. The same seed seats the same bots and deals the same cards. A seed is a 64-bit number, sent both ways as a string, because a JavaScript number cannot hold every one. |
 | `GET api/state?table=ID` | | the table's state. |
 | `POST api/next` | `{table, hand}` | a state: the next hand, played to its end. `hand` is the hand the page has, so a second ask for the same hand is refused (409) rather than skipping one. |
 
@@ -24,7 +24,7 @@ A state:
 
 ```
 {
-  "table": "9f…", "seed": 5,
+  "table": "9f…", "seed": "5",
   "hand": 12,                  // the hand played, from 1; 0 before the first
   "done": false, "stopped": "",// once done: "cap"
   "button": 3,

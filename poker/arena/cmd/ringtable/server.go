@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/open-bot-gaming-league/league/poker/arena"
@@ -71,13 +72,14 @@ type table struct {
 	t       *session.Table
 	players []*player // every bot that has sat here, to close
 	names   map[string]bool
-	used    time.Time
-	closed  bool // evicted: a request that found it before then gets 404
+	used    atomic.Int64 // when it was last asked about, unix nanoseconds: read without mu
+	closed  bool         // evicted: a request that found it before then gets 404
 }
 
 func (s *server) handler(page fs.FS) http.Handler {
 	m := http.NewServeMux()
 	m.Handle("GET /", http.FileServerFS(page))
+	m.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprintln(w, "ok") })
 	m.HandleFunc("GET /api/info", s.api(func(*http.Request) (any, error) { return s.info(), nil }))
 	m.HandleFunc("POST /api/new", s.api(s.newTable))
 	m.HandleFunc("GET /api/state", s.api(func(r *http.Request) (any, error) {
@@ -85,6 +87,7 @@ func (s *server) handler(page fs.FS) http.Handler {
 		if err != nil {
 			return nil, err
 		}
+		tb.used.Store(s.now().UnixNano())
 		tb.mu.Lock()
 		defer tb.mu.Unlock()
 		return tb.state(), nil
@@ -150,13 +153,14 @@ func body(r *http.Request, v any) error {
 	return nil
 }
 
-// newTable opens a table: {seed} (any, if 0 or left out). Its six chairs
+// newTable opens a table: {seed}, a decimal string (any, if "0" or left
+// out). Its six chairs
 // are the pool in an order the seed shuffles, round and round if the pool
 // has fewer than six bots; a bot that stands up is replaced by a draw from
 // the pool.
 func (s *server) newTable(r *http.Request) (any, error) {
 	var q struct {
-		Seed uint64 `json:"seed"`
+		Seed uint64 `json:"seed,string"` // a decimal string: a JavaScript number cannot hold every uint64
 	}
 	if err := body(r, &q); err != nil {
 		return nil, err
@@ -168,7 +172,8 @@ func (s *server) newTable(r *http.Request) (any, error) {
 	}
 	var id [8]byte
 	rand.Read(id[:])
-	tb := &table{id: hex.EncodeToString(id[:]), seed: q.Seed, names: map[string]bool{}, used: s.now()}
+	tb := &table{id: hex.EncodeToString(id[:]), seed: q.Seed, names: map[string]bool{}}
+	tb.used.Store(s.now().UnixNano())
 	order := shuffle(q.Seed, len(s.pool))
 	ps := make([]sdk.Bot, seats)
 	for i := range ps {
@@ -244,35 +249,39 @@ func evict(tb *table) {
 	tb.close()
 }
 
-// add keeps tb, first closing tables idle too long and, if there are still
-// too many, the least recently used.
+// add keeps tb, first letting go of tables idle too long and, if there are
+// still too many, the least recently used. The bots of the tables let go
+// are closed apart from it: closing one waits for any hand it is playing,
+// and neither the new table nor any other should wait with it.
 func (s *server) add(tb *table) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	now := s.now()
+	var gone []*table
 	type use struct {
 		tb   *table
-		used time.Time
+		used int64
 	}
 	var open []use
 	for id, o := range s.tables {
-		o.mu.Lock()
-		used := o.used
-		o.mu.Unlock()
-		if now.Sub(used) > s.idle {
+		used := o.used.Load()
+		if now.Sub(time.Unix(0, used)) > s.idle {
 			delete(s.tables, id)
-			evict(o)
+			gone = append(gone, o)
 			continue
 		}
 		open = append(open, use{o, used})
 	}
-	sort.Slice(open, func(i, j int) bool { return open[i].used.Before(open[j].used) })
+	sort.Slice(open, func(i, j int) bool { return open[i].used < open[j].used })
 	for len(open) >= s.maxTables {
 		delete(s.tables, open[0].tb.id)
-		evict(open[0].tb)
+		gone = append(gone, open[0].tb)
 		open = open[1:]
 	}
 	s.tables[tb.id] = tb
+	s.mu.Unlock()
+	for _, o := range gone {
+		go evict(o) // waits for any hand it is playing; the new table does not
+	}
 }
 
 func (s *server) table(id string) (*table, error) {
@@ -308,7 +317,7 @@ func (s *server) next(r *http.Request) (any, error) {
 	if tb.closed {
 		return nil, refuse(http.StatusNotFound, "table %q has closed; open a new one", q.Table)
 	}
-	tb.used = s.now()
+	tb.used.Store(s.now().UnixNano())
 	if _, n := tb.t.Hand(); *q.Hand != n {
 		return nil, refuse(http.StatusConflict, "the table is at hand %d, not %d", n, *q.Hand)
 	}

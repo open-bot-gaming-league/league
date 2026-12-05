@@ -3,11 +3,13 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -58,7 +60,7 @@ func pool() []entrant {
 func open(t *testing.T, ts *httptest.Server, seed uint64) state {
 	t.Helper()
 	var st state
-	if c := call(t, ts, "POST", "/api/new", map[string]any{"seed": seed}, &st); c != 200 {
+	if c := call(t, ts, "POST", "/api/new", map[string]any{"seed": fmt.Sprint(seed)}, &st); c != 200 {
 		t.Fatalf("new: %d", c)
 	}
 	if st.Hand != 0 || len(st.Seats) != seats || st.Table == "" {
@@ -144,25 +146,46 @@ func TestWatchTable(t *testing.T) {
 	}
 }
 
-// The same seed plays the same hands.
+// The same seed plays the same hands, a seed past what a JavaScript number
+// holds exactly included: it goes both ways as a decimal string.
 func TestSeedReplays(t *testing.T) {
 	ts := serve(t, newServer(pool(), 100, 4, time.Hour))
+	const seed = "9007199254740993" // 2^53 + 1
 	var runs [2][]state
 	for r := range runs {
-		st := open(t, ts, 11)
-		for range 10 {
-			call(t, ts, "POST", "/api/next", map[string]any{"table": st.Table, "hand": st.Hand}, &st)
+		var st state
+		if c := call(t, ts, "POST", "/api/new", map[string]any{"seed": seed}, &st); c != 200 || fmt.Sprint(st.Seed) != seed {
+			t.Fatalf("new with seed %s: %d, seed %v", seed, c, st.Seed)
+		}
+		id := st.Table
+		for k := 1; k <= 10; k++ {
+			if c := call(t, ts, "POST", "/api/next", map[string]any{"table": id, "hand": st.Hand}, &st); c != 200 || st.Hand != k {
+				t.Fatalf("run %d, hand %d: %d, got hand %d", r, k, c, st.Hand)
+			}
 			st.Table = ""
 			runs[r] = append(runs[r], st)
-			st.Table = runs[r][0].Table
 		}
 	}
-	for i := range runs[0] {
-		a, b := runs[0][i], runs[1][i]
-		a.Table, b.Table = "", ""
-		if !reflect.DeepEqual(a, b) {
-			t.Fatalf("hand %d differs between two tables with one seed", i+1)
-		}
+	if !reflect.DeepEqual(runs[0], runs[1]) {
+		t.Fatal("two tables with one seed played different hands")
+	}
+	res, err := http.Post(ts.URL+"/api/new", "application/json", strings.NewReader(`{"seed": "x1"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusBadRequest {
+		t.Fatalf("a seed that is not a number: %d", res.StatusCode)
+	}
+	raw, err := http.Post(ts.URL+"/api/new", "application/json", strings.NewReader(`{"seed": "5"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Body.Close()
+	var wire map[string]any
+	json.NewDecoder(raw.Body).Decode(&wire)
+	if wire["seed"] != "5" {
+		t.Fatalf("the seed on the wire: %#v", wire["seed"])
 	}
 }
 
@@ -188,10 +211,21 @@ func TestRefusals(t *testing.T) {
 	}
 }
 
+// closer is a bot that counts its closes.
+type closer struct {
+	session.Caller
+	closed *atomic.Int32
+}
+
+func (c closer) Close() error { c.closed.Add(1); return nil }
+
 // The least recently used table closes when too many are open, and one
-// idle too long closes when the next opens.
+// idle too long closes when the next opens, with room to spare; a closed
+// table's bots are closed.
 func TestEviction(t *testing.T) {
-	s := newServer(pool(), 100, 2, time.Hour)
+	var closed atomic.Int32
+	pool := []entrant{{Name: "C", Seat: func() (sdk.Bot, error) { return closer{closed: &closed}, nil }}}
+	s := newServer(pool, 100, 2, time.Hour)
 	clock := time.Unix(0, 0)
 	s.now = func() time.Time { return clock }
 	ts := serve(t, s)
@@ -206,22 +240,80 @@ func TestEviction(t *testing.T) {
 	if c := call(t, ts, "GET", "/api/state?table="+b.Table, nil, nil); c != 200 {
 		t.Fatalf("the second: %d", c)
 	}
+	waitClosed(t, &closed, seats)
+	s.maxTables = 10
 	clock = clock.Add(2 * time.Hour)
 	open(t, ts, 4)
 	if c := call(t, ts, "GET", "/api/state?table="+b.Table, nil, nil); c != http.StatusNotFound {
 		t.Fatalf("an idle table: %d", c)
 	}
+	waitClosed(t, &closed, 3*seats)
+}
+
+// waitClosed waits for n closes: tables let go of close apart from the
+// request that let them go.
+func waitClosed(t *testing.T, closed *atomic.Int32, n int32) {
+	t.Helper()
+	for range 200 {
+		if closed.Load() == n {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("%d bots closed, not %d", closed.Load(), n)
+}
+
+// slow plays slowly while its gate is shut.
+type slow struct {
+	session.Caller
+	wait chan struct{}
+}
+
+func (b slow) Act(s sdk.State) sdk.Action { <-b.wait; return b.Caller.Act(s) }
+
+// A table mid-hand holds up no other: while one plays a slow hand, another
+// opens, and the open ones answer.
+func TestSlowHandStallsNoOther(t *testing.T) {
+	gate := make(chan struct{})
+	pool := []entrant{{Name: "S", Seat: func() (sdk.Bot, error) { return slow{wait: gate}, nil }}}
+	s := newServer(pool, 100, 2, time.Hour)
+	ts := serve(t, s)
+	a, b := open(t, ts, 1), open(t, ts, 2)
+	done := make(chan int)
+	go func() { done <- call(t, ts, "POST", "/api/next", map[string]any{"table": a.Table, "hand": 0}, nil) }()
+	defer func() { close(gate); <-done }()
+	time.Sleep(50 * time.Millisecond) // a is mid-hand, waiting at the gate
+	others := make(chan string, 1)
+	go func() {
+		if c := call(t, ts, "GET", "/api/state?table="+b.Table, nil, nil); c != 200 {
+			others <- fmt.Sprintf("the other table: %d", c)
+			return
+		}
+		open(t, ts, 3) // crowds out a, the least recently asked: closing it waits for its hand, nothing else does
+		if c := call(t, ts, "GET", "/api/state?table="+b.Table, nil, nil); c != 200 {
+			others <- fmt.Sprintf("the other table, after: %d", c)
+			return
+		}
+		others <- ""
+	}()
+	select {
+	case msg := <-others:
+		if msg != "" {
+			t.Fatal(msg)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the other tables were still waiting on one playing a hand after 1 s")
+	}
 }
 
 // A wasm bot that stops for good stands up after the hand, and a draw from
-// the pool takes its chair under its own name; the starter bots play as
-// wasm modules.
+// the pool takes its chair under its own name.
 func TestWasmSeatsAndStandUp(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds wasm guests")
 	}
 	var pool []entrant
-	for _, g := range []struct{ name, dir string }{{"Dove", "../../guests/dove"}, {"Burn", "../../testdata/guests/fuelburn"}} {
+	for _, g := range []struct{ name, dir string }{{"Seats", "../../testdata/guests/seats"}, {"Burn", "../../testdata/guests/fuelburn"}} {
 		wasm, err := session.Build(g.dir)
 		if err != nil {
 			t.Fatal(err)
@@ -328,7 +420,7 @@ func TestPageServed(t *testing.T) {
 	}
 	ts := httptest.NewServer(newServer(pool(), 10, 4, time.Hour).handler(page))
 	defer ts.Close()
-	paths := []string{"/", "/ring.js", "/ring.css", "/cardmotion.js", "/logo.svg", "/cards/back.svg"}
+	paths := []string{"/", "/health", "/ring.js", "/ring.css", "/cardmotion.js", "/logo.svg", "/cards/back.svg"}
 	for c := range engine.Card(52) {
 		n := c.String()
 		paths = append(paths, "/cards/"+n[:1]+strings.ToUpper(n[1:])+".svg")

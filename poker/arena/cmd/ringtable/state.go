@@ -10,8 +10,8 @@ import (
 // the page to play out, and each chair's running score.
 type state struct {
 	Table    string   `json:"table"`
-	Seed     uint64   `json:"seed"`
-	Hand     int      `json:"hand"` // the last hand played, from 1; 0 before the first
+	Seed     uint64   `json:"seed,string"` // a decimal string
+	Hand     int      `json:"hand"`        // the last hand played, from 1; 0 before the first
 	Done     bool     `json:"done"`
 	Stopped  string   `json:"stopped,omitempty"` // once done: "cap"
 	Button   int      `json:"button"`

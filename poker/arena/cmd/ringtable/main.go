@@ -2,7 +2,7 @@
 // pool play hand by hand, each hand when the page asks for it, so the page
 // sets the pace. The page and its API are described in API.md.
 //
-//	ringtable -addr :8090 -bot Dove=guests/dove -bot Clam=guests/clam -bot Shark=guests/shark
+//	ringtable -addr :8090 -bot Badger=guests/tgen@guests/tgen/animals/badger -bot Pilot1=pilot1.wasm@weights
 //
 // A -bot is Name=path, where path is a .wasm ring module or a Go bot package
 // directory (built here); Name=path@dir also gives the bot the files in dir
@@ -35,7 +35,7 @@ func (b *botFlags) Set(v string) error { *b = append(*b, v); return nil }
 
 func main() {
 	addr := flag.String("addr", ":8090", "address to serve on")
-	maxTables := flag.Int("tables", 16, "the most tables open at once; the least recently used closes first")
+	maxTables := flag.Int("tables", 16, "the most tables open at once, each holding six bots; the least recently used closes first")
 	idle := flag.Duration("idle", 30*time.Minute, "a table not asked about for this long closes")
 	hands := flag.Int("hands", 10000, "the most hands a table plays")
 	var bots botFlags
