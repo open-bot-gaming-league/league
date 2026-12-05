@@ -6,14 +6,23 @@ import (
 	"github.com/open-bot-gaming-league/league/poker/engine"
 )
 
-// state is a table as the page sees it: the last hand played, whole, for
-// the page to play out, and each chair's running score.
+// state is a table as the page sees it: the hand being played, or the last
+// one, for the page to play out, and each chair's running score. At a
+// table only watched every hand is played whole; at a table with a person,
+// a hand stops at each of their decisions, and they see only their own
+// cards until a showdown.
 type state struct {
 	Table    string   `json:"table"`
-	Seed     uint64   `json:"seed,string"` // a decimal string
-	Hand     int      `json:"hand"`        // the last hand played, from 1; 0 before the first
+	Seed     uint64   `json:"seed,string,omitempty"` // a decimal string; absent at a table with a person
+	Hand     int      `json:"hand"`                  // the hand, from 1; 0 before the first
+	Over     bool     `json:"over"`                  // no hand is in play: before the first, or this one is finished
 	Done     bool     `json:"done"`
-	Stopped  string   `json:"stopped,omitempty"` // once done: "cap"
+	Stopped  string   `json:"stopped,omitempty"` // once done: "cap", or "error"
+	You      *int     `json:"you,omitempty"`     // the person's chair; absent at a table only watched
+	Round    int      `json:"round"`             // 0 before the flop, then 1, 2, 3
+	ToAct    int      `json:"toAct"`             // the chair to act; -1 when the hand is over
+	Step     int      `json:"step"`              // the actions in the hand so far: act's step
+	Legal    *legal   `json:"legal,omitempty"`   // the person's moves, on their turn only
 	Button   int      `json:"button"`
 	Blinds   []blind  `json:"blinds"`
 	Board    []string `json:"board"` // what was dealt: 0, 3, 4 or 5 cards
@@ -32,20 +41,21 @@ type blind struct {
 // seat is a chair: who sits there, how the last hand went for them, and
 // their score since they sat down.
 type seat struct {
-	Chair  int      `json:"chair"`
-	Name   string   `json:"name"`
-	Start  int      `json:"start"` // chips as the hand began
-	Stack  int      `json:"stack"` // chips after it, before any rebuy
-	Put    int      `json:"put"`   // chips put in the hand
-	Won    int      `json:"won"`   // chips taken from the pots
-	Folded bool     `json:"folded"`
-	AllIn  bool     `json:"allIn"`
-	Cards  []string `json:"cards"`           // hole cards: a watched table shows them all
-	Holds  string   `json:"holds,omitempty"` // at a showdown, what a seat still in holds
-	Hands  int      `json:"hands"`           // hands played in this chair since sitting down
-	Net    int      `json:"net"`             // chips won since sitting down, rebuys counted as chips put in
-	Rebuys int      `json:"rebuys"`
-	Fault  string   `json:"fault,omitempty"` // why it will stand up, if it stopped
+	Chair   int      `json:"chair"`
+	Name    string   `json:"name"`
+	Start   int      `json:"start"` // chips as the hand began
+	Stack   int      `json:"stack"` // chips after it, before any rebuy
+	Put     int      `json:"put"`   // chips put in the hand
+	Won     int      `json:"won"`   // chips taken from the pots
+	Folded  bool     `json:"folded"`
+	AllIn   bool     `json:"allIn"`
+	InRound int      `json:"inRound"`         // chips put in this betting round
+	Cards   []string `json:"cards"`           // hole cards; empty for a seat the person cannot see
+	Holds   string   `json:"holds,omitempty"` // at a showdown, what a seat still in holds
+	Hands   int      `json:"hands"`           // hands played in this chair since sitting down
+	Net     int      `json:"net"`             // chips won since sitting down, rebuys counted as chips put in
+	Rebuys  int      `json:"rebuys"`
+	Fault   string   `json:"fault,omitempty"` // why it will stand up, if it stopped
 }
 
 // event is an action. kind is fold, check, call, bet (the first wager of a
@@ -67,7 +77,11 @@ type pot struct {
 }
 
 func (tb *table) state() state {
-	st := state{Table: tb.id, Seed: tb.seed, Done: tb.t.Done(), Board: []string{}, Seats: []seat{}, Events: []event{}, Pots: []pot{}, Blinds: []blind{}}
+	st := state{Table: tb.id, Seed: tb.seed, Done: tb.t.Done(), Over: true, ToAct: -1,
+		Board: []string{}, Seats: []seat{}, Events: []event{}, Pots: []pot{}, Blinds: []blind{}}
+	if tb.you >= 0 {
+		st.Seed, st.You = 0, &tb.you
+	}
 	if st.Done {
 		st.Stopped = tb.t.Result().Stopped
 	}
@@ -79,7 +93,10 @@ func (tb *table) state() state {
 		}
 		return st
 	}
-	st.Button, st.Showdown = h.Button, h.Showdown()
+	st.Button, st.Showdown, st.Over, st.Round, st.Step = h.Button, h.Showdown(), h.Over(), h.Round(), len(h.Log)
+	if !st.Over { // a hand is only ever seen in play at the person's decision
+		st.ToAct, st.Legal = h.ToAct(), legalOf(h.Legal())
+	}
 	st.Board = names(h.Board())
 	for c := range h.Seats {
 		st.Seats = append(st.Seats, tb.chair(c, h))
@@ -91,7 +108,9 @@ func (tb *table) state() state {
 	bb := (sb + 1) % len(h.Seats)
 	st.Blinds = []blind{{sb, min(h.SB, st.Seats[sb].Start)}, {bb, min(h.BB, st.Seats[bb].Start)}}
 	st.Events = events(h)
-	st.Pots, st.Returned = pots(h)
+	if st.Over {
+		st.Pots, st.Returned = pots(h)
+	}
 	return st
 }
 
@@ -132,16 +151,25 @@ func (tb *table) chair(c int, h *engine.RingHand) seat {
 		return s
 	}
 	r := h.Seats[c]
-	s.Stack, s.Put, s.Folded, s.AllIn = r.Stack, r.Put, r.Folded, r.AllIn
+	s.Stack, s.Put, s.InRound, s.Folded, s.AllIn = r.Stack, r.Put, r.InRound, r.Folded, r.AllIn
 	if won := h.Won(); won != nil {
 		s.Won = won[c]
 	}
 	s.Start = r.Stack - s.Won + r.Put
-	s.Cards = names(r.Hole[:])
+	if tb.sees(c, h) {
+		s.Cards = names(r.Hole[:])
+	}
 	if h.Showdown() && !r.Folded {
 		s.Holds = h.HandName(c)
 	}
 	return s
+}
+
+// sees says whether the page sees chair c's cards in h: at a table only
+// watched, every seat's; at a table with a person, their own, and at a
+// showdown those of every seat still in.
+func (tb *table) sees(c int, h *engine.RingHand) bool {
+	return tb.you < 0 || c == tb.you || h.Showdown() && !h.Seats[c].Folded
 }
 
 // pots splits the chips put in into the main pot and side pots: one pot

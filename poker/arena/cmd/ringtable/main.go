@@ -1,6 +1,7 @@
-// Command ringtable serves a six-seat ring table to watch: six bots from a
-// pool play hand by hand, each hand when the page asks for it, so the page
-// sets the pace. The page and its API are described in API.md.
+// Command ringtable serves a six-seat ring table to watch or to play at:
+// bots from a pool play hand by hand, each hand when the page asks for it,
+// so the page sets the pace, and a person may take chair 0. The page and
+// its API are described in API.md.
 //
 //	ringtable -addr :8090 -bot Badger=guests/tgen@guests/tgen/animals/badger -bot Pilot1=pilot1.wasm@weights
 //
