@@ -8,17 +8,20 @@ import (
 	"github.com/open-bot-gaming-league/league/poker/engine/sdk"
 )
 
-// person is the seat of someone at the table: their moves come by act,
-// so the table never asks it. Were it asked, it would check, or fold if
-// it must: the move a seat makes for someone who is not there.
-type person struct{}
+// person is the seat of someone at the table, the owner or an AI with a
+// seat code: their moves come by act, so the table never asks it. Once
+// gone (an AI the owner removed) it is asked like a bot, and checks, or
+// folds if it must: the move a seat makes for someone who is not there.
+type person struct{ gone bool }
 
-func (person) Act(s sdk.State) sdk.Action { return s.CheckOrFold() }
-func (person) Submits() bool              { return true }
+func (*person) Act(s sdk.State) sdk.Action { return s.CheckOrFold() }
+func (p *person) Submits() bool            { return !p.gone }
 
-var _ session.Submitter = person{}
+var _ session.Submitter = &person{}
 
-// act plays the person's move: {table, owner, hand, step, kind, amount}.
+// act plays a person's move: {table, owner or seat, hand, step, kind,
+// amount}; the move is for the caller's chair: the owner's, or the seat
+// code's.
 // hand and step (the number of actions the page has seen in that hand)
 // name the decision the move is for, so a second click for one already
 // made is refused (409). kind is fold, check, call, bet, raise or allin;
@@ -29,6 +32,7 @@ func (s *server) act(r *http.Request) (any, error) {
 	var q struct {
 		Table  string `json:"table"`
 		Owner  string `json:"owner"`
+		Seat   string `json:"seat"`
 		Hand   int    `json:"hand"`
 		Step   int    `json:"step"`
 		Kind   string `json:"kind"`
@@ -37,29 +41,31 @@ func (s *server) act(r *http.Request) (any, error) {
 	if err := body(r, &q); err != nil {
 		return nil, err
 	}
-	tb, err := s.open(q.Table, q.Owner)
+	tb, you, err := s.open(q.Table, q.Owner, q.Seat)
 	if err != nil {
 		return nil, err
 	}
 	defer tb.mu.Unlock()
-	if tb.you < 0 {
+	if you < 0 {
 		return nil, refuse(http.StatusConflict, "no one plays at this table: it is only watched")
 	}
 	h, n := tb.t.Hand()
-	if c, waits := tb.t.Waiting(); !waits || c != tb.you || q.Hand != n || q.Step != len(h.Log) {
-		return nil, refuse(http.StatusConflict, "that move was for a decision that is not the one waiting: the hand has moved on")
+	if c, waits := tb.t.Waiting(); !waits || c != you || q.Hand != n || q.Step != len(h.Log) {
+		return nil, refuse(http.StatusConflict, "that move was for a decision that is not the one waiting: the hand has moved on, or it is another seat's turn")
 	}
 	a, err := move(h.Legal(), q.Kind, q.Amount)
 	if err != nil {
 		return nil, err
 	}
-	if err := tb.t.Submit(tb.you, q.Hand, q.Step, a); err != nil { // the decision is the one waiting: only an illegal move
+	if err := tb.t.Submit(you, q.Hand, q.Step, a); err != nil { // the decision is the one waiting: only an illegal move
 		return nil, refuse(http.StatusBadRequest, "%v", err)
 	}
-	if h.Over() {
-		return tb.state(), nil
+	if !h.Over() {
+		if err := tb.advance(); err != nil {
+			return nil, err
+		}
 	}
-	return tb.advance()
+	return tb.view(you), nil
 }
 
 // move reads an act request's kind and amount as the person's move. bet

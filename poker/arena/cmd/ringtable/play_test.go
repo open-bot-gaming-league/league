@@ -260,10 +260,10 @@ func TestPlayRefusals(t *testing.T) {
 func TestPersonChecksOrFolds(t *testing.T) {
 	check := sdk.State{Legal: sdk.Legal{Check: true, MinTo: 200, MaxTo: 1000}}
 	fold := sdk.State{Legal: sdk.Legal{Fold: true, Call: 100, MinTo: 300, MaxTo: 1000}}
-	if a := (person{}).Act(check); a.Kind != sdk.Check {
+	if a := (&person{}).Act(check); a.Kind != sdk.Check {
 		t.Fatalf("with nothing to call: %v", a)
 	}
-	if a := (person{}).Act(fold); a.Kind != sdk.Fold {
+	if a := (&person{}).Act(fold); a.Kind != sdk.Fold {
 		t.Fatalf("facing a bet: %v", a)
 	}
 }

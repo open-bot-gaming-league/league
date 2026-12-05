@@ -75,11 +75,12 @@ type server struct {
 	mu     sync.Mutex
 	tables map[string]*table
 	mine   map[string]string // each owner's play table: the one they opened last
+	codes  map[string]string // each seat code's table (seats.go)
 }
 
 func newServer(pool []entrant, hands, maxTables int, idle time.Duration) *server {
 	return &server{pool: pool, hands: hands, maxTables: maxTables, idle: idle, now: time.Now, seed: randomSeed,
-		log: slog.New(slog.NewJSONHandler(os.Stderr, nil)), tables: map[string]*table{}, mine: map[string]string{}}
+		log: slog.New(slog.NewJSONHandler(os.Stderr, nil)), tables: map[string]*table{}, mine: map[string]string{}, codes: map[string]string{}}
 }
 
 // randomSeed is a seed no one can guess: never 0, which asks for one.
@@ -95,7 +96,12 @@ type table struct {
 	id      string
 	owner   string // at a table with a person, who opened it: only they may see it or move it on
 	seed    uint64
-	you     int // the person's chair, or -1 at a table only watched
+	you     int         // the owner's chair, or -1 at a table only watched
+	ais     map[int]*ai // the chairs the owner has given to AIs, by chair (seats.go)
+	since   time.Time   // when the decision waiting for a person began
+	now     func() time.Time
+	pool    []entrant // to seat a bot where an AI was
+	swapped int       // the bots seated so far where an AI was
 	t       *session.Table
 	players []*player // every bot that has sat here, to close
 	names   map[string]bool
@@ -113,17 +119,18 @@ func (s *server) handler(page fs.FS) http.Handler {
 	m.HandleFunc("POST /api/new", s.api(s.newTable))
 	m.HandleFunc("GET /api/state", s.api(func(r *http.Request) (any, error) {
 		q := r.URL.Query()
-		tb, err := s.table(q.Get("table"), q.Get("owner"))
+		tb, you, err := s.open(q.Get("table"), q.Get("owner"), q.Get("seat"))
 		if err != nil {
 			return nil, err
 		}
-		tb.used.Store(s.now().UnixNano())
-		tb.mu.Lock()
 		defer tb.mu.Unlock()
-		return tb.state(), nil
+		return tb.view(you), nil
 	}))
 	m.HandleFunc("POST /api/next", s.api(s.next))
 	m.HandleFunc("POST /api/act", s.api(s.act))
+	m.HandleFunc("POST /api/seat", s.api(s.invite))
+	m.HandleFunc("POST /api/join", s.api(s.join))
+	m.HandleFunc("POST /api/unseat", s.api(s.unseat))
 	return m
 }
 
@@ -272,7 +279,8 @@ func (s *server) newTable(r *http.Request) (any, error) {
 	}
 	var id [8]byte
 	rand.Read(id[:])
-	tb := &table{id: hex.EncodeToString(id[:]), seed: q.Seed, you: -1, names: map[string]bool{}, log: s.log, logged: map[int]bool{}}
+	tb := &table{id: hex.EncodeToString(id[:]), seed: q.Seed, you: -1, names: map[string]bool{}, log: s.log, logged: map[int]bool{},
+		ais: map[int]*ai{}, now: s.now, pool: s.pool}
 	if q.Play {
 		tb.owner = q.Owner
 	}
@@ -282,7 +290,8 @@ func (s *server) newTable(r *http.Request) (any, error) {
 	bots := 0 // the chairs drawn from the pool so far
 	for i := range ps {
 		if q.Play && i == 0 {
-			ps[i], tb.you = tb.sit(person{}, "You"), 0
+			ps[i], tb.you = tb.sit(&person{}, "You"), 0
+			tb.names[host] = true // so no AI joins under the name the others see the owner by
 			continue
 		}
 		p, err := tb.seat(s.pool[order[bots%len(order)]])
@@ -307,7 +316,7 @@ func (s *server) newTable(r *http.Request) (any, error) {
 	}
 	tb.t = t
 	s.add(tb)
-	return tb.state(), nil
+	return tb.view(tb.you), nil
 }
 
 // shuffle is 0..n-1 in an order that depends only on seed.
@@ -407,20 +416,37 @@ func (s *server) add(tb *table) {
 	}
 }
 
-// drop lets go of tb, and of its owner's claim to it; the caller holds s.mu.
+// drop lets go of tb, of its owner's claim to it and of its seat codes;
+// the caller holds s.mu.
 func (s *server) drop(tb *table) {
 	delete(s.tables, tb.id)
 	if s.mine[tb.owner] == tb.id {
 		delete(s.mine, tb.owner)
 	}
+	for code, id := range s.codes {
+		if id == tb.id {
+			delete(s.codes, code)
+		}
+	}
 }
 
-// table is the table id, as owner asks for it: a table with a person is
-// its owner's alone, and to anyone else no table at all. No id is the
-// owner's play table.
-func (s *server) table(id, owner string) (*table, error) {
+// table is the table id, as owner or the holder of a seat code asks for
+// it: a table with a person is its owner's, and a seat code's (seats.go),
+// and to anyone else no table at all. No id is the owner's play table, or
+// the seat code's table. A request names an owner or a seat, not both.
+func (s *server) table(id, owner, code string) (*table, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if code != "" {
+		if owner != "" {
+			return nil, refuse(http.StatusBadRequest, "a request is the owner's or a seat code's, not both")
+		}
+		tb := s.tables[s.codes[code]]
+		if tb == nil || id != "" && id != tb.id {
+			return nil, refuse(http.StatusNotFound, "no table for that seat code: it was removed, it expired before it joined, or its table closed")
+		}
+		return tb, nil
+	}
 	if id == "" && owner != "" {
 		tb := s.tables[s.mine[owner]]
 		if tb == nil {
@@ -444,6 +470,7 @@ func (s *server) next(r *http.Request) (any, error) {
 	var q struct {
 		Table string `json:"table"`
 		Owner string `json:"owner"`
+		Seat  string `json:"seat"`
 		Hand  *int   `json:"hand"`
 	}
 	if err := body(r, &q); err != nil {
@@ -452,7 +479,7 @@ func (s *server) next(r *http.Request) (any, error) {
 	if q.Hand == nil {
 		return nil, refuse(http.StatusBadRequest, "next needs the hand the page has")
 	}
-	tb, err := s.open(q.Table, q.Owner)
+	tb, you, err := s.open(q.Table, q.Owner, q.Seat)
 	if err != nil {
 		return nil, err
 	}
@@ -464,39 +491,50 @@ func (s *server) next(r *http.Request) (any, error) {
 	case tb.t.Done():
 		return nil, refuse(http.StatusConflict, "the table has ended")
 	case h != nil && !h.Over():
-		return nil, refuse(http.StatusConflict, "hand %d is in play: it waits for your move (act)", n)
+		return nil, refuse(http.StatusConflict, "hand %d is in play: it waits for %s's move (act)", n, tb.name(h.ToAct(), you))
 	}
-	return tb.advance()
+	if err := tb.advance(); err != nil {
+		return nil, err
+	}
+	return tb.view(you), nil
 }
 
-// open finds the table and locks it, refusing one that has closed. The
+// open finds the table and locks it, refusing one that has closed, and
+// says whose chair the caller's is (you: -1 at a table only watched). The
 // caller unlocks it.
-func (s *server) open(id, owner string) (*table, error) {
-	tb, err := s.table(id, owner)
-	if err != nil {
-		return nil, err
+func (s *server) open(id, owner, code string) (tb *table, you int, err error) {
+	if tb, err = s.table(id, owner, code); err != nil {
+		return nil, 0, err
 	}
 	tb.mu.Lock()
 	if tb.closed {
 		tb.mu.Unlock()
-		return nil, refuse(http.StatusNotFound, "table %q has closed; open a new one", id)
+		return nil, 0, refuse(http.StatusNotFound, "table %q has closed; open a new one", id)
+	}
+	if you, err = tb.caller(code); err != nil {
+		tb.mu.Unlock()
+		return nil, 0, err
 	}
 	tb.used.Store(s.now().UnixNano())
-	return tb, nil
+	return tb, you, nil
 }
 
-// advance plays on until the hand is over, the table has ended, or the
+// advance plays on until the hand is over, the table has ended, or a
 // person is to act; the caller holds tb.mu.
-func (tb *table) advance() (any, error) {
+func (tb *table) advance() error {
 	for {
 		err := tb.t.Advance()
 		tb.report()
 		if err != nil {
-			return nil, err
+			return err
 		}
 		h, _ := tb.t.Hand()
-		if _, waits := tb.t.Waiting(); tb.t.Done() || h.Over() || waits {
-			return tb.state(), nil
+		_, waits := tb.t.Waiting()
+		if waits {
+			tb.since = tb.now()
+		}
+		if tb.t.Done() || h.Over() || waits {
+			return nil
 		}
 	}
 }
