@@ -14,6 +14,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/open-bot-gaming-league/league/poker/arena/gcp"
 )
 
 type publishBody struct {
@@ -25,8 +27,8 @@ type publishBody struct {
 }
 
 func client(url string) *Client {
-	return &Client{Project: "p", Base: url, HTTP: http.DefaultClient, Backoff: []time.Duration{time.Millisecond, time.Millisecond},
-		Attempt: 5 * time.Second, Budget: 10 * time.Second}
+	return &Client{Project: "p", Base: url, HTTP: http.DefaultClient,
+		Retry: gcp.Retry{Backoff: []time.Duration{time.Millisecond, time.Millisecond}, Attempt: 5 * time.Second, Budget: 10 * time.Second}}
 }
 
 // A try that gets no answer within Attempt is made again, though the
@@ -47,7 +49,7 @@ func TestPublishRetriesASlowAnswer(t *testing.T) {
 	}))
 	defer srv.Close()
 	c := client(srv.URL)
-	c.Attempt = 100 * time.Millisecond
+	c.Retry.Attempt = 100 * time.Millisecond
 	start := time.Now()
 	err := c.Topic("t").Publish(context.Background(), []byte("x"), nil, "")
 	if took := time.Since(start); err != nil || n.Load() != 2 || took > 2*time.Second {
@@ -69,10 +71,10 @@ func TestPublishBudget(t *testing.T) {
 	}))
 	defer srv.Close()
 	c := client(srv.URL)
-	c.Attempt, c.Budget = 100*time.Millisecond, 350*time.Millisecond
-	c.Backoff = make([]time.Duration, 100)
-	for i := range c.Backoff {
-		c.Backoff[i] = 10 * time.Millisecond
+	c.Retry.Attempt, c.Retry.Budget = 100*time.Millisecond, 350*time.Millisecond
+	c.Retry.Backoff = make([]time.Duration, 100)
+	for i := range c.Retry.Backoff {
+		c.Retry.Backoff[i] = 10 * time.Millisecond
 	}
 	start := time.Now()
 	err := c.Topic("t").Publish(context.Background(), []byte("x"), nil, "")
@@ -140,10 +142,66 @@ func TestPublishRetries(t *testing.T) {
 		if (err == nil) != tc.ok || n.Load() != tc.calls {
 			t.Fatalf("case %d: %v after %d calls", i, err, n.Load())
 		}
-		var e *Error
+		var e *gcp.Error
 		if i == 3 && (!errors.As(err, &e) || e.Status != 400 || !strings.Contains(err.Error(), "bad topic")) {
 			t.Fatalf("400: %v", err)
 		}
+	}
+}
+
+// Pull decodes each message's bytes, attributes, ack id and delivery
+// attempt; Ack and Lease name the subscription and the ack ids.
+func TestPullAckLease(t *testing.T) {
+	var paths []string
+	var bodies []map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var b map[string]any
+		json.NewDecoder(r.Body).Decode(&b)
+		paths, bodies = append(paths, r.URL.Path), append(bodies, b)
+		if strings.HasSuffix(r.URL.Path, ":pull") {
+			fmt.Fprint(w, `{"receivedMessages":[{"ackId":"a1","deliveryAttempt":3,"message":{"data":"aGk=","attributes":{"session":"s"},"messageId":"m1"}}]}`)
+			return
+		}
+		fmt.Fprint(w, `{}`)
+	}))
+	defer srv.Close()
+	s := client(srv.URL).Subscription("plans")
+	got, err := s.Pull(context.Background(), 1)
+	if err != nil || len(got) != 1 || got[0].AckID != "a1" || got[0].ID != "m1" || string(got[0].Data) != "hi" ||
+		got[0].Attributes["session"] != "s" || got[0].DeliveryAttempt != 3 {
+		t.Fatalf("%+v %v", got, err)
+	}
+	if err := s.Lease(context.Background(), 60, "a1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Ack(context.Background(), "a1"); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"/v1/projects/p/subscriptions/plans:pull", "/v1/projects/p/subscriptions/plans:modifyAckDeadline",
+		"/v1/projects/p/subscriptions/plans:acknowledge"}
+	if fmt.Sprint(paths) != fmt.Sprint(want) || bodies[0]["maxMessages"] != 1.0 || bodies[1]["ackDeadlineSeconds"] != 60.0 ||
+		fmt.Sprint(bodies[1]["ackIds"]) != "[a1]" || fmt.Sprint(bodies[2]["ackIds"]) != "[a1]" {
+		t.Fatalf("%v %v", paths, bodies)
+	}
+}
+
+// A pull that Pub/Sub holds open past the try's time is no messages, not
+// an error.
+func TestPullHeldOpenIsEmpty(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		select {
+		case <-r.Context().Done():
+		case <-time.After(5 * time.Second):
+		}
+	}))
+	defer srv.Close()
+	c := client(srv.URL)
+	c.Retry.Attempt = 100 * time.Millisecond
+	start := time.Now()
+	got, err := c.Subscription("s").Pull(context.Background(), 1)
+	if err != nil || len(got) != 0 || time.Since(start) > 2*time.Second {
+		t.Fatalf("%v %v after %v", got, err, time.Since(start))
 	}
 }
 
@@ -152,7 +210,7 @@ func TestPublishStopsOnCancel(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(503) }))
 	defer srv.Close()
 	c := client(srv.URL)
-	c.Backoff = []time.Duration{time.Hour}
+	c.Retry.Backoff = []time.Duration{time.Hour}
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() { time.Sleep(50 * time.Millisecond); cancel() }()
 	done := make(chan error)
@@ -164,34 +222,6 @@ func TestPublishStopsOnCancel(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("still retrying after the context was cancelled")
-	}
-}
-
-// The metadata token is asked for with Metadata-Flavor and kept until a
-// minute before it expires.
-func TestMetadataToken(t *testing.T) {
-	var n atomic.Int32
-	expires := 3600
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Metadata-Flavor") != "Google" || r.URL.Path != "/computeMetadata/v1/instance/service-accounts/default/token" {
-			w.WriteHeader(403)
-			return
-		}
-		n.Add(1)
-		fmt.Fprintf(w, `{"access_token":"t%d","expires_in":%d,"token_type":"Bearer"}`, n.Load(), expires)
-	}))
-	defer srv.Close()
-	tok := MetadataToken(srv.URL)
-	a, err := tok(context.Background())
-	b, _ := tok(context.Background())
-	if err != nil || a != "t1" || b != "t1" || n.Load() != 1 {
-		t.Fatalf("%q %q %v after %d asks", a, b, err, n.Load())
-	}
-	expires = 30 // under the minute: never kept
-	tok = MetadataToken(srv.URL)
-	tok(context.Background())
-	if c, _ := tok(context.Background()); c != "t3" {
-		t.Fatalf("a token about to expire was kept: %q", c)
 	}
 }
 
@@ -220,51 +250,45 @@ func TestEmulator(t *testing.T) {
 	}
 	topic := c.Topic(name)
 	put(topic.Path(), map[string]any{})
-	sub := "projects/demo-obgl/subscriptions/" + name
-	put(sub, map[string]any{"topic": topic.Path(), "enableMessageOrdering": true})
+	put("projects/demo-obgl/subscriptions/"+name, map[string]any{"topic": topic.Path(), "enableMessageOrdering": true})
 	data := []byte{0x1f, 0x8b, 0, 0xff, '\n'}
 	if err := topic.Publish(ctx, data, map[string]string{"kind": "hands", "seq": "0"}, "s/0"); err != nil {
 		t.Fatal(err)
 	}
-	var out struct {
-		ReceivedMessages []struct {
-			Message struct {
-				Data        string            `json:"data"`
-				Attributes  map[string]string `json:"attributes"`
-				OrderingKey string            `json:"orderingKey"`
-			} `json:"message"`
-		} `json:"receivedMessages"`
-	}
-	if err := c.Call(ctx, "/v1/"+sub+":pull", map[string]any{"maxMessages": 10}, &out); err != nil {
+	sub := c.Subscription(name)
+	got, err := sub.Pull(ctx, 10)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if len(out.ReceivedMessages) != 1 {
-		t.Fatalf("%d messages back", len(out.ReceivedMessages))
+	if len(got) != 1 || string(got[0].Data) != string(data) || got[0].Attributes["kind"] != "hands" || got[0].DeliveryAttempt != 0 {
+		t.Fatalf("pulled %+v", got)
 	}
-	m := out.ReceivedMessages[0].Message
-	got, _ := base64.StdEncoding.DecodeString(m.Data)
-	if string(got) != string(data) || m.Attributes["kind"] != "hands" || m.Attributes["seq"] != "0" || m.OrderingKey != "s/0" {
-		t.Fatalf("%+v", m)
+	// Leased back at once, it comes again; acked, it is gone.
+	if err := sub.Lease(ctx, 0, got[0].AckID); err != nil {
+		t.Fatal(err)
 	}
-}
-
-// A caller waiting while another fetches a token gives up when its own
-// context ends, not when the fetch does.
-func TestMetadataTokenWaitIsCancellable(t *testing.T) {
-	release := make(chan struct{})
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		<-release
-		fmt.Fprint(w, `{"access_token":"t","expires_in":3600}`)
-	}))
-	defer srv.Close()
-	defer close(release)
-	tok := MetadataToken(srv.URL)
-	go tok(context.Background()) // fetching, held by the server
-	time.Sleep(50 * time.Millisecond)
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
-	defer cancel()
-	start := time.Now()
-	if _, err := tok(ctx); !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > time.Second {
-		t.Fatalf("%v after %v", err, time.Since(start))
+	var again []Received
+	for i := 0; i < 50 && len(again) == 0; i++ {
+		if again, err = sub.Pull(ctx, 10); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(again) != 1 || again[0].ID != got[0].ID {
+		t.Fatalf("after a lease of 0: %+v", again)
+	}
+	if err := sub.Lease(ctx, 600, again[0].AckID); err != nil {
+		t.Fatal(err)
+	}
+	if err := sub.Ack(ctx, again[0].AckID); err != nil {
+		t.Fatal(err)
+	}
+	var left struct {
+		ReceivedMessages []any `json:"receivedMessages"`
+	}
+	if err := c.Call(ctx, "/v1/"+sub.Path()+":pull", map[string]any{"maxMessages": 10, "returnImmediately": true}, &left); err != nil {
+		t.Fatal(err)
+	}
+	if len(left.ReceivedMessages) != 0 {
+		t.Fatalf("%d messages after the ack", len(left.ReceivedMessages))
 	}
 }
