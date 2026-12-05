@@ -25,6 +25,8 @@ import (
 //	"entry"   k = e:  the Rand of a table's eth entry, from 0: the first
 //	                  players in chair order, then the replacements
 //	"replace" k:      the kth replacement's draw from the pool (Draw)
+//	"seats"   k = 0:  the challenger's chair at a session's table (NewPlan)
+//	"defenders" k = 0: the defenders a session's table seats (NewPlan)
 func stream(seed uint64, label string, k uint64) *rand.Rand {
 	h := digest(seed, label, k)
 	return rand.New(rand.NewPCG(binary.BigEndian.Uint64(h[0:8]), binary.BigEndian.Uint64(h[8:16])))

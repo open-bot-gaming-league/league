@@ -52,8 +52,9 @@ func DefaultLimits() Limits {
 	}
 }
 
-// filled is l with its zero fields set to the defaults.
-func (l Limits) filled() Limits {
+// Filled is l with its zero fields set to the defaults: the limits a bot
+// started with l runs under.
+func (l Limits) Filled() Limits {
 	d := DefaultLimits()
 	set := func(v *uint64, def uint64) {
 		if *v == 0 {

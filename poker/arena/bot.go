@@ -115,7 +115,7 @@ func (p *Program) Start(cfg Config) (*Bot, error) {
 	if err != nil {
 		return nil, err
 	}
-	lim := cfg.Limits.filled()
+	lim := cfg.Limits.Filled()
 	box := newSandbox(cfg.Data, lim)
 	store := wasmtime.NewStoreWithData(rt.engine, box)
 	box.store = store

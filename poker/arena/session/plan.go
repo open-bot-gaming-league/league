@@ -1,0 +1,181 @@
+package session
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"io/fs"
+	"sort"
+
+	"github.com/open-bot-gaming-league/league/poker/engine/league"
+)
+
+// A session's shape: X tables of Seats, each playing to its share of
+// SessionHands or for TableSeconds of play from its hand 2, whichever
+// comes first. Hand 1 and the loads come out of SetupSeconds;
+// GraceSeconds more is the session's backstop for a table that runs over.
+const (
+	Seats        = 6
+	SessionHands = 100_000
+	SetupSeconds = 10
+	TableSeconds = 60
+	GraceSeconds = 10
+)
+
+// Entrant is a bot a session can seat: its name and what its code and
+// data are.
+type Entrant struct {
+	Name   string `json:"name"`
+	Module string `json:"module_sha"`         // SHA-256 of its wasm module, hex
+	Data   string `json:"data_sha,omitempty"` // DataSHA of its data, if it has any
+}
+
+// Plan is a session as promised before any table starts: what each table
+// will seat, under which limits and seeds. The records say what happened.
+type Plan struct {
+	Session    string      `json:"session"`
+	Seed       uint64      `json:"seed,string"` // a decimal string: JSON numbers do not hold every uint64
+	Runner     string      `json:"runner"`      // the runner's source revision (league.RunnerVersion)
+	Tables     int         `json:"tables"`      // X
+	HandCap    int         `json:"hand_cap"`    // each table's: SessionHands / X, rounded up
+	Setup      int         `json:"setup_s"`
+	Seconds    int         `json:"table_s"` // of play from each table's hand 2
+	Grace      int         `json:"grace_s"`
+	Limits     PlanLimits  `json:"limits"`
+	Challenger Entrant     `json:"challenger"`
+	Pool       []Entrant   `json:"pool"`
+	Table      []TablePlan `json:"table"`
+}
+
+// TablePlan is one table: its seed (TableSeed) and who sits where.
+type TablePlan struct {
+	Table int    `json:"table"` // from 0
+	Seed  uint64 `json:"seed,string"`
+	// Seats is each chair's entrant: an index into the plan's pool, or -1
+	// for the challenger. A pool entrant may sit in more than one chair.
+	Seats []int `json:"seats"`
+}
+
+// PlanLimits are a ring seat's arena limits (Limits, filled in).
+type PlanLimits struct {
+	MemoryBytes       uint64 `json:"memory_bytes"`
+	StartFuel         uint64 `json:"start_fuel"`
+	StartTimeoutMS    int64  `json:"start_timeout_ms"`
+	FuelPerDecision   uint64 `json:"fuel_per_decision"`
+	DecisionFuel      uint64 `json:"decision_fuel"`
+	DecisionTimeoutMS int64  `json:"decision_timeout_ms"`
+}
+
+// NewPlan draws a session: x tables for the challenger, each with its own
+// seed from the session's and Seats-1 defenders drawn from the pool by that
+// seed, independently per chair and per table, the challenger in a chair
+// drawn the same way.
+func NewPlan(id string, seed uint64, x int, challenger Entrant, pool []Entrant) (Plan, error) {
+	if x < 1 {
+		return Plan{}, fmt.Errorf("session: %d tables", x)
+	}
+	if len(pool) == 0 {
+		return Plan{}, fmt.Errorf("session: the pool is empty")
+	}
+	names := map[string]bool{}
+	for _, e := range append([]Entrant{challenger}, pool...) {
+		if e.Name == "" || e.Module == "" {
+			return Plan{}, fmt.Errorf("session: an entrant needs a name and a module sha: %+v", e)
+		}
+		if names[e.Name] {
+			return Plan{}, fmt.Errorf("session: two entrants named %q", e.Name)
+		}
+		names[e.Name] = true
+	}
+	l := Limits().Filled()
+	p := Plan{Session: id, Seed: seed, Runner: league.RunnerVersion(), Tables: x, HandCap: (SessionHands + x - 1) / x,
+		Setup: SetupSeconds, Seconds: TableSeconds, Grace: GraceSeconds,
+		Limits: PlanLimits{MemoryBytes: l.MemoryBytes, StartFuel: l.StartFuel, StartTimeoutMS: l.StartTimeout.Milliseconds(),
+			FuelPerDecision: l.FuelPerDecision, DecisionFuel: l.DecisionFuel, DecisionTimeoutMS: l.DecisionTimeout.Milliseconds()},
+		Challenger: challenger, Pool: pool}
+	for t := range x {
+		ts := TableSeed(seed, t)
+		seats, at, draw := make([]int, Seats), stream(ts, "seats", 0).IntN(Seats), stream(ts, "defenders", 0)
+		for c := range seats {
+			seats[c] = -1
+			if c != at {
+				seats[c] = draw.IntN(len(pool))
+			}
+		}
+		p.Table = append(p.Table, TablePlan{Table: t, Seed: ts, Seats: seats})
+	}
+	return p, nil
+}
+
+// JSON is the plan as written to plan.json; its SHA-256 is the plan_sha
+// every record carries.
+func (p Plan) JSON() []byte {
+	b, err := json.MarshalIndent(p, "", "  ")
+	if err != nil {
+		panic(err) // a Plan always encodes
+	}
+	return append(b, '\n')
+}
+
+// SHA is the SHA-256 of the plan's JSON, hex.
+func (p Plan) SHA() string { return hexSHA(p.JSON()) }
+
+// Challenger is table t's challenger chair.
+func (tp TablePlan) Challenger() int {
+	for c, e := range tp.Seats {
+		if e < 0 {
+			return c
+		}
+	}
+	panic("session: a table plan with no challenger")
+}
+
+// ModuleSHA is the SHA-256 of a wasm module, hex: an entrant's module_sha.
+func ModuleSHA(wasm []byte) string { return hexSHA(wasm) }
+
+// DataSHA is the SHA-256 over a bot's data, hex: every file's path, size
+// and bytes, in path order, so the same files give the same sha wherever
+// they are. Data holding anything but files and folders (a link, a
+// device) is an error, not skipped: a bot must not read what its sha
+// leaves out.
+func DataSHA(data fs.FS) (string, error) {
+	var paths []string
+	err := fs.WalkDir(data, ".", func(path string, d fs.DirEntry, err error) error {
+		switch {
+		case err != nil || d.IsDir():
+		case d.Type().IsRegular():
+			paths = append(paths, path)
+		default:
+			err = fmt.Errorf("session: %s in the data is neither a file nor a folder", path)
+		}
+		return err
+	})
+	if err != nil {
+		return "", err
+	}
+	sort.Strings(paths)
+	h := sha256.New()
+	for _, path := range paths {
+		f, err := data.Open(path)
+		if err != nil {
+			return "", err
+		}
+		info, err := f.Stat()
+		if err == nil {
+			fmt.Fprintf(h, "%s\x00%d\x00", path, info.Size())
+			_, err = io.Copy(h, f)
+		}
+		f.Close()
+		if err != nil {
+			return "", err
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func hexSHA(b []byte) string {
+	s := sha256.Sum256(b)
+	return hex.EncodeToString(s[:])
+}

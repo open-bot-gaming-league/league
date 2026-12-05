@@ -89,7 +89,7 @@ func TestFilesMount(t *testing.T) {
 }
 
 func TestLimitsDefaults(t *testing.T) {
-	l := Limits{DecisionFuel: 5}.filled()
+	l := Limits{DecisionFuel: 5}.Filled()
 	d := DefaultLimits()
 	if l.DecisionFuel != 5 || l.MemoryBytes != d.MemoryBytes || l.OutputBytes != d.OutputBytes || l.DecisionTimeout != d.DecisionTimeout {
 		t.Fatalf("filled: %+v", l)
