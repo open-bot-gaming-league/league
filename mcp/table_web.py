@@ -596,6 +596,15 @@ def register_table_routes(server: MCPServer, web: TableWeb) -> None:
 
 
 RING_PATH = COOKIE_PATH + "/ring"
+SEAT_PREFIX = "seat_"  # a seat code: the ring table's, for one AI's chair (API.md)
+SEAT_CALLS = ("state", "next", "act", "join")  # what a seat code may ask
+
+
+def _seat_code(request: Request) -> str | None:
+    """The seat code a request's bearer token is, if it is one."""
+    scheme, _, token = (request.headers.get("authorization") or "").partition(" ")
+    token = token.strip()
+    return token if scheme.lower() == "bearer" and token.startswith(SEAT_PREFIX) else None
 
 
 class RingWeb:
@@ -607,6 +616,17 @@ class RingWeb:
     a person belongs to the account that opened it, and to another account
     is no table at all (404); a table only watched is open to whoever has
     its id. An account has one table to play at, the last it opened.
+
+    The owner may give bot chairs of their play table to AIs, from the
+    page only (seat, unseat): each gets a seat code (API.md). A request
+    whose bearer token is a seat code is that AI's, and needs no sign-in:
+    the code is its authority, passed to the ring table as `seat` in place
+    of an owner, and the ring table lets it act for its own chair at its
+    one table only (state, next, act, and join to take the chair). It has
+    no account here, so it reaches nothing else, and is rate-limited as a
+    program token is. This is a deliberate way past the sign-in's invite
+    list: only a table's owner can make a code, and taking the chair back
+    kills it.
 
     A program token plays its owner's table: it may open one (new with
     play), and its state, next and act are always about the owner's play
@@ -623,6 +643,9 @@ class RingWeb:
         POST /table/ring/api/new         {seed, play}
         POST /table/ring/api/next        {table, hand}
         POST /table/ring/api/act         {table, hand, step, kind, amount}
+        POST /table/ring/api/seat        {table, chair}   the owner's page: give a bot chair to an AI
+        POST /table/ring/api/unseat      {table, chair}   the owner's page: take it back
+        POST /table/ring/api/join        {name}           a seat code's (Authorization: Bearer seat_...)
     """
 
     def __init__(self, web: TableWeb, client: TableClient) -> None:
@@ -648,18 +671,21 @@ class RingWeb:
         status, ctype, body = await anyio.to_thread.run_sync(lambda: self.client.asset(quote(name)))
         return Response(body, status_code=status, media_type=ctype, headers={"Cache-Control": "no-cache"})
 
-    async def play(self, account: str, method: str, name: str, body: dict | None = None,
-                   table: str | None = None) -> dict:
-        """One call to the ring table for account: owner set to it; table
-        None means the account's play table. The ring table's refusals come
-        back as ApiError with their status (502 for anything else)."""
+    async def play(self, account: str | None, method: str, name: str, body: dict | None = None,
+                   table: str | None = None, seat: str | None = None) -> dict:
+        """One call to the ring table for account: owner set to it; or, with
+        seat, for the AI holding that seat code, with no owner. table None
+        means the account's play table, or the seat code's. The ring
+        table's refusals come back as ApiError with their status (502 for
+        anything else)."""
+        who = {"seat": seat} if seat is not None else {"owner": account}
         if method == "POST":
-            # Every spelling of owner and table goes: the ring table would read "Owner" as owner.
-            body = {k: v for k, v in (body or {}).items() if k.casefold() not in ("owner", "table")}
-            body = {**body, "owner": account, **({"table": table} if table is not None else {})}
+            # Every spelling of owner, seat and table goes: the ring table would read "Owner" as owner.
+            body = {k: v for k, v in (body or {}).items() if k.casefold() not in ("owner", "seat", "table")}
+            body = {**body, **who, **({"table": table} if table is not None else {})}
             call = lambda: self.client.request_json("POST", "api/" + name, body=body)  # noqa: E731
         else:
-            query = {"owner": account} if name in ("state", "info") else {}
+            query = dict(who) if seat is not None or name in ("state", "info") else {}
             if table is not None:
                 query["table"] = table
             call = lambda: self.client.request_json("GET", "api/" + name, query=query)  # noqa: E731
@@ -668,26 +694,48 @@ class RingWeb:
         except TableError as e:
             raise ApiError(e.status if e.status in (400, 404, 409) else 502, e.message) from e
 
+    async def as_seat(self, request: Request, method: str, name: str, code: str) -> dict:
+        """A request whose bearer token is a seat code: the AI's, at its
+        own chair."""
+        if name not in SEAT_CALLS:
+            raise ApiError(403, "a seat code plays its own chair at its table: state, next, act and join only")
+        try:
+            self.web.programs.take(code)
+        except programs.RateLimited as e:
+            raise ApiError(429, f"slow down: at most {programs.RATE:g} requests a second per seat code",
+                           headers={"Retry-After": str(max(1, math.ceil(e.wait)))}) from None
+        body = await self.web.json_body(request) if method == "POST" else None
+        table = body.get("table") if method == "POST" else request.query_params.get("table")
+        return await self.play(None, method, name, body, table, seat=code)
+
     def api(self, method: str, name: str) -> Callable:
         async def route(request: Request) -> Response:
             fresh, headers = None, {"Cache-Control": "no-store"}
             try:
-                account, fresh, party = await self.web.caller(request)
-                if account is None:
-                    raise ApiError(401, "sign in first", signIn=self.web.signin_url(RING_PATH + "/"))
-                program = party is not None and party.kind == PROGRAM
-                if party is None or party.kind != BROWSER and not program:
-                    raise ApiError(403, "only the ring table page or a program token can do this")
-                body = await self.web.json_body(request) if method == "POST" else None
-                if program and name == "new" and not (body or {}).get("play"):
-                    raise ApiError(403, "a program token plays its owner's table: open one with play, "
-                                        "not a table to watch")
-                table = body.get("table") if method == "POST" else request.query_params.get("table")
-                if program and name in ("state", "next", "act") and table is not None \
-                        and table != (await self.play(account, "GET", "info")).get("mine"):
-                    raise ApiError(404, "no such table to play at: a program token plays its owner's table, "
-                                        "api/info's mine (the table named has closed, or is only watched)")
-                result = await self.play(account, method, name, body, table)
+                code = _seat_code(request)
+                if code is not None:
+                    result = await self.as_seat(request, method, name, code)
+                else:
+                    account, fresh, party = await self.web.caller(request)
+                    if account is None:
+                        raise ApiError(401, "sign in first", signIn=self.web.signin_url(RING_PATH + "/"))
+                    program = party is not None and party.kind == PROGRAM
+                    if party is None or party.kind != BROWSER and not program:
+                        raise ApiError(403, "only the ring table page or a program token can do this")
+                    if name == "join":
+                        raise ApiError(400, "join with the seat code your user gave you: Authorization: Bearer seat_...")
+                    if program and name in ("seat", "unseat"):
+                        raise ApiError(403, "only the ring table page gives chairs to AIs and takes them back")
+                    body = await self.web.json_body(request) if method == "POST" else None
+                    if program and name == "new" and not (body or {}).get("play"):
+                        raise ApiError(403, "a program token plays its owner's table: open one with play, "
+                                            "not a table to watch")
+                    table = body.get("table") if method == "POST" else request.query_params.get("table")
+                    if program and name in ("state", "next", "act") and table is not None \
+                            and table != (await self.play(account, "GET", "info")).get("mine"):
+                        raise ApiError(404, "no such table to play at: a program token plays its owner's table, "
+                                            "api/info's mine (the table named has closed, or is only watched)")
+                    result = await self.play(account, method, name, body, table)
                 response = JSONResponse(result, headers=headers)
             except ApiError as e:
                 response = JSONResponse(e.body, status_code=e.status, headers={**headers, **e.headers})
@@ -701,6 +749,7 @@ def register_ring_routes(server: MCPServer, ring: RingWeb) -> None:
     ring.web.nav["ring"] = True
     for path in (RING_PATH, RING_PATH + "/"):
         server.custom_route(path, methods=["GET"])(ring.page)
-    for method, name in (("GET", "info"), ("GET", "state"), ("POST", "new"), ("POST", "next"), ("POST", "act")):
+    for method, name in (("GET", "info"), ("GET", "state"), ("POST", "new"), ("POST", "next"), ("POST", "act"),
+                         ("POST", "seat"), ("POST", "unseat"), ("POST", "join")):
         server.custom_route(f"{RING_PATH}/api/{name}", methods=[method])(ring.api(method, name))
     server.custom_route(RING_PATH + "/{name:path}", methods=["GET"])(ring.asset)

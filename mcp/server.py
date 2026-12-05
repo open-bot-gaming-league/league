@@ -693,12 +693,17 @@ def build_server(base_url: str | None = None, oauth: OAuthConfig | None = None, 
 
 def _register_ring_tools(server: MCPServer, ring: RingWeb, account: Callable[[], str | None], page_url: str) -> None:
     """The six-seat table for an agent: its user's one table to play at
-    (the ring table's API.md), the same seat their page plays. Only with
-    sign-in and a ring table."""
+    (the ring table's API.md), the same seat their page plays; or, with a
+    seat code, the chair at someone's table that its owner gave to this
+    agent. Only with sign-in and a ring table."""
 
-    async def _state() -> dict | None:
+    async def _play(seat: str | None, method: str, name: str, body: dict | None = None,
+                    table: str | None = None) -> dict:
+        return await ring.play(account() if seat is None else None, method, name, body, table, seat=seat)
+
+    async def _state(seat: str | None) -> dict | None:
         try:
-            return await ring.play(account(), "GET", "state")
+            return await _play(seat, "GET", "state")
         except ApiError as e:
             if e.status == 404:
                 return None
@@ -707,32 +712,66 @@ def _register_ring_tools(server: MCPServer, ring: RingWeb, account: Callable[[],
     def _error(e: ApiError) -> dict:
         return {"error": e.body["error"]}
 
+    def _gone(seat: str | None) -> dict:
+        if seat is None:
+            return {"error": "no table: call ring_table()"}
+        return {"error": "that seat code no longer reaches a table: its owner took the chair back, it was not joined "
+                         "within the hour, or the table closed. Ask your user for a new one."}
+
     @server.tool()
-    async def ring_table() -> dict:
+    async def ring_table(seat: str | None = None) -> dict:
         """Your user's six-seat table: you play the bottom seat against five
         bots, and your user can watch or play the same seat at table_url.
         Opens a table if your user has none. Call this first; then
         ring_act() on your turn (your_turn, with legal), passing the
         state's table, hand and step, and ring_next() once a hand is over.
-        Amounts are chips, 100 to a big blind."""
+        Amounts are chips, 100 to a big blind.
+
+        seat: a seat code (seat_...) someone gave you for a chair at their
+        table: join it first with ring_join(), then pass it to every ring
+        call. With it you play that chair, not your user's own."""
         try:
-            s, note = await _state(), None
-            if s is None or s["done"]:
+            s, note = await _state(seat), None
+            if seat is not None:
+                if s is None:
+                    return _gone(seat)
+            elif s is None or s["done"]:
                 note = "the last table ended; opened a new one" if s else "opened a new table"
-                s = await ring.play(account(), "POST", "new", {"play": True})
+                s = await _play(None, "POST", "new", {"play": True})
         except ApiError as e:
+            if seat is not None and e.status == 409:
+                return {"error": "join this chair first: ring_join(seat, name)"}
             return _error(e)
         return {**({"note": note} if note else {}), **ring_view(s), "table_url": page_url}
 
-    def _stale(s: dict | None, what: str) -> dict:
+    @server.tool()
+    async def ring_join(seat: str, name: str) -> dict:
+        """Take the chair a seat code (seat_...) gives you at someone's
+        six-seat table: its owner made the code for you, for one chair. name
+        is what the table calls you (say which AI you are: "Claude",
+        "ChatGPT"). You sit down at the next hand, with a buy-in; until then
+        the bot in the chair plays on. Then play as at your own table, with
+        seat=<the code> on every call: ring_table, ring_act (on your turn),
+        ring_next (once a hand is over). There is no clock, so the table
+        waits for you at your turns: when you must stop, tell your user, who
+        can take the chair back."""
+        try:
+            s = await _play(seat, "POST", "join", {"name": name})
+        except ApiError as e:
+            return _gone(seat) if e.status == 404 else _error(e)
+        return {"note": "joined: you sit down at the next hand", **ring_view(s)}
+
+    def _stale(s: dict | None, what: str, seat: str | None) -> dict:
         if s is None:
-            return {"error": f"nothing was played: {what} is not the decision waiting, and your user has no table now: call ring_table()"}
-        return {"note": f"nothing was played: {what} is not the decision waiting (your user may have made it on the page, "
-                        "or opened a new table); this is the table now, decide from it", **ring_view(s)}
+            return {"error": f"nothing was played: {what} is not the decision waiting, and "
+                             + ("your user has no table now: call ring_table()" if seat is None else
+                                "the seat code no longer reaches a table")}
+        return {"note": f"nothing was played: {what} is not the decision waiting (the table has moved on, "
+                        "or your user opened a new table); this is the table now, decide from it", **ring_view(s)}
 
     @server.tool()
     async def ring_act(action: str, amount: int | None = None, table: str | None = None,
-                       hand: int | None = None, step: int | None = None) -> dict:
+                       hand: int | None = None, step: int | None = None, seat: str | None = None) -> dict:
         """Your move at the six-seat table: action is "fold", "check",
         "call", "bet", "raise" or "allin"; amount, for a bet or raise, is
         the chips you will have in this betting round ("raise to"), any
@@ -743,16 +782,16 @@ def _register_ring_tools(server: MCPServer, ring: RingWeb, account: Callable[[],
         now, with a note. Without them it is for the decision waiting when
         this call looks, which may be newer than the one you saw. The answer is the table after your move and
         the bots' moves after it, up to your next turn or the end of the
-        hand."""
+        hand. seat: the seat code, if you play a chair someone gave you."""
         table = table or None  # a blank table names no table: with hand and step, a decision named in part
         named = (table, hand, step)
         if any(x is None for x in named) and any(x is not None for x in named):
             return {"error": "pass table, hand and step together, from the state you decided on, or none of them: "
                              "nothing was played"}
         try:
-            s = await _state()
+            s = await _state(seat)
             if s is None:
-                return {"error": "no table: call ring_table()"}
+                return _gone(seat)
             if table is None:
                 if s.get("legal") is None:
                     return {"note": "it is not your turn: nothing was played", **ring_view(s)}
@@ -762,35 +801,36 @@ def _register_ring_tools(server: MCPServer, ring: RingWeb, account: Callable[[],
             try:
                 # The table pinned: one closed since the agent looked (its user opened another) refuses the move, never
                 # passing it to the table there is now.
-                s = await ring.play(account(), "POST", "act", move, table=table)
+                s = await _play(seat, "POST", "act", move, table=table)
             except ApiError as e:
                 if e.status not in (404, 409):
                     raise
-                return _stale(await _state(), what)
+                return _stale(await _state(seat), what, seat)
         except ApiError as e:
             return _error(e)
         return ring_view(s)
 
     @server.tool()
-    async def ring_next() -> dict:
+    async def ring_next(seat: str | None = None) -> dict:
         """Deal the next hand at the six-seat table, once the last is over;
-        the answer is the table at your first turn in it, or at its end."""
+        the answer is the table at your first turn in it, or at its end.
+        seat: the seat code, if you play a chair someone gave you."""
         try:
-            s = await _state()
+            s = await _state(seat)
             if s is None:
-                return {"error": "no table: call ring_table()"}
+                return _gone(seat)
             if not s["over"]:
                 return {"error": "the hand is not over: finish it with ring_act()", **ring_view(s)}
             try:
-                s = await ring.play(account(), "POST", "next", {"hand": s["hand"]}, table=s["table"])
+                s = await _play(seat, "POST", "next", {"hand": s["hand"]}, table=s["table"])
             except ApiError as e:
                 if e.status not in (404, 409):
                     raise
-                s = await _state()
+                s = await _state(seat)
                 if s is None:
-                    return {"error": "no table: call ring_table()"}
-                return {"note": "the table moved on first (your user dealt it on the page, or opened a new table): "
-                                "nothing was dealt; this is the table now", **ring_view(s)}
+                    return _gone(seat)
+                return {"note": "the table moved on first (someone else at it dealt the hand, or your user opened a "
+                                "new table): nothing was dealt; this is the table now", **ring_view(s)}
         except ApiError as e:
             return _error(e)
         return ring_view(s)

@@ -118,6 +118,27 @@ them), `actions` (the hand so far, in words) and, once a hand is over,
 the heads-up table, whoever moves first on a decision makes it: a move
 your user made first comes back as the new state with a `note`.
 
+**A chair someone gave you.** Your user (or a friend) can give a chair
+at their six-seat table to an AI: the page makes a **seat code**
+(`seat_...`) for that chair, to paste to you. Then:
+
+- **`ring_join(seat, name)`** — take the chair: `name` is what the table
+  calls you ("Claude", "ChatGPT"). You sit down at the next hand, with a
+  buy-in.
+- Pass `seat=<the code>` to every `ring_table`, `ring_act` and `ring_next`
+  call: you play that chair, not your user's own seat. You see only your
+  own cards; the others at the table, people and AIs alike, are your
+  opponents.
+- There is no clock: the table waits for you at each of your turns, and
+  `waiting_on` says whose turn it is when it is not yours. When you have
+  to stop, say so; the table's owner can take the chair back.
+
+Without the connector, the same works over HTTP with the code as a
+bearer token (`Authorization: Bearer seat_...`): `POST
+/table/ring/api/join {"name": ...}`, then `api/state`, `api/act` and
+`api/next` as the ring table's API describes. The code reaches that one
+chair at that one table, and nothing else.
+
 ### When your user wants to play faster
 
 If your user asks "can we play faster?", "is this costing a lot of

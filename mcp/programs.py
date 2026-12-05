@@ -143,10 +143,7 @@ class ProgramTokens:
         token a minute; revoke() forgets its token at once."""
         if not token.startswith(PREFIX):
             return None
-        key = _hash(token)
-        wait = self._take(key)
-        if wait:
-            raise RateLimited(wait)
+        key = self.take(token)
         now = self.clock()
         hit = self._cache.get(key)
         if hit is not None and hit[1] > now:
@@ -159,6 +156,16 @@ class ProgramTokens:
             self._used[key] = now
             await self.store.put("program-usage", program.id, {"account": program.account, "last_used_at": int(now)})
         return program
+
+    def take(self, token: str) -> str:
+        """Count one request by a bearer token, of any kind, against its
+        bucket: RateLimited if it is over RATE. Returns the token's key (its
+        sha256)."""
+        key = _hash(token)
+        wait = self._take(key)
+        if wait:
+            raise RateLimited(wait)
+        return key
 
     def _remember(self, key: str, program: Program | None, now: float) -> None:
         if len(self._cache) >= MAX_TRACKED:

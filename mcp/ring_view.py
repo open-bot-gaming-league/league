@@ -1,6 +1,6 @@
 """What an agent sees of its user's six-seat table (the ring table's state,
 poker/arena/cmd/ringtable/API.md), cut down to what a decision needs: the
-MCP tools ring_table, ring_act and ring_next answer with view(state)."""
+MCP tools ring_table, ring_act, ring_next and ring_join answer with view(state)."""
 
 ROUNDS = ("preflop", "flop", "turn", "river")
 
@@ -33,6 +33,8 @@ def view(s: dict) -> dict:
         "done": s["done"],
         "your_turn": s.get("legal") is not None,
     }
+    if not s["over"] and s.get("legal") is None:  # another person's turn: the table waits for them, not you
+        out["waiting_on"] = {"seat": s["toAct"], "name": seats[s["toAct"]]["name"], "seconds": s.get("waited", 0)}
     if you is not None:
         out["your_seat"] = you
         out["your_cards"] = seats[you]["cards"]
@@ -42,7 +44,8 @@ def view(s: dict) -> dict:
     out["button"] = s["button"]
     out["seats"] = [
         {"seat": x["chair"], "name": x["name"], "stack": x["stack"], "in_round": x["inRound"], "folded": x["folded"],
-         "all_in": x["allIn"], **({"cards": x["cards"]} if x["cards"] and x["chair"] != you else {})}
+         "all_in": x["allIn"], **({"cards": x["cards"]} if x["cards"] and x["chair"] != you else {}),
+         **({"ai": True} if (x.get("ai") or {}).get("status") == "seated" else {})}
         for x in seats
     ]
     if s.get("legal") is not None:

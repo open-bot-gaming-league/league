@@ -31,6 +31,7 @@ class FakeRing(BaseHTTPRequestHandler):
 
     tables: dict = {}
     mine: dict = {}  # owner -> their play table
+    codes: dict = {}  # seat code -> its table
     race = False  # the next act finds its decision already made
     replace = False  # the next act finds its table closed: its owner opened a new one first
     seen: list = []
@@ -58,7 +59,7 @@ class FakeRing(BaseHTTPRequestHandler):
             return self._send(200, {"seats": 6, **({"mine": mine} if mine and self.path.startswith("/api/info") else {})})
         if self.path.startswith("/api/state?"):
             q = parse_qs(urlsplit(self.path).query)
-            t = self._table(q.get("table", [""])[0], q.get("owner", [""])[0])
+            t = self._table(q.get("table", [""])[0], q.get("owner", [""])[0], q.get("seat", [""])[0])
             if t is None:
                 return self._send(404, {"error": "no table"})
             return self._send(200, self._state(t))
@@ -74,10 +75,18 @@ class FakeRing(BaseHTTPRequestHandler):
         if self.path == "/api/act" and FakeRing.replace:
             FakeRing.replace = False
             self._open(body.get("owner", ""), True)
-        t = self._table(body.get("table"), body.get("owner", ""))
+        t = self._table(body.get("table"), body.get("owner", ""), body.get("seat", ""))
         if t is None:
             return self._send(404, {"error": "no table"})
         tb = FakeRing.tables[t]
+        if self.path == "/api/seat":  # a code for the chair, in the owner's state
+            code = f"seat_{len(FakeRing.codes) + 1}"
+            FakeRing.codes[code] = t
+            s = self._state(t)
+            s["seats"][body["chair"]]["ai"] = {"status": "invited", "code": code, "expires": 3600}
+            return self._send(200, s)
+        if self.path in ("/api/join", "/api/unseat"):
+            return self._send(200, self._state(t))
         if self.path == "/api/next":
             if tb["hand"] != body.get("hand"):
                 return self._send(409, {"error": "not that hand"})
@@ -129,7 +138,10 @@ class FakeRing(BaseHTTPRequestHandler):
             FakeRing.mine[opener] = t
         return t
 
-    def _table(self, t, owner):
+    def _table(self, t, owner, seat=""):
+        if seat:
+            at = FakeRing.codes.get(seat)
+            return at if at and t in (None, "", at) else None
         if not t and owner:
             t = FakeRing.mine.get(owner)
         tb = FakeRing.tables.get(t)
@@ -141,6 +153,7 @@ class FakeRing(BaseHTTPRequestHandler):
 @pytest.fixture
 def ring_site(serve_asgi, free_port, monkeypatch):
     FakeRing.tables, FakeRing.mine, FakeRing.seen, FakeRing.race, FakeRing.replace = {}, {}, [], False, False
+    FakeRing.codes = {}
     ring = ThreadingHTTPServer(("127.0.0.1", 0), FakeRing)
     threading.Thread(target=ring.serve_forever, daemon=True).start()
     monkeypatch.setenv("OBGL_RING_URL", f"http://127.0.0.1:{ring.server_address[1]}/")
@@ -406,3 +419,95 @@ async def test_a_watch_table_link_opens_the_same_table_for_any_signed_in_account
         assert r.status_code == 200 and r.json() == as_alice
         assert [(m, urlsplit(u).path, parse_qs(urlsplit(u).query)) for m, u in FakeRing.seen] == [
             ("GET", "/api/state", {"table": [made["table"]], "owner": [f"github:{USER_B['id']}"]})]  # bob as bob, not as the opener
+
+
+async def _seat_code(site, user, chair=2):
+    """user's play table, and a seat code for chair there, made on the page."""
+    async with site.browser(user) as browser:
+        t = (await browser.post("/table/ring/api/new", json={"play": True})).json()["table"]
+        r = await browser.post("/table/ring/api/seat", json={"table": t, "chair": chair, "owner": "someone else"})
+        assert r.status_code == 200, r.text
+        owner = FakeRing.tables[t]["owner"]
+        assert FakeRing.seen[-1] == ("POST", "/api/seat", {"table": t, "chair": chair, "owner": owner})
+        return t, r.json()["seats"][chair]["ai"]["code"]
+
+
+@pytest.mark.asyncio
+async def test_a_seat_code_plays_its_chair_without_sign_in(ring_site):
+    """The owner gives a chair to an AI on the page and gets a seat code.
+    A request whose bearer token is that code needs no sign-in: it reaches
+    the ring table as `seat`, never with an owner (any owner or seat the
+    caller sends is dropped), and only for state, next, act and join; it
+    cannot open a table, read info, or give or take chairs. Only the page
+    gives and takes chairs: a program token cannot, and join without a
+    seat code is refused."""
+    t, code = await _seat_code(ring_site, USER_A)
+    owner = FakeRing.tables[t]["owner"]
+    async with httpx2.AsyncClient(base_url=ring_site.base, timeout=10) as http:
+        auth = {"Authorization": f"Bearer {code}"}
+        r = await http.post("/table/ring/api/join", json={"name": "Claude", "owner": owner, "Seat": "x", "seat": "y"}, headers=auth)
+        assert r.status_code == 200, r.text
+        assert FakeRing.seen[-1] == ("POST", "/api/join", {"name": "Claude", "seat": code})
+        r = await http.get("/table/ring/api/state", params={"table": t, "owner": owner}, headers=auth)
+        assert r.status_code == 200 and FakeRing.seen[-1] == ("GET", "/api/state?" + urlencode({"seat": code, "table": t}))
+        r = await http.post("/table/ring/api/next", json={"table": t, "hand": 0, "OWNER": owner}, headers=auth)
+        assert r.status_code == 200 and FakeRing.seen[-1] == ("POST", "/api/next", {"hand": 0, "seat": code, "table": t})
+        r = await http.post("/table/ring/api/act", json={"table": t, "hand": 1, "step": 0, "kind": "call"}, headers=auth)
+        assert r.status_code == 200 and FakeRing.seen[-1] == ("POST", "/api/act", {"hand": 1, "step": 0, "kind": "call", "seat": code, "table": t})
+        asked = len(FakeRing.seen)
+        for method, name in (("GET", "info"), ("POST", "new"), ("POST", "seat"), ("POST", "unseat")):
+            r = await http.request(method, f"/table/ring/api/{name}", json={"play": True, "table": t, "chair": 3} if method == "POST" else None,
+                                   headers=auth)
+            assert r.status_code == 403, (name, r.status_code)
+        assert len(FakeRing.seen) == asked  # refused before the ring table was asked
+        r = await http.get("/table/ring/api/state", headers={"Authorization": "Bearer seat_unknown"})
+        assert r.status_code == 404  # the ring table knows no such code
+        assert (await http.get("/table/ring/api/state")).status_code == 401  # no code, no sign-in
+    token = await _token(ring_site, USER_A)
+    async with httpx2.AsyncClient(base_url=ring_site.base, timeout=10) as http:
+        auth = {"Authorization": f"Bearer {token}"}
+        for name in ("seat", "unseat"):
+            r = await http.post(f"/table/ring/api/{name}", json={"table": t, "chair": 3}, headers=auth)
+            assert r.status_code == 403, name
+    async with ring_site.browser(USER_A) as alice:
+        assert (await alice.post("/table/ring/api/join", json={"name": "me"})).status_code == 400
+        r = await alice.post("/table/ring/api/unseat", json={"table": t, "chair": 2})
+        assert r.status_code == 200 and FakeRing.seen[-1] == ("POST", "/api/unseat", {"table": t, "chair": 2, "owner": owner})
+
+
+@pytest.mark.asyncio
+async def test_a_seat_code_is_rate_limited(ring_site):
+    """A seat code has a program token's rate, before the ring table is asked."""
+    _, code = await _seat_code(ring_site, USER_A)
+    async with httpx2.AsyncClient(base_url=ring_site.base, timeout=30) as http:
+        auth = {"Authorization": f"Bearer {code}"}
+        asked = len(FakeRing.seen)
+        answers = await asyncio.gather(*(http.get("/table/ring/api/state", headers=auth) for _ in range(100)))
+        codes = [r.status_code for r in answers]
+        assert 429 in codes and set(codes) <= {200, 429}, codes
+        assert len(FakeRing.seen) - asked == codes.count(200)
+
+
+@pytest.mark.asyncio
+async def test_an_agent_plays_a_chair_someone_gave_it(ring_site):
+    """Another account's agent joins a chair at alice's table with her seat
+    code and plays it: every call goes as the seat, not as its own user."""
+    t, code = await _seat_code(ring_site, USER_A)
+    token = await ring_site.agent_token(USER_B)
+    async with ot.mcp_client(f"{ring_site.base}/mcp", token) as mcp:
+        assert "ring_join" in {x.name for x in (await mcp.list_tools()).tools}
+        s = _payload(await mcp.call_tool("ring_join", {"seat": code, "name": "ChatGPT"}))
+        assert s["note"].startswith("joined") and s["table"] == t
+        assert FakeRing.seen[-1] == ("POST", "/api/join", {"name": "ChatGPT", "seat": code})
+        s = _payload(await mcp.call_tool("ring_table", {"seat": code}))
+        assert s["table"] == t and "note" not in s  # no table opened for it
+        s = _payload(await mcp.call_tool("ring_next", {"seat": code}))
+        assert s["hand"] == 1 and FakeRing.seen[-1] == ("POST", "/api/next", {"hand": 0, "seat": code, "table": t})
+        s = _payload(await mcp.call_tool("ring_act", {"action": "call", "seat": code}))
+        assert FakeRing.seen[-1] == ("POST", "/api/act", {"hand": 1, "step": 0, "kind": "call", "seat": code, "table": t})
+        assert not any(x[0] == "POST" and x[2].get("owner") == f"github:{USER_B['id']}" for x in FakeRing.seen if len(x) > 2)
+        for tool, args in (("ring_table", {}), ("ring_next", {}), ("ring_act", {"action": "call"})):
+            out = _payload(await mcp.call_tool(tool, {**args, "seat": "seat_gone"}))
+            assert "no longer reaches a table" in out["error"], tool
+        out = _payload(await mcp.call_tool("ring_join", {"seat": "seat_gone", "name": "x"}))
+        assert "no longer reaches a table" in out["error"]
