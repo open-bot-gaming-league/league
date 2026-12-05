@@ -79,6 +79,24 @@ def shot(page, name):
         page.screenshot(path=os.path.join(SHOTS, name + ".png"))
 
 
+DIAG_JS = """() => {
+    const t = window.table;
+    if (!t || !t.st) return {table: !!t};
+    return {hand: t.st.hand, step: t.st.step, over: !!t.st.over, settled: !!(t.settled && t.settled()),
+            asleep: !!t.asleep, behind: t.behind, replaying: !!t.replaying, busy: !!t.busy};
+}"""
+
+
+def diagnose(page, began):
+    """One line for a failed command: how long it ran, the box's load, and where the page's table was,
+    so a timeout says whether the page was slow, asleep, replaying a backlog, or stuck."""
+    try:
+        where = page.evaluate(DIAG_JS)
+    except Exception as e:  # noqa: BLE001
+        where = f"page unreadable: {type(e).__name__}"
+    return f"after {time.monotonic() - began:.2f}s, load {os.getloadavg()[0]:.1f}, table {where}"
+
+
 def settle(page, timeout=SETTLE):
     page.wait_for_function("() => window.table && window.table.st && window.table.settled()", timeout=timeout)
 
@@ -488,6 +506,7 @@ def main():
             cmd = line.split()
             if not cmd:
                 continue
+            began = time.monotonic()
             try:
                 if cmd[0] == "PLAY":
                     page.goto(BASE + "/table/")
@@ -739,8 +758,14 @@ def main():
                 else:
                     say(f"FAIL unknown command {cmd[0]}")
             except Exception as e:  # noqa: BLE001
-                shot(page, "failure")
-                say(f"FAIL {cmd[0]}: {type(e).__name__}: {str(e).splitlines()[0] if str(e) else ''}")
+                line = f"FAIL {cmd[0]}: {type(e).__name__}: {str(e).splitlines()[0] if str(e) else ''} [{diagnose(page, began)}]"
+                try:
+                    shot(page, "failure")    # best effort: a page that can't be shot must not hide the FAIL line
+                except Exception:  # noqa: BLE001
+                    line += " [no failure screenshot]"
+                say(line)
+            else:
+                print(f"TIMING {cmd[0]} {time.monotonic() - began:.2f}s load {os.getloadavg()[0]:.1f}", file=sys.stderr, flush=True)
         browser.close()
 
 
