@@ -255,6 +255,15 @@ func (d Dir) Hands(table int, lines []HandLine) error {
 	return f.Close()
 }
 
+// Result writes the session's merged result, result.json.
+func (d Dir) Result(m SessionResult) error {
+	b, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return err
+	}
+	return replace(filepath.Join(string(d), "result.json"), append(b, '\n'))
+}
+
 // replace writes path whole: a temporary file beside it, renamed over it.
 func replace(path string, b []byte) error {
 	tmp := path + ".tmp"

@@ -17,11 +17,9 @@ import (
 	"io/fs"
 	"log"
 	"net/http"
-	"os"
 	"strings"
 	"time"
 
-	"github.com/open-bot-gaming-league/league/poker/arena"
 	"github.com/open-bot-gaming-league/league/poker/arena/session"
 	"github.com/open-bot-gaming-league/league/poker/engine/sdk"
 )
@@ -62,34 +60,11 @@ func main() {
 	log.Fatal(http.ListenAndServe(*addr, s.handler(page)))
 }
 
-// load reads a -bot flag: compiles the module (building a package
-// directory first) and opens the data directory, if any.
+// load reads a -bot flag (session.LoadModule).
 func load(flagValue string) (entrant, error) {
-	name, path, ok := strings.Cut(flagValue, "=")
-	if !ok || name == "" || path == "" {
-		return entrant{}, fmt.Errorf("ringtable: -bot %q is not Name=path", flagValue)
-	}
-	path, dataDir, _ := strings.Cut(path, "@")
-	var wasm []byte
-	var err error
-	if strings.HasSuffix(path, ".wasm") {
-		wasm, err = os.ReadFile(path)
-	} else {
-		wasm, err = session.Build(path)
-	}
+	m, err := session.LoadModule(flagValue)
 	if err != nil {
-		return entrant{}, fmt.Errorf("ringtable: %s: %w", name, err)
+		return entrant{}, fmt.Errorf("ringtable: %w", err)
 	}
-	p, err := arena.Compile(wasm)
-	if err != nil {
-		return entrant{}, fmt.Errorf("ringtable: %s: %w", name, err)
-	}
-	var data fs.FS
-	if dataDir != "" {
-		if _, err := os.Stat(dataDir); err != nil {
-			return entrant{}, fmt.Errorf("ringtable: %s's data: %w", name, err)
-		}
-		data = os.DirFS(dataDir)
-	}
-	return entrant{Name: name, Seat: func() (sdk.Bot, error) { return session.Seat(p, data) }}, nil
+	return entrant{Name: m.Name, Seat: func() (sdk.Bot, error) { return m.Start() }}, nil
 }
