@@ -29,7 +29,9 @@ anything else, so an image change cannot silently go missing locally.
 
 Files: `run.sh`, `common.sh` (env handling), `image.py` (Dockerfile emulator), `stage-data.sh` (bot data),
 `bot-data.sha256` and `ring-data.sha256` (manifests), `smoke.py` (HTTP proof; with OAuth it checks the sign-in page and,
-only against a server wired to a test IdP, signs in and plays).
+only against a server wired to a test IdP, signs in and plays), `release-contract.sh` (a bot built the documented
+way at a sha still passes the release's submission check and plays in its host: `release-contract.sh <sha>
+<release-sha>`, both commits already in the repository; it needs Go and no running stack).
 
 ## Bot data and the manifest
 
