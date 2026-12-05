@@ -221,15 +221,16 @@ func read(s sdk.State) *table {
 		// Each unknown chair went all in posting its blind, or posted it
 		// exactly. One unknown chair paid what is left. Two left a sum the
 		// State cannot split (20/60 and 30/50 look alike after the
-		// preflop), so they share it in proportion to their blinds, each
-		// within its blind: an estimate, exact when both paid in full.
+		// preflop), so they share it in proportion to their blinds, kept
+		// where a split is possible: each paid at least a chip and at most
+		// its blind. An estimate, exact when both paid in full.
 		switch len(unknown) {
 		case 1:
 			paid[unknown[0]] = known
 		case 2:
-			sb := min(known*sbAmount/(sbAmount+bbAmount), sbAmount)
-			paid[unknown[0]] = sb
-			paid[unknown[1]] = min(known-sb, bbAmount)
+			lo, hi := max(1, known-bbAmount), min(sbAmount, known-1)
+			sb := min(max(known*sbAmount/(sbAmount+bbAmount), lo), hi)
+			paid[unknown[0]], paid[unknown[1]] = sb, known-sb
 		}
 		for j := range paid {
 			t.committed[j] += paid[j]

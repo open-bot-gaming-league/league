@@ -195,14 +195,14 @@ func shortBlinds(t *testing.T, sb, bb int) sdk.State {
 // both get the same estimate, which keeps every chip and keeps each blind
 // within its size.
 func TestShortBlindsEstimate(t *testing.T) {
-	for _, c := range [][2]int{{20, 60}, {30, 50}, {50, 30}, {10, 10}} {
+	for _, c := range [][2]int{{20, 60}, {30, 50}, {50, 30}, {10, 10}, {1, 1}, {1, 99}, {49, 1}, {50, 100}} {
 		tb := read(shortBlinds(t, c[0], c[1]))
 		sum := 0
 		for _, x := range tb.committed {
 			sum += x
 		}
 		sb, bb := tb.committed[0], tb.committed[1]
-		if sum != tb.s.Pot || sb < 0 || sb > 50 || bb < 0 || bb > 100 || sb+bb != c[0]+c[1] {
+		if sum != tb.s.Pot || sb < 1 || sb > 50 || bb < 1 || bb > 100 || sb+bb != c[0]+c[1] {
 			t.Errorf("blinds %v: committed %v (pot %d)", c, tb.committed, tb.s.Pot)
 		}
 	}
