@@ -5,6 +5,7 @@
 package nn
 
 import (
+	"fmt"
 	"math"
 
 	"github.com/open-bot-gaming-league/league/poker/engine"
@@ -14,6 +15,16 @@ import (
 // The state is a set of binary features (the indices of the ones) and a
 // fixed block of reals. Seats are relative to the player: 0 is itself, 1
 // the next chair clockwise, and so on.
+// MaxSeats is the most chairs a table may have: the encoding has a slot
+// for each seat relative to the player's own.
+const MaxSeats = nSeats
+
+func mustFit(s sdk.State) {
+	if len(s.Seats) > MaxSeats {
+		panic(fmt.Sprintf("nn: a table of %d chairs; this player plays at most %d", len(s.Seats), MaxSeats))
+	}
+}
+
 const (
 	nSeats  = 6
 	histLen = 24 // the most recent moves kept
@@ -207,8 +218,18 @@ func read(s sdk.State) *table {
 			}
 			known -= paid[chair]
 		}
-		for _, c := range unknown {
-			paid[c], known = known, 0
+		// Each unknown chair went all in posting its blind, or posted it
+		// exactly. One unknown chair paid what is left. Two left a sum the
+		// State cannot split (20/60 and 30/50 look alike after the
+		// preflop), so they share it in proportion to their blinds, each
+		// within its blind: an estimate, exact when both paid in full.
+		switch len(unknown) {
+		case 1:
+			paid[unknown[0]] = known
+		case 2:
+			sb := min(known*sbAmount/(sbAmount+bbAmount), sbAmount)
+			paid[unknown[0]] = sb
+			paid[unknown[1]] = min(known-sb, bbAmount)
 		}
 		for j := range paid {
 			t.committed[j] += paid[j]
@@ -306,7 +327,11 @@ func (t *table) effective() int {
 
 // Encode writes the State's encoding into o and returns the menu's legal
 // mask.
+//
+// It plays tables of at most MaxSeats chairs (the encoding has six seat
+// slots) and panics on a larger one.
 func Encode(s sdk.State, o *Obs) Mask {
+	mustFit(s)
 	t := read(s)
 	t.capStacks()
 	return t.encode(o)

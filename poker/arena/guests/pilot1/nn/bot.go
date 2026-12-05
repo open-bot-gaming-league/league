@@ -21,6 +21,7 @@ func (b *Bot) Act(s sdk.State) sdk.Action { return b.Decide(s, s.Rand) }
 
 // Decide is the move for s, its one draw from rng.
 func (b *Bot) Decide(s sdk.State, rng *rand.Rand) sdk.Action {
+	mustFit(s)
 	t := read(s)
 	t.capStacks()
 	mask := t.encode(&b.obs)

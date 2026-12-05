@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/open-bot-gaming-league/league/poker/engine"
 	"github.com/open-bot-gaming-league/league/poker/engine/sdk"
 )
 
@@ -163,4 +164,62 @@ func TestLogitsOfAZeroNet(t *testing.T) {
 	if g := gelu(1); math.Abs(g-0.8413447460685429) > 1e-15 {
 		t.Fatalf("gelu(1) = %v", g)
 	}
+}
+
+// shortBlinds is a live flop where both blinds went all in posting:
+// chair 0 the small blind with sb chips, chair 1 the big blind with bb,
+// chairs 2 and 3 called, 4 and 5 folded.
+func shortBlinds(t *testing.T, sb, bb int) sdk.State {
+	t.Helper()
+	cards := make([]engine.Card, engine.RingCards(6))
+	for i := range cards {
+		cards[i] = engine.Card(i)
+	}
+	h, err := engine.NewRingHand([]int{sb, bb, 1000, 1000, 1000, 1000}, 5, 50, 100, cards)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []sdk.Kind{sdk.Call, sdk.Call, sdk.Fold, sdk.Fold} {
+		if err := sdk.PlayRing(h, sdk.Action{Kind: k}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := sdk.RingState(h, 1, h.ToAct(), 100, nil)
+	if s.Round != sdk.Flop || s.Seat != 2 {
+		t.Fatalf("round %v, chair %d to act", s.Round, s.Seat)
+	}
+	return s
+}
+
+// After the preflop the State cannot tell 20/60 from 30/50 in the blinds:
+// both get the same estimate, which keeps every chip and keeps each blind
+// within its size.
+func TestShortBlindsEstimate(t *testing.T) {
+	for _, c := range [][2]int{{20, 60}, {30, 50}, {50, 30}, {10, 10}} {
+		tb := read(shortBlinds(t, c[0], c[1]))
+		sum := 0
+		for _, x := range tb.committed {
+			sum += x
+		}
+		sb, bb := tb.committed[0], tb.committed[1]
+		if sum != tb.s.Pot || sb < 0 || sb > 50 || bb < 0 || bb > 100 || sb+bb != c[0]+c[1] {
+			t.Errorf("blinds %v: committed %v (pot %d)", c, tb.committed, tb.s.Pot)
+		}
+	}
+	a, b := read(shortBlinds(t, 20, 60)), read(shortBlinds(t, 30, 50))
+	if a.committed[0] != 26 || a.committed[1] != 54 || !equalInts(a.committed, b.committed) {
+		t.Errorf("20/60 gives %v, 30/50 gives %v: want 26/54 for both", a.committed, b.committed)
+	}
+}
+
+func TestMoreThanSixChairsPanics(t *testing.T) {
+	s := flopState(t)
+	s.Seats = append(s.Seats, sdk.SeatState{Folded: true})
+	defer func() {
+		if recover() == nil {
+			t.Fatal("a seven-chair State encoded")
+		}
+	}()
+	var o Obs
+	Encode(s, &o)
 }
