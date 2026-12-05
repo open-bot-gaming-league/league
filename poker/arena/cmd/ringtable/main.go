@@ -44,11 +44,14 @@ func main() {
 		log.Fatal("ringtable: no -bot: the pool is empty")
 	}
 	var pool []entrant
+	start := time.Now()
 	for _, b := range bots {
+		t0 := time.Now()
 		e, err := load(b)
 		if err != nil {
 			log.Fatal(err)
 		}
+		log.Printf("ringtable: loaded %s in %d ms (module %.12s)", e.Name, time.Since(t0).Milliseconds(), e.module)
 		pool = append(pool, e)
 	}
 	s := newServer(pool, *hands, *maxTables, *idle)
@@ -56,7 +59,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	log.Printf("ringtable: %d bots in the pool, serving on %s", len(pool), *addr)
+	log.Printf("ringtable: %d bots in the pool, loaded in %d ms; serving on %s", len(pool), time.Since(start).Milliseconds(), *addr)
 	log.Fatal(http.ListenAndServe(*addr, s.handler(page)))
 }
 
@@ -66,5 +69,5 @@ func load(flagValue string) (entrant, error) {
 	if err != nil {
 		return entrant{}, fmt.Errorf("ringtable: %w", err)
 	}
-	return entrant{Name: m.Name, Seat: func() (sdk.Bot, error) { return m.Start() }}, nil
+	return entrant{Name: m.Name, module: m.Module, Seat: func() (sdk.Bot, error) { return m.Start() }}, nil
 }

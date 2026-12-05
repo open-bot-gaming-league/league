@@ -56,13 +56,16 @@ except Exception:
 }
 
 # wait_healthy ADDR PID NAME: until the server at ADDR answers /health; the
-# container stops if it does not within 30 s or exits first.
+# container stops if it exits first or has not answered after 150 tries.
+# A try is one health_check (a python start, slow on a busy single vCPU)
+# then 0.2 s, so the bound is 30 s of sleeps plus 150 checks: about 49 s
+# when the ring table loaded its bots on Cloud Run's 1 vCPU, not 30 s.
 wait_healthy() {
   i=0
   while ! health_check "$1"; do
     i=$((i + 1))
     if [ "$i" -ge 150 ]; then
-      echo "entrypoint: $3 server did not answer /health within 30s" >&2
+      echo "entrypoint: $3 server did not answer /health in 150 tries (30 s of waits plus the checks)" >&2
       cleanup
       exit 1
     fi

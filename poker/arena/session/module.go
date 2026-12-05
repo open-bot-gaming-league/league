@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/open-bot-gaming-league/league/poker/arena"
 )
@@ -16,6 +17,33 @@ type Module struct {
 	Entrant
 	prog *arena.Program
 	data fs.FS
+}
+
+// compiled is every module compiled in this process, by its sha: bots
+// that share a module (the animals share tgen's, each with its own data)
+// compile it once. A Program starts any number of bots, concurrently.
+var compiled = &programCache{compile: arena.Compile, by: map[string]*arena.Program{}}
+
+type programCache struct {
+	mu      sync.Mutex
+	compile func([]byte) (*arena.Program, error)
+	by      map[string]*arena.Program
+}
+
+// get is the module with sha compiled, compiling wasm if it is the first;
+// a module that fails to compile is not kept, so it fails again.
+func (c *programCache) get(sha string, wasm []byte) (*arena.Program, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if p := c.by[sha]; p != nil {
+		return p, nil
+	}
+	p, err := c.compile(wasm)
+	if err != nil {
+		return nil, err
+	}
+	c.by[sha] = p
+	return p, nil
 }
 
 // LoadModule reads a bot given as Name=path or Name=path@datadir: path is
@@ -38,7 +66,7 @@ func LoadModule(spec string) (*Module, error) {
 		return nil, fmt.Errorf("session: %s: %w", name, err)
 	}
 	m := &Module{Entrant: Entrant{Name: name, Module: ModuleSHA(wasm)}}
-	if m.prog, err = arena.Compile(wasm); err != nil {
+	if m.prog, err = compiled.get(m.Module, wasm); err != nil {
 		return nil, fmt.Errorf("session: %s: %w", name, err)
 	}
 	if dataDir != "" {

@@ -30,8 +30,9 @@ const seats = 6
 
 // entrant is a bot in the pool: its name, and how to seat a fresh one.
 type entrant struct {
-	Name string
-	Seat func() (sdk.Bot, error)
+	Name   string
+	module string // its module's sha, for the log
+	Seat   func() (sdk.Bot, error)
 }
 
 // player is a seated bot with the name the page shows for it.

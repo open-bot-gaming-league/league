@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/open-bot-gaming-league/league/poker/arena"
 	"github.com/open-bot-gaming-league/league/poker/engine/sdk"
 )
 
@@ -126,5 +127,53 @@ func TestRunOnWasmBots(t *testing.T) {
 				t.Fatalf("table %d chair %d: %+v, planned %s", i, c, e, want.Name)
 			}
 		}
+	}
+}
+
+// Bots that share a module compile it once: the animals are one module
+// with four data directories. Each still reads its own data.
+func TestLoadModuleCompilesEachModuleOnce(t *testing.T) {
+	wasm, err := Build("../guests/tgen")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "tgen.wasm")
+	if err := os.WriteFile(path, wasm, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	old := compiled
+	compiled = &programCache{compile: func(w []byte) (*arena.Program, error) { n++; return arena.Compile(w) }, by: map[string]*arena.Program{}}
+	defer func() { compiled = old }()
+	var ms []*Module
+	for _, animal := range []string{"badger", "jaguar"} {
+		m, err := LoadModule("A=" + path + "@../guests/tgen/animals/" + animal)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ms = append(ms, m)
+	}
+	if n != 1 || ms[0].prog != ms[1].prog || ms[0].Data == ms[1].Data {
+		t.Fatalf("%d compiles for one module twice; one program %v; data %s %s", n, ms[0].prog == ms[1].prog, ms[0].Data, ms[1].Data)
+	}
+	for _, m := range ms {
+		b, err := m.Start()
+		if err != nil || b.Fault() != nil {
+			t.Fatalf("%v %v", err, b.Fault())
+		}
+		b.Close()
+	}
+	// A module that does not compile is not kept: it fails each time.
+	bad := filepath.Join(t.TempDir(), "bad.wasm")
+	if err := os.WriteFile(bad, []byte("not wasm"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if _, err := LoadModule("B=" + bad); err == nil {
+			t.Fatal("a module that does not compile loaded")
+		}
+	}
+	if n != 3 {
+		t.Fatalf("%d compiles: the bad module should be tried each time", n)
 	}
 }
