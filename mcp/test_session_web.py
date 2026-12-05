@@ -5,6 +5,8 @@ sign-in.
     python -m pytest mcp/test_session_web.py -q
 """
 
+import asyncio
+import gzip
 import json
 import os
 import shutil
@@ -33,13 +35,28 @@ def _copy(root, name, owner):
     (root / name / "plan.json").write_text(json.dumps(plan))
 
 
-@pytest.fixture
-def sessions_site(serve_asgi, free_port, monkeypatch, tmp_path):
-    _copy(tmp_path, "alices", f"github:{USER_A['id']}")
-    _copy(tmp_path, "bobs", f"github:{USER_B['id']}")
-    _copy(tmp_path, "nobodys", None)
-    monkeypatch.setenv("OBGL_SESSIONS_DIR", str(tmp_path))
-    with _site(serve_asgi, free_port, MemoryStore()) as s:
+@pytest.fixture(params=["dir", "cloud"])
+def sessions_site(request, serve_asgi, free_port, monkeypatch, tmp_path):
+    """Alice's, Bob's and an ownerless session, read from a session
+    directory, or from what the session worker filed in the store and the
+    hand-log bucket (here in memory)."""
+    owners = {"alices": f"github:{USER_A['id']}", "bobs": f"github:{USER_B['id']}", "nobodys": None}
+    store = MemoryStore()
+    if request.param == "dir":
+        for name, owner in owners.items():
+            _copy(tmp_path, name, owner)
+        monkeypatch.setenv("OBGL_SESSIONS_DIR", str(tmp_path))
+    else:
+        import session_blobs
+        from test_session_store import directory, file_all
+
+        blobs = session_blobs.MemoryBlobs()
+        for name, owner in owners.items():
+            file_all(asyncio.run, store, blobs, directory(tmp_path, name, owner))
+        monkeypatch.delenv("OBGL_SESSIONS_DIR", raising=False)
+        monkeypatch.setenv("OBGL_SESSION_HANDS_BUCKET", "hands")
+        monkeypatch.setattr(session_blobs, "GcsBlobs", lambda bucket: blobs)
+    with _site(serve_asgi, free_port, store) as s:
         yield s
 
 
@@ -76,7 +93,8 @@ async def test_an_account_sees_its_own_sessions(sessions_site):
         row = listed["sessions"][0]
         assert (row["state"], row["hands"], row["net_bb"]) == ("done", result["hands"], result["net_bb"])
         one = (await alice.get("/table/sessions/api/s/alices")).json()
-        assert one["session"]["result"] == result and one["log"][-1]["field"] == "result"
+        own = lambda r: {k: v for k, v in r.items() if k not in ("session", "plan_sha")}  # noqa: E731
+        assert own(one["session"]["result"]) == own(result) and one["log"][-1]["field"] == "result"
         stats = (await alice.get("/table/sessions/api/s/alices/stats")).json()
         assert stats["hands"] == result["hands"] and {o["name"] for o in stats["opponents"]} == {"Badger", "Cheetah", "Anglerfish"}
 
@@ -109,3 +127,71 @@ async def test_no_session_pages_without_a_sessions_dir(serve_asgi, free_port, mo
         async with site.browser(USER_A) as alice:
             for path in ("/table/sessions/", "/table/sessions/api/list", "/table/sessions/static/sessions.js"):
                 assert (await alice.get(path)).status_code == 404, path
+
+
+@pytest.mark.asyncio
+async def test_the_owner_downloads_the_hand_logs(sessions_site):
+    want = b"".join((FIXTURE / "hands" / f"{t}.jsonl").read_bytes() for t in range(2))
+    async with sessions_site.browser(USER_A) as alice:
+        r = await alice.get("/table/sessions/api/s/alices/hands.jsonl.gz")
+        assert r.status_code == 200 and r.headers["content-type"] == "application/gzip"
+        assert 'filename="alices-hands.jsonl.gz"' in r.headers["content-disposition"]
+        got = [json.loads(l) for l in gzip.decompress(r.content).splitlines()]
+        assert [(h["table"], h["hand"]) for h in got] == [(json.loads(l)["table"], json.loads(l)["hand"]) for l in want.splitlines()]
+    async with sessions_site.browser(USER_B) as bob:
+        for sid in ("alices", "nobodys", "none"):
+            assert (await bob.get(f"/table/sessions/api/s/{sid}/hands.jsonl.gz")).status_code == 404, sid
+    async with httpx2.AsyncClient(base_url=sessions_site.base, timeout=10) as http:
+        assert (await http.get("/table/sessions/api/s/alices/hands.jsonl.gz")).status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_expired_hand_logs_say_so(serve_asgi, free_port, monkeypatch, tmp_path):
+    import session_blobs
+    from test_session_store import directory, file_all
+
+    store, blobs = MemoryStore(), session_blobs.MemoryBlobs()
+    await asyncio.to_thread(file_all, asyncio.run, store, blobs, directory(tmp_path, "alices", f"github:{USER_A['id']}"))
+    blobs.objects.clear()
+    monkeypatch.delenv("OBGL_SESSIONS_DIR", raising=False)
+    monkeypatch.setenv("OBGL_SESSION_HANDS_BUCKET", "hands")
+    monkeypatch.setattr(session_blobs, "GcsBlobs", lambda bucket: blobs)
+    with _site(serve_asgi, free_port, store) as site:
+        async with site.browser(USER_A) as alice:
+            assert (await alice.get("/table/sessions/api/s/alices/hands.jsonl.gz")).status_code == 410
+            stats = (await alice.get("/table/sessions/api/s/alices/stats")).json()  # the report outlives its logs
+            assert stats["hands"] == json.loads((FIXTURE / "result.json").read_text())["hands"]
+
+
+def test_both_session_sources_refuse_to_start(monkeypatch, tmp_path):
+    import session_blobs
+    from conftest import league_app
+
+    monkeypatch.setenv("OBGL_SESSIONS_DIR", str(tmp_path))
+    monkeypatch.setenv("OBGL_SESSION_HANDS_BUCKET", "hands")
+    monkeypatch.setattr(session_blobs, "GcsBlobs", lambda bucket: session_blobs.MemoryBlobs())
+    with pytest.raises(SystemExit, match="set one"):
+        league_app("http://127.0.0.1:1", "http://127.0.0.1:2", MemoryStore(), None, None)
+
+
+@pytest.mark.asyncio
+async def test_a_chunk_lost_mid_download_breaks_the_file(serve_asgi, free_port, monkeypatch, tmp_path):
+    """No shorter file that looks whole: the response is cut off."""
+    import session_blobs
+    from session_blobs import chunk_name
+    from test_session_store import directory, file_all
+
+    store, blobs = MemoryStore(), session_blobs.MemoryBlobs()
+    await asyncio.to_thread(file_all, asyncio.run, store, blobs, directory(tmp_path, "alices", f"github:{USER_A['id']}"))
+    del blobs.objects[chunk_name("alices", (1, 5), 1, 2)]
+    monkeypatch.delenv("OBGL_SESSIONS_DIR", raising=False)
+    monkeypatch.setenv("OBGL_SESSION_HANDS_BUCKET", "hands")
+    monkeypatch.setattr(session_blobs, "GcsBlobs", lambda bucket: blobs)
+    with _site(serve_asgi, free_port, store) as site:
+        async with site.browser(USER_A) as alice:
+            try:
+                r = await alice.get("/table/sessions/api/s/alices/hands.jsonl.gz")
+            except httpx2.HTTPError:
+                return  # cut off
+            with pytest.raises(Exception):  # or a body that is not a whole gzip file
+                gzip.decompress(r.content)

@@ -206,6 +206,8 @@
         esc(plan.pool.map(function (e) { return e.name; }).join(", ")) +
         (s.state === "unpublished" ? ' \u00B7 <span class="error">its tables stopped and no result was published</span>' : "") + "</p>" +
         '<div class="cards">' + cards + "</div>" +
+        '<p class="note" id="download"><a data-key="download" href="' + BASE + "/api/s/" + encodeURIComponent(s.id) + '/hands.jsonl.gz" download>Download hand logs</a> · Hand logs are kept for 14 days; download them to keep them.' +
+        (st.partial ? " The live boards stop at the hands read so far; the whole boards come with the result." : "") + "</p>" +
         (live ? '<div class="panel"><h2>Tables</h2><div class="tgrid">' + s.tables.map(function (r, i) { return tableCard(r, s.table_progress[i]); }).join("") + "</div></div>" : "") +
         '<div class="panel"><h2>Your chips over hands</h2>' + (st.hands ? chart(st.chips) + '<p class="note">The bold line is your total at each table\u2019s hand 1, 2, 3\u2026; the faint lines are the tables, which ran at different speeds.</p>' : '<p class="empty">No hands yet.</p>') + "</div>" +
         (live ? "" : boards(s, st)) +

@@ -1,0 +1,201 @@
+"""The session pages' store in the cloud: the session worker's filings
+(session_worker.py) read back for session_web.py, as SessionDir reads a
+session directory. Both give the pages the same rows, sessions and boards
+(SessionStore, below).
+
+    store "account-sessions"  an account's session ids, newest first
+    store "sessions"          a session's index: plan, its tables' latest
+                              records, chunk cursors, result, and once done
+                              its boards ("stats")
+    hand-log bucket           the run's chunks (session_blobs.chunk_name),
+                              kept 14 days
+
+A done session's boards were filed with its result, so its report outlives
+its hand logs. A session still playing has its boards built here, on the
+web server, from its chunks: only on its owner's live view (the pages poll
+about once a second), incrementally (a session's boards are kept, and a
+read adds only the chunks filed since; a read with no new chunks does no
+work), for a few sessions at once (the least recently read are let go),
+and up to LIVE_MAX_BYTES of chunks a session: past that the live boards
+stay as of the last chunk under it, marked "partial", until the result
+brings the whole boards.
+
+The store is async and the pages' handlers run in worker threads, so the
+store is called through `call` (anyio.from_thread.run by default).
+"""
+
+from __future__ import annotations
+
+import collections
+import datetime
+import gzip
+import json
+import threading
+import time
+from collections.abc import Callable, Iterator, Mapping
+from typing import Any, Protocol
+
+import anyio.from_thread
+
+from oauth.store import AuthStore
+from session_blobs import Blobs, chunk_name
+from session_dir import _ID, VERSION, Boards, _state, progress, summary_row, table_progress
+
+ACCOUNTS = "account-sessions"
+SESSIONS = "sessions"
+LIVE_MAX_BYTES = 32 << 20  # a live session's chunks read, gzipped (a whole 100,000-hand session is ~9 MiB)
+LIVE_KEPT = 16  # sessions whose live boards are kept between reads
+
+
+class SessionStore(Protocol):
+    def owned(self, account: str) -> list[str]: ...
+    def session(self, session_id: str) -> dict | None: ...
+    def summary(self, session_id: str) -> dict | None: ...
+    def stats(self, session_id: str, points: int = 120) -> dict | None: ...
+    def download(self, session_id: str) -> Iterator[bytes] | None: ...
+
+
+class Expired(Exception):
+    """The session's hand logs are gone (the bucket keeps them 14 days)."""
+
+
+class CloudSessions:
+    def __init__(self, store: AuthStore, blobs: Blobs, call: Callable[..., Any] = anyio.from_thread.run,
+                 clock: Callable[[], float] = time.time) -> None:
+        self.store, self.blobs, self.call, self.clock = store, blobs, call, clock
+        self._lock = threading.Lock()
+        self._live: collections.OrderedDict[str, _Live] = collections.OrderedDict()
+
+    def _index(self, session_id: str) -> dict | None:
+        if not _ID.match(session_id):
+            return None
+        return self.call(self.store.get, SESSIONS, session_id)
+
+    def owned(self, account: str) -> list[str]:
+        rec = self.call(self.store.get, ACCOUNTS, account)
+        return list(rec.get("ids", [])) if rec else []
+
+    def session(self, session_id: str) -> dict | None:
+        ix = self._index(session_id)
+        return None if ix is None else _view(session_id, ix, self.clock())
+
+    def summary(self, session_id: str) -> dict | None:
+        ix = self._index(session_id)
+        if ix is None:
+            return None
+        if ix.get("stats") is not None:
+            chips = ix["stats"]["chips"]["total"]
+        else:  # the list builds no boards: a live session's line is what its view last built
+            with self._lock:
+                kept = self._live.get(session_id)
+                chips = kept.out[1]["chips"]["total"] if kept is not None and kept.out is not None else []
+        return summary_row(_view(session_id, ix, self.clock()), chips)
+
+    def stats(self, session_id: str, points: int = 120) -> dict | None:
+        ix = self._index(session_id)
+        if ix is None:
+            return None
+        if ix.get("stats") is not None:
+            with self._lock:
+                self._live.pop(session_id, None)
+            return ix["stats"]
+        with self._lock:
+            kept = self._live.pop(session_id, None)
+            if kept is None or kept.run != _run(ix):
+                kept = _Live(_run(ix))
+            out = kept.read(session_id, ix, self.blobs, points)  # if it raises, kept is let go: it may hold part of a read
+            self._live[session_id] = kept
+            while len(self._live) > LIVE_KEPT:
+                self._live.popitem(last=False)
+            return out
+
+    def download(self, session_id: str) -> Iterator[bytes] | None:
+        """The run's hand logs as one .jsonl.gz: its chunks (each a gzip
+        stream; joined, one gzip file), a table after another. None if
+        there is no such session; raises Expired if they are gone (its first
+        or last chunk: they expire together, by age). A chunk that goes
+        missing while the file streams raises, which cuts the response off
+        short of its end rather than ending a shorter valid file."""
+        ix = self._index(session_id)
+        if ix is None:
+            return None
+        run = _run(ix)
+        names = [chunk_name(session_id, run, int(t), c)
+                 for t in sorted(ix.get("chunks", {}), key=int) for c in range(ix["chunks"][t]["next"])]
+        if names and (self.blobs.get(names[0]) is None or self.blobs.get(names[-1]) is None):
+            raise Expired(session_id)
+
+        def chunks() -> Iterator[bytes]:
+            for name in names:
+                body = self.blobs.get(name)
+                if body is None:
+                    raise Expired(f"{session_id}: {name} went missing while the hand logs were read")
+                yield body
+
+        return chunks()
+
+
+def _run(ix: Mapping[str, Any]) -> tuple[int, int]:
+    return ix.get("attempt", 0), ix.get("started", 0)
+
+
+def _view(session_id: str, ix: dict, now: float) -> dict:
+    """The index as SessionDir.session() gives a session."""
+    plan = ix["plan"]
+    tables = [r for _, r in sorted(ix.get("tables", {}).items(), key=lambda kv: int(kv[0])) if r.get("v") == VERSION]
+    result = ix.get("result")
+    state = "unpublished" if ix.get("state") == "failed" and result is None else \
+        _state(plan, tables, result, ix.get("updated", 0.0), now)  # failed: given up, no result will come
+    started = datetime.datetime.fromtimestamp(ix.get("queued_at", 0), datetime.UTC).isoformat(timespec="seconds")
+    return {"id": session_id, "plan": plan, "tables": tables, "result": result,
+            "state": state, "started": started,
+            "progress": progress(plan, tables), "table_progress": [table_progress(plan, r) for r in tables]}
+
+
+class _Live:
+    """One playing session's boards, and how many of each table's chunks
+    they have read."""
+
+    def __init__(self, run: tuple[int, int]) -> None:
+        self.run = run
+        self.boards = Boards([])
+        self.at: dict[int, int] = {}
+        self.bytes = 0
+        self.partial = False
+        self.out: tuple[tuple, dict] | None = None
+
+    def read(self, session_id: str, ix: dict, blobs: Blobs, points: int) -> dict:
+        self.boards.records(list(ix.get("tables", {}).values()))
+        for t, c in sorted(ix.get("chunks", {}).items(), key=lambda kv: int(kv[0])):
+            t = int(t)
+            if not self.boards.knows(t):
+                continue  # no record yet says who the challenger is there
+            at = self.at.get(t, 0)
+            while at < c["next"] and not self.partial:
+                body = blobs.get(chunk_name(session_id, self.run, t, at))
+                if body is None or self.bytes + len(body) > LIVE_MAX_BYTES:
+                    self.partial = True
+                    break
+                self.bytes += len(body)
+                for line in gzip.decompress(body).splitlines():
+                    self.boards.add(json.loads(line))
+                at += 1
+            self.at[t] = at
+        key = (tuple(sorted(self.at.items())), points, self.partial)
+        if self.out is None or self.out[0] != key:
+            out = self.boards.done(points)
+            if self.partial:
+                out["partial"] = True
+            self.out = (key, out)
+        return self.out[1]
+
+
+def from_env(env: Mapping[str, str], store: AuthStore) -> CloudSessions | None:
+    """The cloud session pages when OBGL_SESSION_HANDS_BUCKET names the
+    hand-log bucket (read with the server's own credentials); None if unset."""
+    bucket = env.get("OBGL_SESSION_HANDS_BUCKET", "")
+    if not bucket:
+        return None
+    from session_blobs import GcsBlobs
+
+    return CloudSessions(store, GcsBlobs(bucket))

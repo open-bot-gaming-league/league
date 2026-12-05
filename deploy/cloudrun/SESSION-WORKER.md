@@ -32,6 +32,10 @@ What it does today: the validating subscriber (POST /validate). The aggregator
    - a dead-letter topic with max delivery attempts ~20. A result held for its tables' logs is answered 503 and redelivered until they are complete.
    - **A second push subscription** `sessions-plan-dead` on the plans' dead-letter topic (the session runner's plan subscription dead-letters a plan it gave up on): push endpoint `https://<worker url>/dead`, same push account. The worker marks that session failed and files what it played as partial boards.
 
+4. **The web server** reads the sessions back (mcp/session_store.py):
+   - env `OBGL_SESSION_HANDS_BUCKET=<the hand-log bucket>` on the server, which turns the session pages on, read from the store and that bucket (do not also set `OBGL_SESSIONS_DIR`: the server refuses both);
+   - its service account gains `roles/storage.objectViewer` on the hand-log bucket only: the pages build a playing session's boards from its chunks, and the owner downloads its hand logs through the server.
+
 ## Answers it gives Pub/Sub
 
 | Status | Meaning |

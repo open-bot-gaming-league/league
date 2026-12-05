@@ -1,8 +1,10 @@
 """The session pages at /table/sessions/: an account's sessions, each one
 watched while it plays and read as an after-action report once it is
 done. They are read from a session directory (session_dir.py: the files
-the arena's session runner writes), registered by server.py only when
-$OBGL_SESSIONS_DIR names one. They sit under /table for its sign-in
+the arena's session runner writes, $OBGL_SESSIONS_DIR) or from the cloud
+store the session worker files into (session_store.py,
+$OBGL_SESSION_HANDS_BUCKET), registered by server.py only when one of
+them is set. They sit under /table for its sign-in
 cookies, and are for the signed-in browser only: a program token is
 refused (403), a session that is not the account's is no session (404).
 An account's sessions are those whose plan names it as owner.
@@ -13,6 +15,7 @@ An account's sessions are those whose plan names it as owner.
     GET /table/sessions/api/list            {sessions: [row, ...] newest first}
     GET /table/sessions/api/s/<id>          {session, log}: plan, tables' latest records, result, state
     GET /table/sessions/api/s/<id>/stats    the report's boards (session_dir.Boards)
+    GET /table/sessions/api/s/<id>/hands.jsonl.gz   its hand logs, for download (410 once deleted)
 """
 
 from __future__ import annotations
@@ -22,9 +25,10 @@ from pathlib import Path
 
 import anyio
 from starlette.requests import Request
-from starlette.responses import FileResponse, JSONResponse, RedirectResponse, Response
+from starlette.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 
-from session_dir import SessionDir, run_log
+from session_dir import run_log
+from session_store import Expired, SessionStore
 from table_web import _PAGE_HEADERS, COOKIE_PATH, ApiError, TableWeb, _here
 from tables import BROWSER
 
@@ -34,7 +38,7 @@ FILES = ("sessions.js", "sessions.css")
 
 
 class SessionWeb:
-    def __init__(self, web: TableWeb, sessions: SessionDir) -> None:
+    def __init__(self, web: TableWeb, sessions: SessionStore) -> None:
         self.web, self.dir = web, sessions
 
     def _page(self, name: str) -> Callable[[Request], Awaitable[Response]]:
@@ -59,7 +63,7 @@ class SessionWeb:
         return s is not None and s["plan"].get("owner") == account
 
     def list(self, account: str, _request: Request) -> dict:
-        rows = [self.dir.summary(i) for i in self.dir.ids() if self._mine(account, i)]
+        rows = [self.dir.summary(i) for i in self.dir.owned(account) if self._mine(account, i)]
         return {"sessions": [r for r in rows if r is not None]}
 
     def one(self, account: str, request: Request) -> dict:
@@ -75,6 +79,30 @@ class SessionWeb:
         if st is None:
             raise ApiError(404, "no such session")
         return st
+
+    async def hands(self, request: Request) -> Response:
+        """The session's hand logs, one .jsonl.gz, for its owner only."""
+        headers = {"Cache-Control": "no-store"}
+        account, fresh, party = await self.web.caller(request)
+        sid = request.path_params["id"]
+        if account is None or party is None or party.kind != BROWSER:
+            response = Response("sign in first", status_code=401, headers=headers)
+        else:
+            def find():
+                return self.dir.download(sid) if self._mine(account, sid) else None
+            try:
+                chunks = await anyio.to_thread.run_sync(find)
+            except Expired:
+                chunks = "expired"
+            if chunks is None:
+                response = Response("no such session", status_code=404, headers=headers)
+            elif chunks == "expired":
+                response = Response("this session's hand logs were kept for 14 days and have been deleted",
+                                    status_code=410, headers=headers)
+            else:
+                response = StreamingResponse(chunks, media_type="application/gzip", headers={
+                    **headers, "Content-Disposition": f'attachment; filename="{sid}-hands.jsonl.gz"'})
+        return self.web._finish(response, fresh)
 
     def api(self, handler: Callable[[str, Request], dict]) -> Callable[[Request], Awaitable[Response]]:
         async def route(request: Request) -> Response:
@@ -100,6 +128,7 @@ def register_session_routes(server, sessions: SessionWeb) -> None:
     server.custom_route(SESSIONS_PATH + "/api/list", methods=["GET"])(sessions.api(sessions.list))
     server.custom_route(SESSIONS_PATH + "/api/s/{id}", methods=["GET"])(sessions.api(sessions.one))
     server.custom_route(SESSIONS_PATH + "/api/s/{id}/stats", methods=["GET"])(sessions.api(sessions.stats))
+    server.custom_route(SESSIONS_PATH + "/api/s/{id}/hands.jsonl.gz", methods=["GET"])(sessions.hands)
     server.custom_route(SESSIONS_PATH + "/static/{name}", methods=["GET"])(sessions.asset)
     for path in (SESSIONS_PATH, SESSIONS_PATH + "/"):
         server.custom_route(path, methods=["GET"])(sessions._page("index.html"))

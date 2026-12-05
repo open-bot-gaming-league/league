@@ -86,9 +86,9 @@ COPY mcp/league_header.py ./mcp/
 COPY mcp/site/ ./mcp/site/
 # Submitted bots (mcp/bots.py; BOT-STORAGE.md): off until OBGL_BOT_STORE is set.
 COPY mcp/bots.py mcp/bot_web.py mcp/bot_files.py mcp/bot_files_gcs.py ./mcp/
-# The session pages (mcp/session_web.py): off unless OBGL_SESSIONS_DIR is
-# set, and no deploy sets it; the server imports them either way.
-COPY mcp/session_dir.py mcp/session_web.py ./mcp/
+# The session pages (mcp/session_web.py): off unless OBGL_SESSIONS_DIR or
+# OBGL_SESSION_HANDS_BUCKET is set; the server imports them either way.
+COPY mcp/session_dir.py mcp/session_web.py mcp/session_store.py ./mcp/
 # Queuing sessions for the session job (mcp/session_queue.py): off unless
 # OBGL_SESSION_PLANS_TOPIC is set; the server imports it either way. It
 # imports session_sweep.py for the open-sessions record the sweep reads.

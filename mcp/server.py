@@ -66,6 +66,8 @@ OBGL_RING_URL, if set, points at the six-seat ring table, to watch or play
 OBGL_SESSIONS_DIR, if set, is a directory of sessions the arena's session
 runner wrote (poker/arena/session/cmd/session -out <dir>/<id>), shown to
 their owners at /table/sessions/ with the same sign-in (session_web.py).
+OBGL_SESSION_HANDS_BUCKET, instead, shows the sessions the session worker
+filed in the store and that bucket (session_store.py).
 
 OBGL_TABLE_URL points at the table; defaults to
 http://localhost:9777/poker/ for a local non-container run. Inside the
@@ -108,6 +110,7 @@ from session import (  # noqa: E402
 from table_client import TableClient, TableError  # noqa: E402
 from session_dir import SessionDir  # noqa: E402
 from session_web import SessionWeb, register_session_routes  # noqa: E402
+from session_store import from_env as session_store_from_env  # noqa: E402
 from table_web import RING_PATH, ApiError, RingWeb, TableWeb, register_ring_routes, register_table_routes  # noqa: E402
 from ring_view import view as ring_view  # noqa: E402
 from bot_web import bots_from_env, register_bot_routes  # noqa: E402
@@ -297,11 +300,14 @@ def build_server(base_url: str | None = None, oauth: OAuthConfig | None = None, 
     at /table/ring/ with sign-in; default $OBGL_RING_URL, and none if unset.
     sessions_dir: the session runner's directory, its sessions shown at
     /table/sessions/ with sign-in; default $OBGL_SESSIONS_DIR, none if unset.
+    Or, with $OBGL_SESSION_HANDS_BUCKET set, the sessions the session worker
+    filed (session_store.py); setting both refuses to start.
     session_queue: where sessions are queued for the session job
     (session_queue.py), or None: no sessions are queued here."""
     client = TableClient(base_url)
     ring_url = ring_url or os.environ.get("OBGL_RING_URL")
     sessions_dir = sessions_dir or os.environ.get("OBGL_SESSIONS_DIR")
+    cloud_sessions = session_store_from_env(os.environ, oauth.store) if oauth else None
 
     # One PokerSession per connection that has one (see _SHARED_SESSION_KEY
     # and the module docstring for stdio's fallback). `ctx.session` (the
@@ -413,8 +419,10 @@ def build_server(base_url: str | None = None, oauth: OAuthConfig | None = None, 
             ring = RingWeb(web, TableClient(ring_url))
             register_ring_routes(server, ring)
             _register_ring_tools(server, ring, _account, f"{oauth.public_url.rstrip('/')}{RING_PATH}/")
-        if sessions_dir:
-            register_session_routes(server, SessionWeb(web, SessionDir(sessions_dir)))
+        if sessions_dir and cloud_sessions:
+            raise SystemExit("OBGL_SESSIONS_DIR and OBGL_SESSION_HANDS_BUCKET: set one, the session pages read one")
+        if sessions_dir or cloud_sessions:
+            register_session_routes(server, SessionWeb(web, cloud_sessions or SessionDir(sessions_dir)))
         # Submitted bots (bots.py) and their ranked tables (ranked.py) on
         # the table's API: the same program token; answered 503 when no bot
         # store is configured.

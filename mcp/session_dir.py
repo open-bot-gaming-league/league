@@ -18,12 +18,13 @@ files never change, so they are kept until the files do.
 from __future__ import annotations
 
 import datetime
+import gzip
 import json
 import os
 import re
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -81,27 +82,42 @@ class SessionDir:
                 "state": _state(plan, tables, result, last_write, self.clock()), "started": _mtime_iso(d / "plan.json"),
                 "progress": progress(plan, tables), "table_progress": [table_progress(plan, r) for r in tables]}
 
+    def owned(self, account: str) -> list[str]:
+        """The account's sessions' ids, the newest first: those whose plan
+        names it as owner."""
+        out = []
+        for i in self.ids():
+            s = self.session(i)
+            if s is not None and s["plan"].get("owner") == account:
+                out.append(i)
+        return out
+
     def summary(self, session_id: str) -> dict | None:
         """A session's row in the list: what it is, how far it got, how the
         challenger did so far, and its chips line."""
         s = self.session(session_id)
         if s is None:
             return None
-        plan, tables, result = s["plan"], s["tables"], s["result"]
-        hands = sum(r.get("hands", 0) for r in tables)
-        net = sum(r.get("chal", {}).get("net", 0) for r in tables)
-        row = {"id": s["id"], "state": s["state"], "started": s["started"],
-               "challenger": plan.get("challenger", {}).get("name"), "tables": plan.get("tables"),
-               "hand_cap": plan.get("hand_cap"), "hands": hands, "net_bb": _bb(net),
-               "hz": sum(r.get("wall", {}).get("hz", 0) for r in tables),
-               "progress": s["progress"], "bb_per_100": None, "se_bb_per_100": None,
-               "chips": self.stats(session_id)["chips"]["total"]}
-        if result is not None:
-            row.update(hands=result["hands"], net_bb=result["net_bb"], hz=result["hz"],
-                       bb_per_100=result["bb_per_100"], se_bb_per_100=result["se_bb_per_100"])
-        elif hands:
-            row["bb_per_100"] = net / BIG_BLIND / hands * 100
-        return row
+        return summary_row(s, self.stats(session_id)["chips"]["total"])
+
+    def download(self, session_id: str) -> Iterator[bytes] | None:
+        """The session's hand logs as one .jsonl.gz, a table after another
+        (each table's whole lines, gzipped as a stream of its own: gzip
+        streams joined are one gzip file); None if there is no such session."""
+        d = self._dir(session_id)
+        if d is None:
+            return None
+        tables = int((_read_json(d / "plan.json") or {}).get("tables", 0))
+
+        def chunks() -> Iterator[bytes]:
+            for t in range(tables):
+                f = d / "hands" / f"{t}.jsonl"
+                if f.is_file():
+                    lines = b"".join(raw for raw in f.read_bytes().splitlines(keepends=True) if raw.endswith(b"\n"))
+                    if lines:
+                        yield gzip.compress(lines, mtime=0)
+
+        return chunks()
 
     def stats(self, session_id: str, points: int = 120) -> dict | None:
         """The after-action boards (Boards), from the hand logs. A session's
@@ -146,6 +162,24 @@ class _Kept:
         if self.out is None or self.out[0] != key:
             self.out = (key, self.boards.done(points))
         return self.out[1]
+
+
+def summary_row(s: dict, chips: list) -> dict:
+    """A session's row in the list, from session() and its chips total."""
+    plan, tables, result = s["plan"], s["tables"], s["result"]
+    hands = sum(r.get("hands", 0) for r in tables)
+    net = sum(r.get("chal", {}).get("net", 0) for r in tables)
+    row = {"id": s["id"], "state": s["state"], "started": s["started"],
+           "challenger": plan.get("challenger", {}).get("name"), "tables": plan.get("tables"),
+           "hand_cap": plan.get("hand_cap"), "hands": hands, "net_bb": _bb(net),
+           "hz": sum(r.get("wall", {}).get("hz", 0) for r in tables),
+           "progress": s["progress"], "bb_per_100": None, "se_bb_per_100": None, "chips": chips}
+    if result is not None:
+        row.update(hands=result["hands"], net_bb=result["net_bb"], hz=result["hz"],
+                   bb_per_100=result["bb_per_100"], se_bb_per_100=result["se_bb_per_100"])
+    elif hands:
+        row["bb_per_100"] = net / BIG_BLIND / hands * 100
+    return row
 
 
 def table_progress(plan: dict, r: dict) -> float:
