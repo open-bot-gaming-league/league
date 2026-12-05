@@ -1,0 +1,284 @@
+"""A headless-browser check that the ring table page (poker/arena/cmd/ringtable/static)
+goes to sleep: it stops asking for hands when its tab is hidden or nobody has touched it,
+shows the pause screen, stays asleep when the tab comes back, and Resume starts it again.
+Run by mcp/test_ring_browser.py; not shipped.
+
+    <python with playwright> ring_browser_check.py
+
+The page is served as it ships, from the repo, by a small fake of the ring table's API
+(API.md) in this process: every hand is folded round to the big blind. The check counts the
+page's api/ requests in the browser. The idle limits (30 minutes watched, 5 playing) are read from window.ring.idleMs
+without #idle. Exit 0 when every step passes; otherwise it prints the
+failed step and exits 1.
+
+Chrome: $OBGL_BROWSER_CHROME, else Playwright's own.
+"""
+
+import json
+import os
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from playwright.sync_api import sync_playwright
+
+STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "poker", "arena", "cmd", "ringtable", "static")
+TYPES = {".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml"}
+NAMES = ["Ann", "Bob", "Cat", "Dan", "Eve", "Fay"]
+IDLE = 3  # seconds, through #idle=
+
+
+def state(table, hand, you=None, decide=False):
+    """The table after `hand` hands, each folded round to the big blind."""
+    seats = [{"chair": c, "name": NAMES[c], "start": 20000, "stack": 20000, "put": 0, "won": 0,
+              "folded": False, "allIn": False, "cards": [], "holds": "", "hands": hand, "net": 0,
+              "rebuys": 0, "fault": "", "inRound": 0} for c in range(6)]
+    s = {"table": table, "seed": "1", "hand": hand, "over": True, "done": False, "stopped": "", "round": 0,
+         "toAct": -1, "step": 0, "button": 0, "blinds": [], "board": [], "showdown": False, "seats": seats,
+         "events": [], "pots": []}
+    if you is not None:
+        s["you"] = you
+    if hand == 0:
+        return s
+    if you is not None and hand == 1 and decide:
+        # the person's own decision, preflop: blinds in, nobody has moved
+        s.update(over=False, toAct=you, step=0, button=4, events=[], pots=[],
+                 blinds=[{"seat": 5, "amount": 50}, {"seat": you, "amount": 100}])
+        s["seats"][5].update(put=50, stack=19950, inRound=50)
+        s["seats"][you].update(put=100, stack=19900, inRound=100, cards=["As", "Kd"])
+        s["legal"] = {"fold": True, "check": True, "wager": "raise", "minTo": 200, "maxTo": 20000}
+        return s
+    b = (hand - 1) % 6
+    sb, bb = (b + 1) % 6, (b + 2) % 6
+    s["button"] = b
+    s["blinds"] = [{"seat": sb, "amount": 50}, {"seat": bb, "amount": 100}]
+    for c in range(6):
+        seats[c]["cards"] = ["As", "Kd"] if c == bb else ["7c", "2d"]
+    seats[sb].update(put=50, stack=19950, folded=True)
+    seats[bb].update(put=100, won=100, stack=20050)
+    order = [(bb + k) % 6 for k in range(1, 6)]
+    s["events"] = [{"seat": c, "round": 0, "kind": "fold", "to": 50 if c == sb else 0, "cost": 0, "allIn": False} for c in order]
+    s["step"] = len(s["events"])
+    s["pots"] = [{"amount": 100, "eligible": [bb]}]
+    s["returned"] = {"seat": bb, "amount": 50}
+    return s
+
+
+class Fake(BaseHTTPRequestHandler):
+    hands = {}
+    you = {}
+    acts = []
+
+    def log_message(self, *args):
+        pass
+
+    def send(self, status, body, ctype="application/json"):
+        data = body if isinstance(body, bytes) else json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        path, _, query = self.path.partition("?")
+        if path == "/api/info":
+            return self.send(200, {"seats": 6, "smallBlind": 50, "bigBlind": 100, "buyIn": 20000, "hands": 100000, "pool": NAMES})
+        if path == "/api/state":
+            t = query.removeprefix("table=")
+            if t not in self.hands:
+                return self.send(404, {"error": "no table"})
+            return self.send(200, state(t, self.hands[t], self.you.get(t), decide=True))
+        name = "index.html" if path == "/" else path.lstrip("/")
+        full = os.path.normpath(os.path.join(STATIC, name))
+        if not full.startswith(os.path.normpath(STATIC) + os.sep) or not os.path.isfile(full):
+            return self.send(404, {"error": "no file"})
+        self.send(200, open(full, "rb").read(), TYPES.get(os.path.splitext(full)[1], "application/octet-stream"))
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+        if self.path == "/api/new":
+            t = "t%d" % (len(self.hands) + 1)
+            self.hands[t] = 0
+            self.you[t] = 0 if body.get("play") else None
+            return self.send(200, state(t, 0, self.you[t]))
+        if self.path == "/api/next":
+            t = body.get("table")
+            if t not in self.hands:
+                return self.send(404, {"error": "no table"})
+            if body.get("hand") != self.hands[t]:
+                return self.send(409, {"error": "not that hand"})
+            self.hands[t] += 1
+            return self.send(200, state(t, self.hands[t], self.you.get(t), decide=True))
+        if self.path == "/api/act":
+            self.acts.append(body)
+            return self.send(200, state(body.get("table"), self.hands.get(body.get("table"), 1), self.you.get(body.get("table"))))
+        self.send(404, {"error": "no route"})
+
+
+def main():
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), Fake)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = "http://127.0.0.1:%d/" % srv.server_address[1]
+    failed = []
+    with sync_playwright() as p:
+        chrome = os.environ.get("OBGL_BROWSER_CHROME")
+        browser = p.chromium.launch(**({"executable_path": chrome} if chrome else {}))
+        page = browser.new_page(viewport={"width": 1280, "height": 800})
+        requests, errors = [], []
+        page.on("request", lambda r: "/api/" in r.url and requests.append(r.url))
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.on("console", lambda m: m.type == "error" and errors.append(m.text))
+        asleep = lambda: page.locator("#asleep").is_visible()
+
+        def wait(cond, seconds, what):
+            deadline = time.monotonic() + seconds
+            while time.monotonic() < deadline:
+                if cond():
+                    return
+                page.wait_for_timeout(100)  # not time.sleep: playwright delivers events only inside its own calls
+            raise AssertionError(what)
+
+        def hands_asked():
+            return sum("/api/next" in u for u in requests)
+
+        def quiet(seconds):
+            n = len(requests)
+            page.wait_for_timeout(seconds * 1000)
+            assert len(requests) == n, f"{len(requests) - n} api requests while asleep"
+
+        def nudge_for(seconds):
+            """Input every half second: someone is there."""
+            deadline = time.monotonic() + seconds
+            while time.monotonic() < deadline:
+                page.mouse.move(300 + int(time.monotonic() * 10) % 200, 300)
+                page.wait_for_timeout(500)
+
+        def hide(hidden):
+            page.evaluate(
+                """hidden => {
+                    Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden });
+                    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => hidden ? 'hidden' : 'visible' });
+                    document.dispatchEvent(new Event('visibilitychange'));
+                }""",
+                hidden,
+            )
+
+        steps = []
+
+        def step(name):
+            def add(fn):
+                steps.append((name, fn))
+                return fn
+            return add
+
+        @step("AWAKE: with input, the page goes on asking for hands past the idle time")
+        def _():
+            page.goto(base + "#idle=%d" % IDLE)
+            page.evaluate("() => localStorage.clear()")
+            page.reload()
+            page.locator("#speed").fill("4")
+            n = hands_asked()
+            nudge_for(IDLE + 6)  # a folded hand takes ~3 s to play out at the fastest speed
+            assert not asleep(), "asleep with input"
+            assert hands_asked() >= n + 2, f"only {hands_asked() - n} hands asked for with input"
+
+        @step("IDLE: no input for the idle time puts up the pause screen, then no requests")
+        def _():
+            wait(asleep, IDLE + 3, "no pause screen within the idle time + 3 s")
+            page.wait_for_timeout(1000)  # a hand already on its way still plays out
+            quiet(4)
+            assert page.locator("#resume").is_visible(), "no Resume button"
+
+        @step("RESUME: Resume asks for the next hand at once, and hands go on")
+        def _():
+            n = hands_asked()
+            page.locator("#resume").click()
+            wait(lambda: hands_asked() > n, 1.5, "no hand asked for within 1.5 s of Resume")
+            assert not asleep(), "pause screen still up after Resume"
+            nudge_for(7)
+            assert hands_asked() >= n + 2, "hands did not go on after Resume"
+
+        @step("HIDDEN: a hidden tab sleeps at once and stays asleep when shown, until Resume")
+        def _():
+            hide(True)
+            wait(asleep, 1, "no pause screen within 1 s of the tab going to the background")
+            page.wait_for_timeout(1000)
+            quiet(3)
+            hide(False)
+            nudge_for(2)
+            assert asleep(), "woke without Resume when the tab came back"
+            quiet(2)
+            n = hands_asked()
+            page.locator("#resume").click()
+            wait(lambda: hands_asked() > n, 1.5, "no hand asked for within 1.5 s of Resume")
+
+        @step("PAUSED: a page paused by hand does not also fall asleep")
+        def _():
+            page.locator("#pause").click()
+            page.wait_for_timeout((IDLE + 2) * 1000)
+            assert not asleep(), "a page paused by hand fell asleep"
+            page.locator("#pause").click()
+            assert not asleep()
+
+        @step("LIMITS: 30 minutes at a table only watched, 5 at a table the person plays")
+        def _():
+            page.goto(base)
+            page.reload()
+            wait(lambda: page.evaluate("() => !!window.ring"), 5, "no window.ring")
+            assert page.evaluate("() => window.ring.idleMs()") == 1800000, page.evaluate("() => window.ring.idleMs()")
+            page.locator("#play").click()
+            wait(lambda: page.evaluate("() => window.ring.idleMs()") == 300000, 5, "a played table's limit is not 5 minutes")
+
+        @step("KEYS: asleep at the person's own decision, F, a focused Fold and Tab do nothing; awake, F folds")
+        def _():
+            wait(lambda: page.locator("#actions button[data-key=F]").count() == 1, 5, "no Fold button at the person's decision")
+            hide(True)
+            wait(asleep, 1, "no pause screen within 1 s of the tab going to the background")
+            hide(False)
+            n = len(Fake.acts)
+            page.keyboard.press("f")
+            page.wait_for_timeout(500)
+            assert len(Fake.acts) == n, "F sent a move while asleep"
+            assert asleep(), "F woke the page"
+            page.locator("#resume").click()
+            wait(lambda: not asleep(), 1, "still asleep after Resume")
+            fold = page.locator("#actions button[data-key=F]")
+            fold.focus()  # focused before the page falls asleep; sleeping moves focus to Resume
+            hide(True)
+            wait(asleep, 1, "no pause screen")
+            hide(False)
+            for _ in range(12):  # Tab under the pause screen reaches nothing but its own button
+                page.keyboard.press("Tab")
+                assert page.evaluate("() => document.activeElement === document.body || !!document.activeElement.closest('#asleep')"), \
+                    page.evaluate("() => document.activeElement.outerHTML.slice(0, 80)")
+            assert asleep(), "Tab woke the page"
+            fold.evaluate("el => el.click()")  # even a click on an inert button sends nothing
+            page.wait_for_timeout(500)
+            assert len(Fake.acts) == n, "Fold sent a move while asleep"
+            page.locator("#resume").click()
+            wait(lambda: not asleep(), 1, "still asleep after Resume")
+            page.locator("body").focus()
+            page.keyboard.press("f")
+            wait(lambda: len(Fake.acts) == n + 1, 2, "F sent no move awake: the step cannot see the guard")
+            assert Fake.acts[-1].get("kind") == "fold", Fake.acts[-1]
+
+        for name, fn in steps:
+            try:
+                fn()
+                print("OK", name, flush=True)
+            except Exception as e:  # noqa: BLE001
+                failed.append(name)
+                print("FAIL", name, "-", type(e).__name__, str(e).splitlines()[0] if str(e) else "", flush=True)
+                break
+        if errors:
+            failed.append("errors")
+            print("FAIL browser errors:", errors[:3], flush=True)
+        browser.close()
+    srv.shutdown()
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    main()

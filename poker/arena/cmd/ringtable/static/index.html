@@ -46,6 +46,14 @@
     <p class="note keys">Space pauses between hands. On your turn: <kbd>F</kbd> fold, <kbd>C</kbd> check or call, <kbd>R</kbd> or <kbd>Enter</kbd> bet the size shown, <kbd>1</kbd>&ndash;<kbd>6</kbd> pick a size, arrows move it.</p>
   </aside>
 </main>
+<div id="asleep" hidden role="alertdialog" aria-labelledby="asleep-title">
+  <div>
+    <h2 id="asleep-title">Paused</h2>
+    <p id="asleep-why"></p>
+    <p class="dim">The table has stopped asking the server for hands.</p>
+    <button id="resume" type="button">Resume</button>
+  </div>
+</div>
 <script type="module" src="ring.js"></script>
 </body>
 </html>

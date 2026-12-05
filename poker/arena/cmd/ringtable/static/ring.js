@@ -1,5 +1,12 @@
 /* ring.js: the six-seat table page. It asks the server for one hand at a time (API.md), plays it out with
-   cardmotion.js, and asks for the next when the last has settled, so the page sets the pace. */
+   cardmotion.js, and asks for the next when the last has settled, so the page sets the pace.
+
+   Asleep. Nobody should spend bandwidth on a table nobody is at: the page stops asking and puts up a pause
+   screen (Resume) when its tab is hidden (Page Visibility), or when there has been no user input for 30
+   minutes at a table only watched, 5 at a table the person plays (#idle=<seconds> in the URL sets both, for
+   tests). The page makes every new state itself, so only input counts as someone being there. It stays
+   asleep when the tab comes back, until Resume, which asks for the next hand. A hand already on its way
+   when the page falls asleep still plays out. */
 import { Motion, cardElement } from './cardmotion.js';
 import { exact, onGrid, stops } from './sizing.js';
 
@@ -13,6 +20,7 @@ const TALL = [[.5, .93], [.13, .74], [.13, .3], [.5, .07], [.87, .3], [.87, .74]
 const CENTER = [.5, .47];
 
 let info = null, st = null, tableId = null, paused = false, asking = false;
+const IDLE_SET = Number((location.hash.match(/idle=(\d+(?:\.\d+)?)/) || [])[1]) || 0;   // seconds, from #idle=
 const G = {};                                   // layout in px, from layout()
 const V = { stack: [], bet: [], pot: 0 };       // the chips as the page shows them mid-hand
 let cards = [], bets = [], potSp = null;
@@ -311,7 +319,7 @@ function idle() {
   if (!paused && st && st.over) setTimeout(ask, 0);
 }
 async function send(path, body) {                // a request that moves the table on; its state is queued
-  if (asking) return;
+  if (asking || asleep) return;                   // asleep, nothing moves the table: not a key, a click or a focused button
   asking = true; ui();
   try {
     take(await call('POST', path, { table: tableId, ...body }));
@@ -328,10 +336,37 @@ function take(s) {
   if (s.done) $('hand-label').textContent = `Table ended after ${s.hand} hands`;
 }
 function showHand(n) { $('hand-label').innerHTML = `Hand <b id="hand-number">${n || '\u2013'}</b>`; }
-function ask() { if (!paused && !asking && !switching && st && st.over && !st.done && !M.busy) send('api/next', { hand: st.hand }); }
+function ask() { if (!paused && !asleep && !asking && !switching && st && st.over && !st.done && !M.busy) send('api/next', { hand: st.hand }); }
 function act(move) { send('api/act', { hand: st.hand, step: st.step, ...move }); }
-function showPaused() { $('pause').textContent = paused ? 'Play' : 'Pause'; document.body.classList.toggle('paused', paused); }
-function togglePause() { paused = !paused; showPaused(); if (!paused) ask(); }
+function showPaused() { $('pause').textContent = paused ? 'Play' : 'Pause'; document.body.classList.toggle('paused', paused || asleep); }
+function togglePause() { if (asleep) { resume(); return; } paused = !paused; showPaused(); if (!paused) ask(); }
+
+// Asleep: no requests at all, a pause screen over the table, until Resume. A page paused by hand asks
+// nothing either, so it does not also fall asleep.
+let asleep = false, lastActive = Date.now();
+const idleMs = () => 1000 * (IDLE_SET || (playing() ? 300 : 1800));
+window.ring = { get asleep() { return asleep; }, idleMs };   // for the browser check
+// Under the pause screen the page is inert: Tab cannot reach a control there, so nothing under it is clicked.
+const inert = on => { for (const el of document.querySelectorAll('body > header, body > main')) el.inert = on; };
+function sleep(why) {
+  if (asleep || paused) return;
+  asleep = true;
+  inert(true);
+  $('asleep-why').textContent = why;
+  $('asleep').hidden = false; $('resume').focus(); showPaused();
+}
+function resume() {
+  if (!asleep) return;
+  asleep = false; lastActive = Date.now();
+  inert(false);
+  $('asleep').hidden = true; showPaused();
+  ask();
+}
+function idleCheck() {
+  if (Date.now() - lastActive >= idleMs()) sleep('Nobody has touched this page for a while.');
+}
+for (const ev of ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart']) addEventListener(ev, () => { lastActive = Date.now(); }, { capture: true, passive: true });
+document.addEventListener('visibilitychange', () => { if (document.hidden) sleep('This tab was in the background.'); });
 
 /* ---------- the dock: the person's moves, and the sizer above them ---------- */
 const deciding = () => !!(st && st.legal && !asking && !M.busy);
@@ -474,7 +509,7 @@ function onKey(e) {
   }
   if (el.tagName === 'INPUT' || el.tagName === 'BUTTON' && (k === 'ENTER' || k === ' ')) return;
   if (k === ' ') { e.preventDefault(); togglePause(); return; }
-  if (!deciding()) return;
+  if (asleep || !deciding()) return;                // asleep, the keys under the pause screen do nothing
   const go = () => e.preventDefault();
   if (k === 'R' || k === 'ENTER') { go(); sizedBet(); return; }
   const b = [...document.querySelectorAll('#actions button')].find(x => x.dataset.key === k);
@@ -509,7 +544,7 @@ function show(s) {                                // a table as it stands: its s
   ui();
 }
 async function open(play) {
-  if (switching || asking) return;
+  if (switching || asking || asleep) return;
   switching = true;
   try {
     M.queue.length = 0; M.skip();                 // what is left of the old table's hand, dropped
@@ -545,6 +580,9 @@ async function boot() {
   $('size-amount').oninput = e => { const v = parseFloat(e.target.value); if (!isNaN(v)) setSize(Math.round(v * info.bigBlind), { typing: true }); };
   $('size-amount').onchange = () => size && setSize(size.c);
   addEventListener('keydown', onKey);
+  $('resume').onclick = resume;
+  setInterval(idleCheck, 1000);
+  if (document.hidden) sleep('This tab was in the background.');
   ask();
 }
 boot().catch(e => { console.error(e); $('hand-label').textContent = 'The table is not answering: ' + e.message; });
