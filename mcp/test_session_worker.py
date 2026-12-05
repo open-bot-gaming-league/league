@@ -819,3 +819,61 @@ def test_the_quiet_check_is_in_the_write_on_both_paths():
         store.transact = transact
         assert run(sw.Validator(store, w.blobs, clock=lambda: 1000.0).fail(SID, quiet_since=1500.0)) is None, begun
         assert w.index()["state"] == ("playing" if begun else "queued"), begun
+def test_the_sweep_endpoint_gives_up_a_session_through_fail():
+    """POST /sweep runs the sweep it was given; a session restarted to the
+    limit with nothing filed is given up as a dead letter is: failed (no run began:
+    no boards); without a sweep there is no /sweep."""
+    from starlette.testclient import TestClient
+    import session_sweep
+
+    class Started:
+        n = 0
+
+        def start(self):
+            Started.n += 1
+            return "execution"
+
+    w = World()
+    v = w.v
+    store = v.store
+    run(store.update("sessions", SID, lambda ix: {**ix, "queued_at": 0.0}))
+    run(store.put(session_sweep.KIND, session_sweep.OPEN, {SID: {"restarts": session_sweep.RESTARTS, "at": 0.0}}))
+    assert TestClient(sw.create_app(v)).post("/sweep").status_code in (404, 405)
+    sweep = session_sweep.Sweep(store, Started(), v.fail, clock=lambda: 10_000.0)
+    got = TestClient(sw.create_app(v, sweep)).post("/sweep")
+    assert got.status_code == 200 and got.json() == {"restarted": 0, "given_up": 1, "closed": 0}, got.text
+    ix = w.index()
+    assert ix["state"] == "failed" and "stats" not in ix and ix["updated"] == 1000.0 and Started.n == 0  # no run began
+    assert run(store.get(session_sweep.KIND, session_sweep.OPEN)) == {}
+
+
+def test_the_sweep_needs_the_session_job_with_a_durable_store():
+    v = World().v
+    assert sw.sweep_from_env({}, v) is None  # a local run on the memory store
+    with pytest.raises(SystemExit, match="OBGL_SESSION_JOB"):
+        sw.sweep_from_env({"OBGL_AUTH_STORE": "firestore"}, v)
+    with pytest.raises(SystemExit, match="OBGL_SESSION_JOB"):
+        sw.sweep_from_env({"OBGL_PUBLIC_URL": "https://x.example"}, v)
+    s = sw.sweep_from_env({"OBGL_SESSION_JOB": "projects/p-12345/locations/us-central1/jobs/session"}, v)
+    assert s.give_up == v.fail and s.store is v.store
+
+
+def test_the_real_sweep_does_not_give_up_a_run_that_files_after_it_looked():
+    """The sweep and Validator.fail together: the sweep reads a stale
+    session at its restart limit; the first run's plan echo is filed
+    before the give-up writes; the session stays playing and open."""
+    import session_sweep
+
+    w = World()
+    v = w.v
+    store = v.store
+    run(store.update("sessions", SID, lambda ix: {**ix, "queued_at": 0.0}))
+    run(store.put(session_sweep.KIND, session_sweep.OPEN, {SID: {"restarts": session_sweep.RESTARTS, "at": 0.0}}))
+
+    async def give_up(sid, quiet_since):
+        assert (await v.handle(*msg("plan", PLAN))).status == "filed"  # updated 1000
+        return await v.fail(sid, quiet_since)
+
+    counts = run(session_sweep.Sweep(store, object(), give_up, clock=lambda: 5000.0).run())
+    assert counts["given_up"] == 0 and w.index()["state"] == "playing"
+    assert SID in run(store.get(session_sweep.KIND, session_sweep.OPEN))

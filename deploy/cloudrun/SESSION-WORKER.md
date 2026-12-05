@@ -6,8 +6,11 @@ and files them: `mcp/session_worker.py`. The web server stays the web server;
 the worker scales separately and costs nothing idle
 (min instances 0).
 
-What it does today: the validating subscriber (POST /validate). The aggregator
-(the after-action boards) joins it as a second route.
+What it does: the validating subscriber (POST /validate), which also files
+each session's after-action boards; the plans' dead letter (POST /dead); and
+the sweep (POST /sweep, mcp/session_sweep.py), which a scheduler calls to
+restart a session left with nothing filed and give it up after three
+restarts.
 
 ## The cloud resources it needs
 
@@ -18,21 +21,25 @@ What it does today: the validating subscriber (POST /validate). The aggregator
    - min instances 0, max instances small (e.g. 3); concurrency 8; 1 vCPU, 512 MiB to start;
    - env:
      - `OBGL_AUTH_STORE=firestore`, `GOOGLE_CLOUD_PROJECT`;
-     - `OBGL_SESSION_HANDS_BUCKET=<the hand-log bucket>`, the bucket with the 14-day lifecycle rule.
+     - `OBGL_SESSION_HANDS_BUCKET=<the hand-log bucket>`, the bucket with the 14-day lifecycle rule;
+     - `OBGL_SESSION_JOB=projects/<p>/locations/<r>/jobs/<session job>`, the job the sweep restarts.
 
-   The worker refuses to start with a durable store and no bucket.
+   The worker refuses to start with a durable store and no bucket, or no session job.
 2. **Service account** `session-worker`:
    - Firestore read/write (`roles/datastore.user`);
    - `roles/storage.objectCreator` + `roles/storage.objectViewer` on the hand-log bucket only.
 
-   Nothing else: no Pub/Sub publish, no jobs.
+   - `roles/run.invoker` on the session job only (to start it, as the server starts the ranked job), for the sweep's restarts.
+
+   Nothing else: no Pub/Sub publish.
 3. **Push subscription** `session-records-validate` on topic `session-records`:
    - push endpoint `https://<worker url>/validate`, with an OIDC token for a push service account that holds `roles/run.invoker` on this service only;
    - ack deadline 60 s; retry policy with exponential backoff (10 s to 600 s);
    - a dead-letter topic with max delivery attempts ~20. A result held for its tables' logs is answered 503 and redelivered until they are complete.
    - **A second push subscription** `sessions-plan-dead` on the plans' dead-letter topic (the session runner's plan subscription dead-letters a plan it gave up on): push endpoint `https://<worker url>/dead`, same push account. The worker marks that session failed and files what it played as partial boards.
 
-4. **The web server** reads the sessions back (mcp/session_store.py):
+4. **Cloud Scheduler** job `session-sweep`: every 5 minutes, `POST https://<worker url>/sweep`, no body, with an OIDC token for an account holding `roles/run.invoker` on this service (the push account may serve). It answers 200 with `{"restarted": n, "given_up": n, "closed": n}`; a 500 is retried at the next call.
+5. **The web server** reads the sessions back (mcp/session_store.py):
    - env `OBGL_SESSION_HANDS_BUCKET=<the hand-log bucket>` on the server, which turns the session pages on, read from the store and that bucket (do not also set `OBGL_SESSIONS_DIR`: the server refuses both);
    - its service account gains `roles/storage.objectViewer` on the hand-log bucket only: the pages build a playing session's boards from its chunks, and the owner downloads its hand logs through the server.
 

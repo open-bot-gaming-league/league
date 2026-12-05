@@ -481,15 +481,17 @@ def push_message(payload: Any) -> tuple[dict, bytes] | None:
     return attrs, data
 
 
-def create_app(validator: Validator):
+def create_app(validator: Validator, sweep: Any = None):
     """The worker's web app: POST /validate takes the validating
-    subscription's pushes, POST /dead the plans' dead-letter subscription's. It is reached only through Cloud Run's own
+    subscription's pushes, POST /dead the plans' dead-letter subscription's,
+    and POST /sweep (if `sweep`, a session_sweep.Sweep) the scheduler's
+    call to sweep the sessions left with nothing filed. It is reached only through Cloud Run's own
     check (a private service: the push subscription's account alone may
     invoke it, with an OIDC token Cloud Run verifies), and what it files
     is checked by each message's hmac, not by who delivered it."""
     from starlette.applications import Starlette
     from starlette.requests import Request
-    from starlette.responses import Response
+    from starlette.responses import JSONResponse, Response
     from starlette.routing import Route
 
     async def dead(request: Request) -> Response:
@@ -522,7 +524,33 @@ def create_app(validator: Validator):
         outcome = await validator.handle(*got)
         return Response(status_code=503 if outcome.status == "later" else 204)
 
-    return Starlette(routes=[Route("/validate", validate, methods=["POST"]), Route("/dead", dead, methods=["POST"])])
+    async def swept(request: Request) -> Response:
+        """One sweep (session_sweep.py); the body, if any, is not read. Its
+        counts are the answer; a sweep that raises answers 500, and the
+        next call sweeps again."""
+        counts = await sweep.run()
+        if any(counts.values()):
+            log.info("session sweep: %s", counts)
+        return JSONResponse(counts)
+
+    routes = [Route("/validate", validate, methods=["POST"]), Route("/dead", dead, methods=["POST"])]
+    if sweep is not None:
+        routes.append(Route("/sweep", swept, methods=["POST"]))
+    return Starlette(routes=routes)
+
+
+def sweep_from_env(env: Mapping[str, str], validator: Validator) -> Any:
+    """The sweep (session_sweep.py) for POST /sweep: OBGL_SESSION_JOB names
+    the session job it restarts, and a session it gives up is failed as a
+    dead-lettered one is (Validator.fail). Unset: no sweep, which only a
+    local run with the memory store may do."""
+    if env.get("OBGL_SESSION_JOB"):
+        from session_sweep import sweep_from_env as sweep_of
+
+        return sweep_of(env, validator.store, validator.fail)
+    if env.get("OBGL_AUTH_STORE", "memory") == "memory" and not env.get("OBGL_PUBLIC_URL"):
+        return None
+    raise SystemExit("session worker: OBGL_SESSION_JOB is required with a durable store (the sweep restarts it)")
 
 
 def from_env(env: Mapping[str, str]) -> Validator:
@@ -549,4 +577,5 @@ if __name__ == "__main__":
     import uvicorn
 
     logging.basicConfig(level=logging.INFO)
-    uvicorn.run(create_app(from_env(os.environ)), host="0.0.0.0", port=int(os.environ.get("PORT", "8080")))
+    validator = from_env(os.environ)
+    uvicorn.run(create_app(validator, sweep_from_env(os.environ, validator)), host="0.0.0.0", port=int(os.environ.get("PORT", "8080")))
