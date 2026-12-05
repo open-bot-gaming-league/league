@@ -111,6 +111,7 @@ from table_client import TableClient, TableError  # noqa: E402
 from session_dir import SessionDir  # noqa: E402
 from session_web import SessionWeb, register_session_routes  # noqa: E402
 from session_store import from_env as session_store_from_env  # noqa: E402
+from play_web import PlayWeb, register_play_routes  # noqa: E402
 from table_web import RING_PATH, ApiError, RingWeb, TableWeb, register_ring_routes, register_table_routes  # noqa: E402
 from ring_view import view as ring_view  # noqa: E402
 from bot_web import bots_from_env, register_bot_routes  # noqa: E402
@@ -418,6 +419,7 @@ def build_server(base_url: str | None = None, oauth: OAuthConfig | None = None, 
         if ring_url:
             ring = RingWeb(web, TableClient(ring_url))
             register_ring_routes(server, ring)
+            register_play_routes(server, PlayWeb(ring))
             _register_ring_tools(server, ring, _account, f"{oauth.public_url.rstrip('/')}{RING_PATH}/")
         if sessions_dir and cloud_sessions:
             raise SystemExit("OBGL_SESSIONS_DIR and OBGL_SESSION_HANDS_BUCKET: set one, the session pages read one")

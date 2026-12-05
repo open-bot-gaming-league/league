@@ -144,6 +144,7 @@ def main():
             m = re.search(r"seat_[0-9a-f]{32}", text)
             assert m and "ring_join(seat=" in text and "chair 2" in text and "Authorization: Bearer" in text, text
             code["c"] = m.group(0)
+            assert f"/play/{m.group(0)} and follow the links" in text, text  # for an agent with only web pages (play_web.py)
             page.locator("#invite-close").click()
             assert "Invited" in plate(2).locator(".ai").inner_text()
 

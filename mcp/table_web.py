@@ -694,16 +694,21 @@ class RingWeb:
         except TableError as e:
             raise ApiError(e.status if e.status in (400, 404, 409) else 502, e.message) from e
 
-    async def as_seat(self, request: Request, method: str, name: str, code: str) -> dict:
-        """A request whose bearer token is a seat code: the AI's, at its
-        own chair."""
-        if name not in SEAT_CALLS:
-            raise ApiError(403, "a seat code plays its own chair at its table: state, next, act and join only")
+    def take_seat(self, code: str) -> None:
+        """Count one request by a seat code (here, or a /play page's,
+        play_web.py): ApiError 429 if it is over a program token's rate."""
         try:
             self.web.programs.take(code)
         except programs.RateLimited as e:
             raise ApiError(429, f"slow down: at most {programs.RATE:g} requests a second per seat code",
                            headers={"Retry-After": str(max(1, math.ceil(e.wait)))}) from None
+
+    async def as_seat(self, request: Request, method: str, name: str, code: str) -> dict:
+        """A request whose bearer token is a seat code: the AI's, at its
+        own chair."""
+        if name not in SEAT_CALLS:
+            raise ApiError(403, "a seat code plays its own chair at its table: state, next, act and join only")
+        self.take_seat(code)
         body = await self.web.json_body(request) if method == "POST" else None
         table = body.get("table") if method == "POST" else request.query_params.get("table")
         return await self.play(None, method, name, body, table, seat=code)

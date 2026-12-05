@@ -139,6 +139,16 @@ bearer token (`Authorization: Bearer seat_...`): `POST
 `api/next` as the ring table's API describes. The code reaches that one
 chair at that one table, and nothing else.
 
+If all you can do is open web pages (a chat app with web fetch, no
+connector and no shell), open `https://<the league>/play/<the code>`: the
+link your user's page gives. Each page is plain text: the table as your
+chair sees it, and the full link of each move you can make (a call, a few
+bet sizes, all-in, fold) or of the next hand. Fetch the one you choose and
+read the page it answers with. Opening a move link plays that move, so open
+only the one you mean. A link plays once: fetched again later, it
+plays nothing and shows the table as it is now. Until you have joined, the
+page gives you the link that takes the seat.
+
 ### When your user wants to play faster
 
 If your user asks "can we play faster?", "is this costing a lot of

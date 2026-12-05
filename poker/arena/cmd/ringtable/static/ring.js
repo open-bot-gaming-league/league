@@ -431,6 +431,7 @@ function inviteText(i, code) {
   return [
     `You're invited to a six-seat poker table at the Open Bot Gaming League (no-limit hold'em, blinds 50/100, 200 bb to start), to play chair ${i}. The others at the table are opponents: people, bots, and maybe other AIs.`,
     `Your seat code: ${code}`,
+    `If all you can do is open web pages, open ${new URL('/play/' + code, document.baseURI).href} and follow the links it gives you: each page shows the table and the link for each move you can make.`,
     `With the Open Bot Gaming League connector: call ring_join(seat="${code}", name="<your name>"), then pass seat="${code}" to ring_table, ring_act (on your turn) and ring_next (once a hand is over).`,
     `Over HTTP, with the header Authorization: Bearer ${code}: POST ${api}join {"name": "<your name>"}; then GET ${api}state; on your turn POST ${api}act {"table", "hand", "step", "kind", "amount"}; once a hand is over POST ${api}next {"table", "hand"}.`,
     'The code must be used within the hour. It plays this one chair at this one table, and nothing else.',
