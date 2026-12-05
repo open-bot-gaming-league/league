@@ -1,6 +1,7 @@
 package session
 
 import (
+	"errors"
 	"reflect"
 	"testing"
 
@@ -268,6 +269,11 @@ func TestFaultInLastHand(t *testing.T) {
 	if res.Stopped != "cap" || len(res.Entries) != 6 || res.Entries[4].Fault == nil || len(r.asked) != 0 {
 		t.Fatalf("%s, %d entries, fault %v, asked %v", res.Stopped, len(res.Entries), res.Entries[4].Fault, r.asked)
 	}
+	ps[4], ps[0] = Random{}, &dies{name: "c", at: 10}
+	res, err = Play(Config{Seed: 3, Players: ps, Replace: r.next, HandCap: 10})
+	if err != nil || res.Hands != 10 || res.Stopped != "cap" || res.Entries[0].Fault == nil {
+		t.Fatalf("a challenger fault in the last hand: err %v, %d hands (%s), fault %v", err, res.Hands, res.Stopped, res.Entries[0].Fault)
+	}
 }
 
 // The cutoff comes before replacements: a defender that faults in the last
@@ -290,5 +296,111 @@ func TestStopBeforeReplacing(t *testing.T) {
 	res, err = Play(Config{Seed: 3, Players: ps, Replace: r.next, HandCap: 10, Stop: stop})
 	if err != nil || res.Hands != 1 || res.Stopped != "fault" {
 		t.Fatalf("challenger fault and a stop: err %v, %d hands (%s)", err, res.Hands, res.Stopped)
+	}
+}
+
+// person is a Submitter: its moves come by Submit while here is true, and
+// once it has gone the table asks it, and it checks or folds.
+type person struct{ here bool }
+
+func (p *person) Submits() bool              { return p.here }
+func (p *person) Act(s sdk.State) sdk.Action { return s.CheckOrFold() }
+
+// A table with a Submitter plays exactly as Play with a bot in that chair
+// when the moves submitted are the bot's, and Advance stops at each of
+// them.
+func TestSubmitMatchesPlay(t *testing.T) {
+	ps := six(Random{})
+	ps[2] = Caller{}
+	want := &recorder{}
+	if _, err := Play(Config{Seed: 7, Players: ps, HandCap: 30, OnHand: want.on}); err != nil {
+		t.Fatal(err)
+	}
+	got := &recorder{}
+	ps[2] = &person{here: true}
+	tb, err := NewTable(Config{Seed: 7, Players: ps, HandCap: 30, OnHand: got.on})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waits := 0
+	for !tb.Done() {
+		if err := tb.Advance(); err != nil {
+			t.Fatal(err)
+		}
+		c, ok := tb.Waiting()
+		if !ok {
+			continue
+		}
+		waits++
+		h, k := tb.Hand()
+		if c != 2 || h.ToAct() != 2 {
+			t.Fatalf("hand %d waits for chair %d, to act %d", k, c, h.ToAct())
+		}
+		a := Caller{}.Act(sdk.RingState(h, k, c, BigBlind, nil))
+		if err := tb.Submit(c, k, len(h.Log), a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if waits == 0 || !reflect.DeepEqual(got.hands, want.hands) {
+		t.Fatalf("%d waits; the hands differ from Play's", waits)
+	}
+}
+
+// Submit refuses a move for another hand, step or chair, and an illegal
+// move, and none of them changes the hand.
+func TestSubmitRefuses(t *testing.T) {
+	ps := six(Random{})
+	ps[0] = &person{here: true}
+	tb, err := NewTable(Config{Seed: 7, Players: ps, HandCap: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tb.Submit(0, 1, 0, sdk.Action{Kind: sdk.Fold}); !errors.Is(err, ErrStale) {
+		t.Fatalf("a move before the first hand: %v", err)
+	}
+	for {
+		if err := tb.Advance(); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := tb.Waiting(); ok {
+			break
+		}
+		if tb.Done() {
+			t.Fatal("the table ended without waiting for the person")
+		}
+	}
+	h, k := tb.Hand()
+	step := len(h.Log)
+	for _, bad := range []struct{ chair, hand, step int }{{1, k, step}, {0, k + 1, step}, {0, k, step + 1}, {0, k, step - 1}} {
+		if err := tb.Submit(bad.chair, bad.hand, bad.step, sdk.Action{Kind: sdk.Fold}); !errors.Is(err, ErrStale) {
+			t.Fatalf("submit %+v: %v", bad, err)
+		}
+	}
+	if err := tb.Submit(0, k, step, sdk.Action{Kind: sdk.Raise, To: 1}); err == nil || errors.Is(err, ErrStale) {
+		t.Fatalf("a bet below the minimum: %v", err)
+	}
+	if c, ok := tb.Waiting(); !ok || c != 0 || len(h.Log) != step {
+		t.Fatalf("after refusals: waiting %d %v, %d actions (was %d)", c, ok, len(h.Log), step)
+	}
+	move := sdk.RingState(h, k, 0, BigBlind, nil).CheckOrFold()
+	if err := tb.Submit(0, k, step, move); err != nil {
+		t.Fatal(err)
+	}
+	if err := tb.Submit(0, k, step, move); !errors.Is(err, ErrStale) {
+		t.Fatalf("the same move twice: %v", err)
+	}
+}
+
+// A Submitter that has gone is asked like a bot, and Play cannot play a
+// table that waits for one.
+func TestSubmitterGone(t *testing.T) {
+	ps := six(Random{})
+	ps[1] = &person{}
+	if res, err := Play(Config{Seed: 7, Players: ps, HandCap: 20}); err != nil || res.Hands != 20 {
+		t.Fatalf("a gone person: err %v, %d hands", err, res.Hands)
+	}
+	ps[1] = &person{here: true}
+	if _, err := Play(Config{Seed: 7, Players: ps, HandCap: 20}); err == nil {
+		t.Fatal("Play played a table waiting for a move")
 	}
 }

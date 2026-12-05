@@ -7,6 +7,7 @@
 package session
 
 import (
+	"errors"
 	"fmt"
 	"math/rand/v2"
 
@@ -106,91 +107,214 @@ const entryStream = 1 << 32
 // table gives up: a pool that cannot seat a bot is the host's problem.
 const maxReplace = 10
 
-// Play plays a table. The caller keeps the players, the replacements
-// included (Result.Entries), and closes them.
-func Play(cfg Config) (Result, error) {
-	n := len(cfg.Players)
-	if n < 2 || n > 9 {
-		return Result{}, fmt.Errorf("session: a table has 2 to 9 seats, not %d", n)
-	}
-	if cfg.HandCap < 1 {
-		return Result{}, fmt.Errorf("session: hand cap %d", cfg.HandCap)
-	}
-	if cfg.Challenger < 0 || cfg.Challenger >= n {
-		return Result{}, fmt.Errorf("session: challenger chair %d of %d", cfg.Challenger, n)
-	}
-	t := &table{cfg: cfg, chair: make([]int, n), rands: make([]*rand.Rand, n)}
-	for i, p := range cfg.Players {
-		t.sit(i, p)
-	}
-	t.res.Entries[cfg.Challenger].Challenger = true
-	button := rand.New(rand.NewPCG(cfg.Seed, 0)).IntN(n)
-	t.res.Stopped = "cap"
-	for k := 1; k <= cfg.HandCap; k++ {
-		// Between hands: a faulted challenger ends the table; then the cutoff;
-		// then, only if another hand is coming, faulted defenders stand up and
-		// are replaced.
-		if c := t.entry(cfg.Challenger); faulted(c.Player) != nil {
-			c.Fault = faulted(c.Player)
-			t.res.Stopped = "fault"
-			break
-		}
-		if k > 1 && cfg.Stop != nil && cfg.Stop(k-1) {
-			t.res.Stopped = "stop"
-			break
-		}
-		if err := t.standUp(k); err != nil {
-			return t.result(), err
-		}
-		stacks := make([]int, n)
-		for i := range stacks { // rebuy in place, between hands
-			e := t.entry(i)
-			if e.Stack == 0 {
-				e.Stack = BuyIn
-				e.Bought += BuyIn
-				e.Rebuys++
-			}
-			stacks[i] = e.Stack
-		}
-		h, err := engine.NewRingHand(stacks, button, SmallBlind, BigBlind, Deck(cfg.Seed, k, n))
-		if err != nil {
-			return t.result(), err
-		}
-		for !h.Over() {
-			seat := h.ToAct()
-			p := t.entry(seat).Player
-			a := p.Act(sdk.RingState(h, k, seat, BigBlind, t.rands[seat]))
-			if err := sdk.PlayRing(h, a); err != nil {
-				return t.result(), fmt.Errorf("session: hand %d, seat %d (%T): %w", k, seat, p, err)
-			}
-		}
-		rec := HandRecord{Hand: k, Button: button, Ring: h, Net: make([]int, n), Stacks: make([]int, n)}
-		for i, s := range h.Seats {
-			e := t.entry(i)
-			rec.Stacks[i], rec.Net[i] = s.Stack, s.Stack-stacks[i]
-			e.Stack, e.To = s.Stack, k
-		}
-		t.res.Hands = k
-		if cfg.OnHand != nil {
-			cfg.OnHand(rec)
-		}
-		button = (button + 1) % n
-	}
-	return t.result(), nil
+// Submitter is a player whose moves come from outside the table, as a
+// person's do. While Submits is true the table does not ask it: Advance
+// stops at its decision and Submit plays the move. Once Submits is false
+// (it has gone) the table asks its Act like any other player's.
+type Submitter interface {
+	sdk.Bot
+	Submits() bool
 }
 
-type table struct {
+// ErrStale is Submit's refusal of a move meant for a decision that is not
+// the one waiting: another hand, another step, or a seat not to act.
+var ErrStale = errors.New("session: not the decision waiting")
+
+// Play plays a table to its end. The caller keeps the players, the
+// replacements included (Result.Entries), and closes them. A table with a
+// Submitter waiting for a move is an error here: Play has no one to ask.
+func Play(cfg Config) (Result, error) {
+	t, err := NewTable(cfg)
+	if err != nil {
+		return Result{}, err
+	}
+	for !t.Done() {
+		if err := t.Advance(); err != nil {
+			return t.Result(), err
+		}
+		if c, ok := t.Waiting(); ok {
+			return t.Result(), fmt.Errorf("session: hand %d waits for chair %d, and Play cannot submit its moves", t.k, c)
+		}
+	}
+	return t.Result(), nil
+}
+
+// Table is a table played a step at a time: Advance plays until a decision
+// that must come by Submit, or the end of a hand; Submit plays that
+// decision. Play is Advance until Done. A Table is not safe for concurrent
+// use.
+type Table struct {
 	cfg      Config
 	res      Result
 	chair    []int        // each chair's entry
 	rands    []*rand.Rand // each chair's Rand: its entry's
 	replaced int
+	button   int              // of the next hand
+	k        int              // the current hand's number; 0 before the first
+	hand     *engine.RingHand // the current hand, or the last one
+	stacks   []int            // each chair's chips as the current hand began
+	done     bool
+	err      error // a table that failed stays failed
 }
 
-func (t *table) entry(chair int) *Entry { return &t.res.Entries[t.chair[chair]] }
+// NewTable seats a table's players and places its button. No hand is
+// dealt until the first Advance.
+func NewTable(cfg Config) (*Table, error) {
+	n := len(cfg.Players)
+	if n < 2 || n > 9 {
+		return nil, fmt.Errorf("session: a table has 2 to 9 seats, not %d", n)
+	}
+	if cfg.HandCap < 1 {
+		return nil, fmt.Errorf("session: hand cap %d", cfg.HandCap)
+	}
+	if cfg.Challenger < 0 || cfg.Challenger >= n {
+		return nil, fmt.Errorf("session: challenger chair %d of %d", cfg.Challenger, n)
+	}
+	t := &Table{cfg: cfg, chair: make([]int, n), rands: make([]*rand.Rand, n)}
+	for i, p := range cfg.Players {
+		t.sit(i, p)
+	}
+	t.res.Entries[cfg.Challenger].Challenger = true
+	t.button = rand.New(rand.NewPCG(cfg.Seed, 0)).IntN(n)
+	t.res.Stopped = "cap"
+	return t, nil
+}
+
+// Done reports whether the table has ended (Result.Stopped says why).
+func (t *Table) Done() bool { return t.done }
+
+// Hand is the current hand, or the last one played once it is over; nil
+// before the first Advance. Number is its number, from 1. The hand is the
+// table's own: read it, never play on it.
+func (t *Table) Hand() (h *engine.RingHand, number int) { return t.hand, t.k }
+
+// Seated is the entry in the chair now.
+func (t *Table) Seated(chair int) Entry { return t.result().Entries[t.chair[chair]] }
+
+// Waiting is the chair whose move the table waits for, if a Submitter's
+// decision is next.
+func (t *Table) Waiting() (chair int, ok bool) {
+	if t.done || t.hand == nil || t.hand.Over() {
+		return 0, false
+	}
+	c := t.hand.ToAct()
+	s, ok := t.entry(c).Player.(Submitter)
+	return c, ok && s.Submits()
+}
+
+// Advance plays the table forward. With no hand in progress it starts the
+// next one (or ends the table: Done). Then it plays each decision whose
+// player is asked, and returns at the end of the hand or at a decision
+// that must come by Submit (Waiting). An error ends the table for good.
+func (t *Table) Advance() error {
+	if t.err != nil || t.done {
+		return t.err
+	}
+	if t.hand == nil || t.hand.Over() {
+		if t.err = t.between(); t.err != nil || t.done {
+			return t.err
+		}
+	}
+	for !t.hand.Over() {
+		if _, ok := t.Waiting(); ok {
+			return nil
+		}
+		seat := t.hand.ToAct()
+		p := t.entry(seat).Player
+		a := p.Act(sdk.RingState(t.hand, t.k, seat, BigBlind, t.rands[seat]))
+		if err := t.play(a); err != nil {
+			t.err = fmt.Errorf("session: hand %d, seat %d (%T): %w", t.k, seat, p, err)
+			return t.err
+		}
+	}
+	return nil
+}
+
+// Submit plays the move waiting for chair: hand and step (the number of
+// actions taken in the hand so far) name the decision it was meant for, and
+// any other is refused with ErrStale. An illegal move is refused and
+// changes nothing. Submit plays only that move; Advance plays on.
+func (t *Table) Submit(chair, hand, step int, a sdk.Action) error {
+	if t.err != nil {
+		return t.err
+	}
+	c, ok := t.Waiting()
+	if !ok || c != chair || hand != t.k || step != len(t.hand.Log) {
+		return ErrStale
+	}
+	return t.play(a)
+}
+
+// Result is how the table has gone so far, or went.
+func (t *Table) Result() Result { return t.result() }
+
+// between runs the table between hands: the hand cap ends it; then a
+// faulted challenger; then the cutoff; then faulted defenders stand up and are
+// replaced, every seat with no chips rebuys, and the next hand is dealt.
+func (t *Table) between() error {
+	k := t.k + 1
+	if k > t.cfg.HandCap {
+		t.done = true
+		return nil
+	}
+	if c := t.entry(t.cfg.Challenger); faulted(c.Player) != nil {
+		c.Fault = faulted(c.Player)
+		t.res.Stopped, t.done = "fault", true
+		return nil
+	}
+	if k > 1 && t.cfg.Stop != nil && t.cfg.Stop(k-1) {
+		t.res.Stopped, t.done = "stop", true
+		return nil
+	}
+	if err := t.standUp(k); err != nil {
+		return err
+	}
+	n := len(t.chair)
+	t.stacks = make([]int, n)
+	for i := range t.stacks { // rebuy in place, between hands
+		e := t.entry(i)
+		if e.Stack == 0 {
+			e.Stack = BuyIn
+			e.Bought += BuyIn
+			e.Rebuys++
+		}
+		t.stacks[i] = e.Stack
+	}
+	h, err := engine.NewRingHand(t.stacks, t.button, SmallBlind, BigBlind, Deck(t.cfg.Seed, k, n))
+	if err != nil {
+		return err
+	}
+	t.hand, t.k = h, k
+	return nil
+}
+
+// play plays a on the current hand, and settles the hand if that ends it.
+func (t *Table) play(a sdk.Action) error {
+	if err := sdk.PlayRing(t.hand, a); err != nil {
+		return err
+	}
+	if !t.hand.Over() {
+		return nil
+	}
+	n := len(t.chair)
+	rec := HandRecord{Hand: t.k, Button: t.hand.Button, Ring: t.hand, Net: make([]int, n), Stacks: make([]int, n)}
+	for i, s := range t.hand.Seats {
+		e := t.entry(i)
+		rec.Stacks[i], rec.Net[i] = s.Stack, s.Stack-t.stacks[i]
+		e.Stack, e.To = s.Stack, t.k
+	}
+	t.res.Hands = t.k
+	if t.cfg.OnHand != nil {
+		t.cfg.OnHand(rec)
+	}
+	t.button = (t.button + 1) % n
+	return nil
+}
+
+func (t *Table) entry(chair int) *Entry { return &t.res.Entries[t.chair[chair]] }
 
 // sit seats p in the chair with a buy-in, from the next hand.
-func (t *table) sit(chair int, p sdk.Bot) {
+func (t *Table) sit(chair int, p sdk.Bot) {
 	e := len(t.res.Entries)
 	t.res.Entries = append(t.res.Entries, Entry{Chair: chair, Player: p, From: t.res.Hands + 1, To: t.res.Hands,
 		Stack: BuyIn, Bought: BuyIn})
@@ -200,7 +324,7 @@ func (t *table) sit(chair int, p sdk.Bot) {
 
 // standUp, before hand k, stands up every defender that has faulted and
 // seats a replacement, until each chair's bot has not faulted.
-func (t *table) standUp(k int) error {
+func (t *Table) standUp(k int) error {
 	for i := range t.chair {
 		for tries := 0; ; tries++ {
 			e := t.entry(i)
@@ -234,7 +358,7 @@ func faulted(p sdk.Bot) *arena.Fault {
 
 // result is the table's Result. A seat that faulted in the last hand
 // played has its Fault, though no hand came for it to stand up before.
-func (t *table) result() Result {
+func (t *Table) result() Result {
 	r := t.res
 	r.Entries = append([]Entry(nil), r.Entries...)
 	for i := range r.Entries {
