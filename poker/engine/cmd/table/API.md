@@ -144,9 +144,12 @@ Notes for a page:
   words: "you", "your agent", "your program “my bot”"; ago in seconds), who
   else was seen lately, and who moved in each recent hand. A program over
   20 requests a second gets 429 with `Retry-After`. Without `league` (this
-  server alone) it is the page described here. The extra ids it uses:
-  `#presence` (who is at the table), `#league` (`#account-name`,
-  `#sign-out`, and the Programs box `#programs`: with no token
+  server alone) it is the page described here. Who is signed in, and
+  Sign out, are in the league's header, which the league's server adds to
+  the page (mcp/league_header.py), as it does to every page of its site.
+  The extra ids it uses:
+  `#presence` (who is at the table), `#league` (the Programs box
+  `#programs`: with no token
   `#token-make-row` (`#token-label`, `#token-make`), with one `#token-have`
   (`#token-name`, `#token-when`, `#token-regenerate`, `#token-revoke`); a
   token just made or regenerated is downloaded as `obgl-token.txt` (the

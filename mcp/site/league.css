@@ -1,0 +1,36 @@
+/* The league's header (league.js): the same on every page. Its own colours
+   and sizes, so it looks the same whatever the page under it uses. */
+header.league-header {
+  --lg-bg: #161b22; --lg-line: #2a333e; --lg-text: #d8dee6; --lg-dim: #8b96a3; --lg-accent: #4fb3ff;
+  --lg-win: #3fcf8e; --lg-loss: #ff6b6b;
+  box-sizing: border-box; display: flex; align-items: center; gap: 24px; min-height: 48px; padding: 0 20px;
+  background: var(--lg-bg); border-bottom: 1px solid var(--lg-line); color: var(--lg-text);
+  font: 14px/1.3 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; white-space: nowrap; overflow-x: auto;
+  /* a grid page (the heads-up table) gives the header the whole first row */
+  grid-column: 1 / -1;
+}
+header.league-header * { box-sizing: border-box; }
+header.league-header a { color: var(--lg-accent); text-decoration: none; }
+header.league-header a:hover { text-decoration: underline; }
+header.league-header .lg-brand { display: flex; align-items: center; gap: 10px; font-weight: 700; letter-spacing: .04em; color: var(--lg-text); }
+header.league-header .lg-brand:hover { text-decoration: none; }
+header.league-header .lg-mark { width: 28px; height: 28px; border-radius: 6px; background: var(--lg-accent); color: #001; display: grid; place-items: center; font-size: 13px; }
+header.league-header nav { display: flex; gap: 16px; }
+header.league-header nav a.lg-here { color: var(--lg-text); font-weight: 600; }
+header.league-header .lg-stat { display: flex; flex-direction: column; line-height: 1.15; }
+header.league-header .lg-k { font-size: 11px; color: var(--lg-dim); text-transform: uppercase; letter-spacing: .06em; }
+header.league-header .lg-v { font-size: 15px; font-weight: 600; }
+header.league-header .lg-pos { color: var(--lg-win); } header.league-header .lg-neg { color: var(--lg-loss); }
+header.league-header a.lg-live { color: var(--lg-win); }
+header.league-header .lg-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--lg-win); margin-right: 6px; vertical-align: middle; animation: lg-pulse 1s infinite; }
+@keyframes lg-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .25; } }
+header.league-header .lg-spacer { flex: 1; }
+header.league-header .lg-who { color: var(--lg-dim); max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+header.league-header button { font: inherit; background: none; border: 1px solid var(--lg-line); color: var(--lg-text); border-radius: 6px; padding: 4px 10px; cursor: pointer; flex: none; }
+/* a phone: the mark, the nav and Sign out */
+@media (max-width: 760px) {
+  header.league-header { gap: 10px; padding: 0 8px; min-height: 42px; }
+  header.league-header button { padding: 4px 8px; }
+  header.league-header .lg-name, header.league-header .lg-stat, header.league-header .lg-who, header.league-header .lg-long { display: none; }
+  header.league-header nav { gap: 10px; }
+}

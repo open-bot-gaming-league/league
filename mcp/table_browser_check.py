@@ -8,7 +8,8 @@ Reads commands from stdin, one per line, and answers each with one line
 on stdout ("OK ..." or "FAIL ..."):
 
     PLAY             sign in at /table/ (GitHub): the account's table; its score is the server's; play one hand
-                     by clicking, check the score counts it and the history has it
+                     by clicking, check the score counts it and the history has it; the league's header heads
+                     the page (the heads-up table marked, who is signed in, Sign out)
     SIZER            at 1280 wide, on a decision with a range of sizes: the detents are the spot's (Min, its sizes
                      as the model prices them, All-in), evenly spaced on the track; a detent button, a slider
                      near a detent (snap) and between two (free, 0.5 bb steps), the bb box (typed, kept to
@@ -527,10 +528,11 @@ def main():
                     page.get_by_role("button", name="Continue with GitHub").click()  # the fake GitHub approves
                     page.wait_for_url(BASE + "/table/")
                     settle(page)
-                    # Who is signed in, in the felt's top row (the page's header), with Sign out.
-                    assert page.locator("#account").is_visible() and page.locator("#account-name").inner_text() == "alice"
-                    assert page.locator("#account #sign-out").is_visible()
-                    assert within_viewport(page, "#account"), "the signed-in line is not wholly in view"
+                    # The league's header heads the page: the heads-up table marked in its nav, who is signed in, Sign out.
+                    page.wait_for_function("() => !!document.querySelector('header.league-header .lg-who')", timeout=5000)
+                    assert page.locator("header.league-header nav a.lg-here").inner_text() == "Heads-up table"
+                    assert page.locator("header.league-header .lg-who").inner_text() == "alice" and page.locator("#league-signout").is_visible()
+                    assert within_viewport(page, "header.league-header"), "the league's header is not wholly in view"
                     before = check_score(page)[0]
                     hand = play_hand(page)
                     assert check_score(page)[0] == before + 1, "the score did not count the hand just played"
@@ -776,26 +778,23 @@ def main():
                     fresh.get_by_role("button", name="Continue with GitHub").click()  # the fake GitHub approves
                     fresh.wait_for_url(BASE + "/table/?from=link")
                     settle(fresh)
-                    assert fresh.locator("#account-name").inner_text() == "alice", fresh.locator("#account-name").inner_text()
-                    for other in ("#seat-bot", "#hand-label", "#stats"):
-                        assert not overlaps(fresh, "#account", other), f"the signed-in line covers {other} at 1280 px"
+                    # The league's header heads the page, above the felt: who is signed in and Sign out.
+                    fresh.wait_for_function("() => !!document.querySelector('header.league-header .lg-who')", timeout=5000)
+                    assert fresh.locator("header.league-header .lg-who").inner_text() == "alice", fresh.locator("header.league-header .lg-who").inner_text()
+                    for other in ("#felt", "#side"):
+                        assert not overlaps(fresh, "header.league-header", other), f"the league's header covers {other} at 1280 px"
                     # A long display name shrinks to an ellipsis; Sign out stays whole and on screen.
-                    got = fresh.evaluate("""(name) => { const a = document.getElementById('account'); a.hidden = false; document.getElementById('account-name').textContent = name;
-  const r = a.getBoundingClientRect(), b = document.getElementById('sign-out').getBoundingClientRect(), n = document.getElementById('account-name');
-  return { inside: b.width > 0 && b.left >= r.left - 0.5 && b.right <= r.right + 0.5 && b.right <= innerWidth, clipped: n.scrollWidth > n.clientWidth }; }""", 'Alexandria Catherine Montgomery-Williams of the Very Long Display Name')
+                    got = fresh.evaluate("""(name) => { const w = document.querySelector('header.league-header .lg-who'); w.textContent = name;
+  const b = document.getElementById('league-signout').getBoundingClientRect();
+  return { inside: b.width > 0 && b.left >= 0 && b.right <= innerWidth, clipped: w.scrollWidth > w.clientWidth }; }""", 'Alexandria Catherine Montgomery-Williams of the Very Long Display Name')
                     assert got == {"inside": True, "clipped": True}, got
-                    fresh.evaluate("n => document.getElementById('account-name').textContent = n", "alice")
-                    # A phone: the felt's top row is the bot's cards and plate, so the line heads the drawer.
+                    # A phone: the header keeps its nav and Sign out on screen, above the felt.
                     fresh.set_viewport_size({"width": 390, "height": 844})
                     settle(fresh)
-                    # (the media query's change event places it: wait for it, the machine may be busy)
-                    fresh.wait_for_function("() => !!document.querySelector('#side > #account') && !document.querySelector('#felt #account')", timeout=5000)
-                    fresh.locator("#drawer-btn").click()
-                    fresh.wait_for_timeout(400)                          # it slides in
-                    assert within_viewport(fresh, "#account"), "the signed-in line is not in view in the open drawer"
+                    assert within_viewport(fresh, "#league-signout, header.league-header nav a"), "the league's header is off the phone's screen"
+                    assert not overlaps(fresh, "header.league-header", "#felt"), "the league's header covers the felt on a phone"
                     shot(fresh, "header-390")
-                    fresh.set_viewport_size({"width": 1280, "height": 800})  # and back on the felt on a wide window
-                    fresh.wait_for_function("() => !!document.querySelector('#felt > #account')", timeout=5000)
+                    fresh.set_viewport_size({"width": 1280, "height": 800})
                     fresh.context.close()
                     say("OK")
                 elif cmd[0] == "OLDLINK":

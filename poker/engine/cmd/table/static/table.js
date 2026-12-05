@@ -493,14 +493,6 @@ async function call(method, path, body) {
   return data;
 }
 const enc = encodeURIComponent;
-// Who is signed in: the felt's top right on a wide window; on a phone (table.css's drawer query) the felt's top row
-// is the bot's cards and plate, so the same line heads the drawer.
-const PHONE = matchMedia('(max-width:760px),(max-height:500px)');
-function placeAccount() {
-  const a = $('account');
-  if (PHONE.matches) $('side').prepend(a); else $('felt').append(a);
-}
-PHONE.addEventListener('change', placeAccount);
 function signIn() { location.assign('signin?next=' + enc(location.pathname + location.search + location.hash)); }   // back to this very link
 function clearTable() {
   M.skip();
@@ -797,7 +789,6 @@ function setSpeed(v) { liveSpeed = v; applySpeed(); $('speed').value = v; $('spe
 $('speed').oninput = e => { setSpeed(+e.target.value); localStorage.setItem(SPEED, liveSpeed); };
 function setRM(on) { M.rm = on; $('rm').checked = on; document.body.classList.toggle('rm', on); }
 $('rm').onchange = e => setRM(e.target.checked);
-$('sign-out').onclick = async () => { await call('POST', 'signout', {}).catch(() => {}); localStorage.removeItem(KEY); location.assign('./'); };
 let slideTimer = null;
 const setDrawer = open => {
   document.body.classList.add('sliding'); clearTimeout(slideTimer); slideTimer = setTimeout(() => document.body.classList.remove('sliding'), 300);
@@ -848,11 +839,7 @@ new ResizeObserver(layout).observe(felt);         // the window, and the dock ch
     league = info.league || null;
     if (league) {
       if (!league.account) { signIn(); return; }
-      $('league').hidden = false;
-      $('account').hidden = false;                  // the header: who is signed in, and Sign out
-      $('account-name').textContent = league.account.name;
-      $('account').title = 'Signed in as ' + league.account.name;
-      placeAccount();
+      $('league').hidden = false;                   // who is signed in, and Sign out: the league's header (league.js)
       if (league.ranked) showRanked();
     }
     net = true;

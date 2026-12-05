@@ -3,6 +3,8 @@ goes to sleep: it stops asking for hands when its tab is hidden or nobody has to
 shows the pause screen, stays asleep when the tab comes back, and Resume starts it again.
 At a table the person plays, it looks for moves made elsewhere (the user's agent) only awake,
 and such a move keeps it awake.
+It is served as the league serves it, with the league's header (league_header.py), and the check
+sees the header there and, playing on a wide screen, the table and the moves on screen together.
 Run by mcp/test_ring_browser.py; not shipped.
 
     <python with playwright> ring_browser_check.py
@@ -25,10 +27,15 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from league_header import SITE_FILES, SITE_PATH, SITE_STATIC, with_league_header  # noqa: E402
+
 
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "poker", "arena", "cmd", "ringtable", "static")
 TYPES = {".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml"}
 NAMES = ["Ann", "Bob", "Cat", "Dan", "Eve", "Fay"]
+HEADER = {"account": {"name": "alice"}, "signOut": "/table/signout", "nav": {"sessions": False, "ring": True}}
+SHOTS = os.environ.get("OBGL_BROWSER_SHOTS")
 IDLE = 3  # seconds, through #idle=
 
 
@@ -88,6 +95,11 @@ class Fake(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path, _, query = self.path.partition("?")
+        if path == SITE_PATH + "/api/header":
+            return self.send(200, HEADER)
+        if path.startswith(SITE_PATH + "/") and path[len(SITE_PATH) + 1:] in SITE_FILES:
+            name = path[len(SITE_PATH) + 1:]
+            return self.send(200, (SITE_STATIC / name).read_bytes(), TYPES[os.path.splitext(name)[1]])
         if path == "/api/info":
             info = {"seats": 6, "smallBlind": 50, "bigBlind": 100, "buyIn": 20000, "hands": 100000, "pool": NAMES}
             return self.send(200, {**info, **({"mine": Fake.mine} if Fake.mine else {})})
@@ -103,7 +115,10 @@ class Fake(BaseHTTPRequestHandler):
         full = os.path.normpath(os.path.join(STATIC, name))
         if not full.startswith(os.path.normpath(STATIC) + os.sep) or not os.path.isfile(full):
             return self.send(404, {"error": "no file"})
-        self.send(200, open(full, "rb").read(), TYPES.get(os.path.splitext(full)[1], "application/octet-stream"))
+        body = open(full, "rb").read()
+        if name == "index.html":
+            body = with_league_header(body, "ring")  # as the league's proxy serves it (table_web.RingWeb.page)
+        self.send(200, body, TYPES.get(os.path.splitext(full)[1], "application/octet-stream"))
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
@@ -286,6 +301,33 @@ def main():
             page.locator("#play").click()
             wait(lambda: page.evaluate("() => window.ring.idleMs()") == 300000, 5, "a played table's limit is not 5 minutes")
 
+        @step("FITS: playing, on the person's turn at 1280x720 and 1920x1080: the table and the moves on one screen, no scrolling; the moves wholly in view, over the table's lower right, clear of every seat")
+        def _():
+            wait(lambda: page.locator("#actions button[data-key=F]").count() == 1, 5, "no Fold button at the person's decision")
+            size = page.viewport_size
+            try:
+                for w, h in ((1280, 720), (1920, 1080)):
+                    page.set_viewport_size({"width": w, "height": h})
+                    page.wait_for_timeout(400)  # the table lays itself out again (a ResizeObserver)
+                    got = page.evaluate("""() => {
+  const r = e => e.getBoundingClientRect(), d = r(document.getElementById('dock')), t = r(document.getElementById('table'));
+  const inView = b => b.width > 0 && b.left >= 0 && b.top >= 0 && b.right <= innerWidth + 0.5 && b.bottom <= innerHeight + 0.5;
+  const meet = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+  const se = document.scrollingElement;
+  return {
+    scrolls: se.scrollHeight > innerHeight + 1 || se.scrollWidth > innerWidth + 1,
+    dock: inView(d), moves: [...document.querySelectorAll('#dock button, #dock input')].every(e => inView(r(e))),
+    table: inView(t),
+    lowerRight: d.left >= t.left + t.width / 2 && d.top >= t.top + t.height / 2 && d.right <= t.right + 0.5 && d.bottom <= t.bottom + 0.5,
+    seats: [...document.querySelectorAll('.seat')].filter(s => meet(r(s), d)).map(s => s.querySelector('.n').textContent),
+  }; }""")
+                    if SHOTS:
+                        page.screenshot(path=os.path.join(SHOTS, f"ring-play-{w}x{h}.png"))
+                    assert got == {"scrolls": False, "dock": True, "moves": True, "table": True, "lowerRight": True, "seats": []}, (w, h, got)
+            finally:
+                page.set_viewport_size(size)
+                page.wait_for_timeout(400)
+
         @step("KEYS: asleep at the person's own decision, F, a focused Fold and Tab do nothing; awake, F folds")
         def _():
             wait(lambda: page.locator("#actions button[data-key=F]").count() == 1, 5, "no Fold button at the person's decision")
@@ -368,13 +410,19 @@ def main():
             # over those lines by their URL; nothing else may be logged.
             assert not unexpected(), unexpected()
 
-        @step("ACCOUNT: a long signed-in name shrinks to an ellipsis; Sign out stays whole in the header")
+        @step("HEADER: the league's header heads the page: its nav (the six-seat table marked), who is signed in, Sign out; a long name shrinks, Sign out stays in view")
         def _():
-            got = page.evaluate("""(name) => { const a = document.getElementById('account'); a.hidden = false; document.getElementById('account-name').textContent = name;
-  const r = a.getBoundingClientRect(), b = document.getElementById('sign-out').getBoundingClientRect(), n = document.getElementById('account-name');
-  return { inside: b.width > 0 && b.left >= r.left - 0.5 && b.right <= r.right + 0.5 && b.right <= innerWidth, clipped: n.scrollWidth > n.clientWidth }; }""", 'Alexandria Catherine Montgomery-Williams of the Very Long Display Name')
+            head = page.locator("header.league-header")
+            wait(lambda: head.locator(".lg-who").count() == 1, 5, "no league header with who is signed in")
+            assert head.locator("nav a.lg-here").inner_text() == "Six-seat table", head.locator("nav").inner_text()
+            assert head.locator(".lg-who").inner_text() == "alice" and page.locator("#league-signout").is_visible()
+            got = page.evaluate("""() => { const h = document.querySelector('header.league-header').getBoundingClientRect(), t = document.getElementById('top').getBoundingClientRect();
+  return { first: document.body.firstElementChild.matches('header.league-header'), above: h.bottom <= t.top + 0.5, brand: getComputedStyle(document.querySelector('#top .brand')).display }; }""")
+            assert got == {"first": True, "above": True, "brand": "none"}, got
+            got = page.evaluate("""(name) => { const w = document.querySelector('header.league-header .lg-who'); w.textContent = name;
+  const b = document.getElementById('league-signout').getBoundingClientRect();
+  return { inside: b.width > 0 && b.left >= 0 && b.right <= innerWidth, clipped: w.scrollWidth > w.clientWidth }; }""", 'Alexandria Catherine Montgomery-Williams of the Very Long Display Name')
             assert got == {"inside": True, "clipped": True}, got
-            page.evaluate("() => { document.getElementById('account').hidden = true; }")
 
         for name, fn in steps:
             try:

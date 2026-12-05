@@ -26,6 +26,7 @@ import pytest
 
 import oauth_testing as ot
 from conftest import USER_A, USER_B
+import league_header
 import table_web
 from table_client import TableClient
 
@@ -120,6 +121,7 @@ async def test_one_table_for_the_browser_and_every_agent_connection(site):
         page = await browser.get("/table/")
         assert page.status_code == 200 and '<base href="/table/">' in page.text
         assert page.headers["referrer-policy"] == "no-referrer"
+        assert '<script src="/table/site/league.js" data-here="hu" defer></script>' in page.text  # the league's header
         assert (await browser.get("/table/table.js")).status_code == 200
         info = (await browser.get("/table/api/info")).json()
         assert info["league"]["account"] == {"name": "alice"}
@@ -465,3 +467,32 @@ def test_every_file_the_page_imports_is_served():
     with open(os.path.join(static, "table.js"), encoding="utf-8") as f:
         imported = set(_re.findall(r"""^import .* from '\./([^']+)';""", f.read(), _re.M))
     assert imported and imported <= set(table_web.ASSETS), imported - set(table_web.ASSETS)
+
+
+@pytest.mark.asyncio
+async def test_the_league_header_is_served_to_every_page_and_says_who_is_signed_in(site_on, info_table):
+    """One header for the whole site (mcp/site/league.js): its files, and
+    what it shows of the signed-in browser and the site's pages."""
+    with site_on(info_table) as site:
+        async with httpx2.AsyncClient(base_url=site.base) as http:
+            r = await http.get("/table/site/api/header")
+            assert r.status_code == 401 and r.json()["signIn"].startswith("/table/signin")
+            for name in league_header.SITE_FILES:
+                r = await http.get(f"/table/site/{name}")
+                assert r.status_code == 200 and r.content == (league_header.SITE_STATIC / name).read_bytes(), name
+            for path in ("/table/site/table_web.py", "/table/site/%2E%2E%2Ftable_web.py", "/table/site/league.html"):
+                assert (await http.get(path)).status_code == 404, path
+        async with site.browser(USER_A) as browser:
+            header = (await browser.get("/table/site/api/header")).json()
+            assert header == {"account": {"name": "alice"}, "signOut": "/table/signout",
+                              "nav": {"sessions": False, "ring": False}}  # neither page is registered here
+
+
+def test_a_table_page_gets_the_league_header_once_in_its_head():
+    page = b"<!doctype html>\n<html><head>\n<title>t</title></head><body></body></html>"
+    got = league_header.with_league_header(page, "ring").decode()
+    assert got.count("/table/site/league.js") == got.count("/table/site/league.css") == 1
+    head = got[got.index("<head>"):got.index("</head>")]
+    assert 'data-here="ring"' in head and "/table/site/league.css" in head
+    with pytest.raises(AssertionError):
+        league_header.with_league_header(b"<html><body></body></html>", "hu")

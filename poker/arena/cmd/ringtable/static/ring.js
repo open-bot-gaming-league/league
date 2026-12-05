@@ -17,6 +17,9 @@ const BEAT = { card: 55, flip: 320, act: 620, street: 420, collect: 380, show: 1
 // Where each chair sits, as fractions of the table area: chair 0 at the bottom, then clockwise.
 const WIDE = [[.5, .9], [.1, .69], [.15, .16], [.5, .07], [.85, .16], [.9, .69]];
 const TALL = [[.5, .93], [.13, .74], [.13, .3], [.5, .07], [.87, .3], [.87, .74]];
+// Playing on a wide screen, the moves sit at the table's lower right (ring.css: #dock): chairs 1 and 5 move up,
+// clear of them.
+const DOCKED = [[.5, .9], [.1, .55], [.15, .16], [.5, .07], [.85, .16], [.9, .55]];
 const CENTER = [.5, .47];
 
 let info = null, st = null, tableId = null, paused = false, asking = false;
@@ -46,17 +49,6 @@ function signIn(url) {
   u.searchParams.set('next', location.pathname + location.search + location.hash);
   location.assign(u.href);
 }
-// Behind the league's sign-in: who is signed in, in the header, and Sign out.
-function showAccount(league) {
-  if (!league || !league.account) return;
-  $('account').hidden = false;
-  $('account-name').textContent = league.account.name;
-  $('account').title = 'Signed in as ' + league.account.name;
-  $('sign-out').onclick = async () => {
-    await fetch(league.signOut, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }).catch(() => {});
-    location.reload();                              // signed out: the page asks for sign-in again, for this same link
-  };
-}
 // The table this page shows, remembered here and in the address: the address is a link to it.
 function useTable(id) {
   tableId = id; localStorage.setItem('ringtable', id);
@@ -70,7 +62,8 @@ const stateOf = id => call('GET', 'api/state?table=' + encodeURIComponent(id));
 function layout() {
   const r = $('table').getBoundingClientRect();
   G.w = r.width; G.h = r.height;
-  const spots = G.w >= G.h ? WIDE : TALL;
+  G.docked = docked();
+  const spots = G.w < G.h ? TALL : G.docked ? DOCKED : WIDE;
   G.seat = spots.map(([x, y]) => ({ x: x * G.w, y: y * G.h }));
   G.c = { x: CENTER[0] * G.w, y: CENTER[1] * G.h };
   G.cw = Math.max(26, Math.min(G.w * (G.w >= G.h ? 0.052 : 0.088), G.h * 0.105)); G.ch = G.cw * 1.4;
@@ -425,9 +418,12 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) sleep
 
 /* ---------- the dock: the person's moves, and the sizer above them ---------- */
 const deciding = () => !!(st && st.legal && !asking && !M.busy);
+// The dock over the table's lower right (a wide screen, ring.css), rather than under the table.
+const docked = () => playing() && getComputedStyle($('dock')).position === 'absolute';
 function ui() {
   const bar = $('actions'); bar.replaceChildren();
   $('dock').hidden = !playing();
+  if (docked() !== G.docked) { layout(); M.snapAll(); }
   const d = deciding();
   showTurn(d);
   sizer(d);
@@ -619,7 +615,6 @@ async function boot() {
   M.start();
   M.onIdle = idle;
   info = await call('GET', 'api/info');
-  showAccount(info.league);
   // A link's ?table= first, else the table this browser had; one that has closed gets a new table.
   const want = new URLSearchParams(location.search).get('table') || localStorage.getItem('ringtable');
   let s = null;

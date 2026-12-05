@@ -10,15 +10,8 @@ main{display:grid;grid-template-rows:1fr auto;min-height:0;min-width:0;padding:.
 #felt{position:relative;overflow:hidden;border-radius:2rem;background:radial-gradient(ellipse at center,var(--felt) 0%,var(--felt2) 100%);box-shadow:inset 0 0 0 .35rem #1b3627,inset 0 0 2rem #0006;
   -webkit-user-select:none;user-select:none}
 #hand-label{position:absolute;left:1.2rem;top:.8rem;color:#ffffff88;font-size:.9rem}
-/* who is signed in (behind the league's server): the felt's top right, as a header would have it */
-#account{position:absolute;right:1rem;top:.6rem;z-index:20000;max-width:45%;white-space:nowrap;display:flex;align-items:baseline;gap:.3rem;min-width:0;font-size:.85rem;color:#fff;background:#0000003a;border-radius:.6rem;padding:.2rem .3rem .2rem .7rem}
-#account .dim{color:#ffffffaa}
-#account[hidden]{display:none} #account .dim,#account button{flex:none}
-/* a long name shrinks to an ellipsis; Sign out always shows */
-#account-name{min-width:0;overflow:hidden;text-overflow:ellipsis}
-/* phones: the felt's top row is the bot's cards and plate, so the line heads the drawer (the burger's panel) instead */
-#side>#account{position:static;max-width:none;background:none;padding:0;font-size:.95rem;border-bottom:1px solid var(--line);padding-bottom:.6rem}
-#side>#account .dim{color:var(--dim)}
+/* behind the league, its header is the first row, across both columns (league.js, league.css) */
+body.with-league-header{grid-template-rows:auto minmax(0,1fr)}
 /* cards: base 100x140, slots scale them */
 .card{position:absolute;left:0;top:0;width:100px;height:140px;will-change:transform;pointer-events:none}
 .card .flip{position:absolute;inset:0;transform-style:preserve-3d}

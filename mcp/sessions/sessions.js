@@ -47,37 +47,13 @@
     });
   }
 
-  // ---- header ----
-  function header(here, list) {
-    var rows = list.sessions, week = Date.now() - 7 * 86400e3;
-    var recent = rows.filter(function (s) { return s.state === "done" && Date.parse(s.started) >= week; });
-    var hands = recent.reduce(function (a, s) { return a + s.hands; }, 0);
-    var net = recent.reduce(function (a, s) { return a + s.net_bb; }, 0);
-    var live = rows.filter(function (s) { return playing(s); })[0];
-    var latest = live
-      ? '<a class="live" data-key="latest" href="' + BASE + "/" + encodeURIComponent(live.id) + '"><span class="dot"></span>' +
-        num(live.hands) + " hands \u00B7 " + num(live.hz) + " Hz \u00B7 " + Math.round(100 * live.progress) + "%</a>"
-      : rows.length ? '<a data-key="latest" class="' + cls(rows[0].net_bb) + '" href="' + BASE + "/" + encodeURIComponent(rows[0].id) + '">' +
-        signed(rows[0].net_bb) + " bb</a>" : "\u2014";
-    var who = list.league && list.league.account ? list.league.account.name : "";
-    redraw(document.getElementById("header"),
-      '<span class="brand"><span class="mark">OB</span>OBGL</span>' +
-      '<nav><a data-key="nav-sessions" href="' + BASE + '/"' + (here === "list" ? ' class="here"' : "") + ">Sessions</a>" +
-      '<a data-key="nav-ring" href="/table/ring/">Six-seat table</a><a data-key="nav-hu" href="/table/">Heads-up table</a></nav>' +
-      '<div class="stat"><span class="k">7-day bb/100</span><span class="v">' +
-      (hands ? '<span class="' + cls(net) + '">' + signed(net / hands * 100, 1) + "</span>" : "\u2014") + "</span></div>" +
-      '<div class="stat"><span class="k">Latest session</span><span class="v" id="latest">' + latest + "</span></div>" +
-      '<span class="spacer"></span><span class="who" title="' + esc(who) + '">' + esc(who) + "</span>" +
-      '<button id="signout" data-key="signout" data-href="' + esc(list.league.signOut) + '">Sign out</button>');
+  // The league's header (/table/site/league.js) shows the account's last 7
+  // days and latest session from this list: it gets each one as it comes.
+  function header(list) {
+    dispatchEvent(new CustomEvent("obgl:sessions", { detail: list }));
   }
 
   document.addEventListener("click", function (e) {
-    var out = e.target.closest("#signout");
-    if (out) {
-      fetch(out.dataset.href, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" })
-        .catch(function () {}).then(function () { location.href = BASE + "/"; });
-      return;
-    }
     // A row opens its session from anywhere on it; its link is the way in for keys and other buttons.
     var tr = e.target.closest("tr.row");
     if (tr && !e.target.closest("a")) location.href = tr.querySelector("a.open").href;
@@ -142,7 +118,7 @@
   function listPage() {
     var main = document.getElementById("content");
     function draw(list) {
-      header("list", list);
+      header(list);
       var rows = list.sessions.slice().sort(function (a, b) { return playing(b) - playing(a); });
       redraw(main, "<h1>Sessions</h1>" +
         '<p class="sub">Your bot\u2019s sessions at the six-seat tables, the newest first.</p>' +
@@ -211,7 +187,7 @@
     var main = document.getElementById("content");
     var id = decodeURIComponent(location.pathname.slice(BASE.length + 1).replace(/\/$/, ""));
     function draw(list, one, st) {
-      header("session", list);
+      header(list);
       var s = one.session, plan = s.plan, res = s.result, live = playing(s);
       var hands = s.tables.reduce(function (a, r) { return a + r.hands; }, 0);
       var net = s.tables.reduce(function (a, r) { return a + r.chal.net; }, 0) / 100;

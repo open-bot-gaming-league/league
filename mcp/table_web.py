@@ -8,6 +8,8 @@ their agent over MCP, or their program with a program token (programs.py).
     GET  /table/watch/<anything>     an old watch link: sent to /table/
     GET  /table/results/<id>         a ranked table's results (no sign-in: anyone with the link)
     GET  /table/<asset>              the page's files (table.js, table.css, cardmotion.js, sizing.js)
+    GET  /table/site/<file>          the league's header (league.js, league.css), on every page of the site
+    GET  /table/site/api/header      for the header: {account: {name}, signOut, nav: {sessions, ring}}
     GET  /table/signin?next=<path>   sign in (GitHub or Google), then back to <path>
     GET  /table/signin/callback      where /login sends the browser back
     POST /table/signout
@@ -63,10 +65,11 @@ import anyio.to_thread
 from mcp.server.mcpserver import MCPServer
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 from starlette.requests import Request
-from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from starlette.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 
 import programs
 from oauth.provider import LeagueOAuthProvider, pkce_pair
+from league_header import SITE_FILES, SITE_PATH, SITE_STATIC, with_league_header
 from oauth.web import league_page
 from pages import render
 from programs import ProgramTokens
@@ -168,6 +171,8 @@ class TableWeb:
         self.redirect_uri = self.public_url + COOKIE_PATH + "/signin/callback"
         self.secure = self.public_url.startswith("https://")
         self._client_info: OAuthClientInformationFull | None = None
+        # What the league's header links to besides the heads-up table: set as those pages are registered.
+        self.nav = {"sessions": False, "ring": False}
 
     # ---- sign-in ----------------------------------------------------------------
 
@@ -299,7 +304,7 @@ class TableWeb:
         # under /table/ from /table/watch/<token> too.
         head = b"<head>"
         assert body.count(head) == 1, "the table page has no single <head>"
-        return body.replace(head, head + f'\n<base href="{COOKIE_PATH}/">'.encode(), 1)
+        return with_league_header(body.replace(head, head + f'\n<base href="{COOKIE_PATH}/">'.encode(), 1), "hu")
 
     async def page(self, request: Request) -> Response:
         account, fresh = await self.signed_in(request)
@@ -423,6 +428,16 @@ class TableWeb:
         info["league"] = {"account": await self.who(account), "signIn": self.signin_url(COOKIE_PATH + "/"),
                           "signOut": COOKIE_PATH + "/signout", "ranked": self.ranked}
         return info
+
+    async def header(self, request: Request) -> Response:
+        """/table/site/api/header: what the league's header shows of the
+        signed-in browser, and which pages the site has."""
+        account, fresh = await self.signed_in(request)
+        if account is None:
+            return JSONResponse({"error": "sign in first", "signIn": self.signin_url(COOKIE_PATH + "/")},
+                                status_code=401, headers={"Cache-Control": "no-store"})
+        body = {"account": await self.who(account), "signOut": COOKIE_PATH + "/signout", "nav": dict(self.nav)}
+        return self._finish(JSONResponse(body, headers={"Cache-Control": "no-store"}), fresh)
 
     async def who(self, account: str | None) -> dict | None:
         """The signed-in player as the pages show them in their header:
@@ -556,6 +571,15 @@ def register_table_routes(server: MCPServer, web: TableWeb) -> None:
 
     for name in ASSETS:
         _asset(name)
+
+    async def site_file(request: Request) -> Response:
+        name = request.path_params["name"]
+        if name not in SITE_FILES:
+            return Response(b"", status_code=404)
+        return FileResponse(SITE_STATIC / name, headers={"Cache-Control": "no-cache"})
+
+    server.custom_route(SITE_PATH + "/api/header", methods=["GET"])(web.header)
+    server.custom_route(SITE_PATH + "/{name}", methods=["GET"])(site_file)
     api = {
         ("GET", "info"): web.api(web.info, auth=False),
         ("GET", "state"): web.api(web.state),
@@ -594,7 +618,7 @@ class RingWeb:
 
         GET  /table/ring/                the page (sign-in first if needed)
         GET  /table/ring/<file>          the page's files: scripts, card faces, the mark
-        GET  /table/ring/api/info        the ring table's api/info + `league` ({account: {name}, signOut})
+        GET  /table/ring/api/info        the ring table's api/info
         GET  /table/ring/api/state       ?table=ID
         POST /table/ring/api/new         {seed, play}
         POST /table/ring/api/next        {table, hand}
@@ -614,7 +638,7 @@ class RingWeb:
             raise TableError(status, "the ring table did not serve its page")
         head = b"<head>"
         assert body.count(head) == 1, "the ring table page has no single <head>"
-        body = body.replace(head, head + f'\n<base href="{RING_PATH}/">'.encode(), 1)
+        body = with_league_header(body.replace(head, head + f'\n<base href="{RING_PATH}/">'.encode(), 1), "ring")
         return self.web._finish(Response(body, media_type="text/html; charset=utf-8", headers=_PAGE_HEADERS), fresh)
 
     async def asset(self, request: Request) -> Response:
@@ -664,9 +688,6 @@ class RingWeb:
                     raise ApiError(404, "no such table to play at: a program token plays its owner's table, "
                                         "api/info's mine (the table named has closed, or is only watched)")
                 result = await self.play(account, method, name, body, table)
-                if name == "info" and isinstance(result, dict):
-                    # Who is signed in, for the page's header, as the heads-up table's api/info has it.
-                    result["league"] = {"account": await self.web.who(account), "signOut": COOKIE_PATH + "/signout"}
                 response = JSONResponse(result, headers=headers)
             except ApiError as e:
                 response = JSONResponse(e.body, status_code=e.status, headers={**headers, **e.headers})
@@ -677,6 +698,7 @@ class RingWeb:
 
 def register_ring_routes(server: MCPServer, ring: RingWeb) -> None:
     """The ring table's routes, its API before the catch-all for its files."""
+    ring.web.nav["ring"] = True
     for path in (RING_PATH, RING_PATH + "/"):
         server.custom_route(path, methods=["GET"])(ring.page)
     for method, name in (("GET", "info"), ("GET", "state"), ("POST", "new"), ("POST", "next"), ("POST", "act")):

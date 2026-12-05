@@ -10,7 +10,7 @@ An account's sessions are those whose plan names it as owner.
     GET /table/sessions/                    the list (sign-in first if needed)
     GET /table/sessions/<id>                one session: live while it plays, then its report
     GET /table/sessions/static/<file>       the pages' files
-    GET /table/sessions/api/list            {sessions: [row, ...] newest first, league}
+    GET /table/sessions/api/list            {sessions: [row, ...] newest first}
     GET /table/sessions/api/s/<id>          {session, log}: plan, tables' latest records, result, state
     GET /table/sessions/api/s/<id>/stats    the report's boards (session_dir.Boards)
 """
@@ -76,7 +76,7 @@ class SessionWeb:
             raise ApiError(404, "no such session")
         return st
 
-    def api(self, handler: Callable[[str, Request], dict], *, league: bool = False) -> Callable[[Request], Awaitable[Response]]:
+    def api(self, handler: Callable[[str, Request], dict]) -> Callable[[Request], Awaitable[Response]]:
         async def route(request: Request) -> Response:
             fresh, headers = None, {"Cache-Control": "no-store"}
             try:
@@ -86,8 +86,6 @@ class SessionWeb:
                 if party is None or party.kind != BROWSER:
                     raise ApiError(403, "the session pages are for the browser, signed in")
                 result = await anyio.to_thread.run_sync(lambda: handler(account, request))
-                if league:  # who is signed in, for the pages' header
-                    result["league"] = {"account": await self.web.who(account), "signOut": COOKIE_PATH + "/signout"}
                 response = JSONResponse(result, headers=headers)
             except ApiError as e:
                 response = JSONResponse(e.body, status_code=e.status, headers={**headers, **e.headers})
@@ -98,7 +96,8 @@ class SessionWeb:
 
 def register_session_routes(server, sessions: SessionWeb) -> None:
     """The session pages' routes: the API and files before the page of one session."""
-    server.custom_route(SESSIONS_PATH + "/api/list", methods=["GET"])(sessions.api(sessions.list, league=True))
+    sessions.web.nav["sessions"] = True
+    server.custom_route(SESSIONS_PATH + "/api/list", methods=["GET"])(sessions.api(sessions.list))
     server.custom_route(SESSIONS_PATH + "/api/s/{id}", methods=["GET"])(sessions.api(sessions.one))
     server.custom_route(SESSIONS_PATH + "/api/s/{id}/stats", methods=["GET"])(sessions.api(sessions.stats))
     server.custom_route(SESSIONS_PATH + "/static/{name}", methods=["GET"])(sessions.asset)

@@ -64,12 +64,14 @@ async def test_an_account_sees_its_own_sessions(sessions_site):
     async with sessions_site.browser(USER_A) as alice:
         page = await alice.get("/table/sessions/")
         assert page.status_code == 200 and 'data-page="list"' in page.text
+        assert '<script src="/table/site/league.js" data-here="sessions" defer></script>' in page.text
         assert "default-src 'self'" in page.headers["content-security-policy"]
         page = await alice.get("/table/sessions/alices")
         assert page.status_code == 200 and 'data-page="session"' in page.text
         listed = (await alice.get("/table/sessions/api/list")).json()
         assert [s["id"] for s in listed["sessions"]] == ["alices"]
-        assert listed["league"] == {"account": {"name": "alice"}, "signOut": "/table/signout"}
+        assert "league" not in listed  # who is signed in is the league header's (/table/site/api/header)
+        assert (await alice.get("/table/site/api/header")).json()["nav"]["sessions"] is True
         result = json.loads((FIXTURE / "result.json").read_text())
         row = listed["sessions"][0]
         assert (row["state"], row["hands"], row["net_bb"]) == ("done", result["hands"], result["net_bb"])
