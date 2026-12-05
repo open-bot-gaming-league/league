@@ -1,0 +1,369 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/open-bot-gaming-league/league/poker/arena/pubsub"
+	"github.com/open-bot-gaming-league/league/poker/arena/session"
+)
+
+// fakePlans is a subscription holding queued messages; it notes each ack
+// and lease.
+type fakePlans struct {
+	mu     sync.Mutex
+	queue  []pubsub.Received
+	acked  []string
+	leases []int // seconds, in order
+}
+
+func (f *fakePlans) Pull(context.Context, int) ([]pubsub.Received, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.queue) == 0 {
+		return nil, nil
+	}
+	m := f.queue[0]
+	f.queue = f.queue[1:]
+	return []pubsub.Received{m}, nil
+}
+
+func (f *fakePlans) Ack(_ context.Context, ids ...string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.acked = append(f.acked, ids...)
+	return nil
+}
+
+func (f *fakePlans) Lease(_ context.Context, s int, ids ...string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.leases = append(f.leases, s)
+	return nil
+}
+
+// fakeFiles serves gs:// names from local files and directories, and
+// counts the downloads.
+type fakeFiles struct {
+	mu    sync.Mutex
+	local map[string]string // "bucket/name" -> a local file or directory
+	got   map[string]int
+}
+
+func (f *fakeFiles) note(k string) {
+	f.mu.Lock()
+	f.got[k]++
+	f.mu.Unlock()
+}
+
+func (f *fakeFiles) Download(_ context.Context, bucket, name, path string) error {
+	f.note(bucket + "/" + name)
+	src, ok := f.local[bucket+"/"+name]
+	if !ok {
+		return fmt.Errorf("no gs://%s/%s", bucket, name)
+	}
+	b, err := os.ReadFile(src)
+	if err != nil {
+		return err
+	}
+	os.MkdirAll(filepath.Dir(path), 0o755)
+	return os.WriteFile(path, b, 0o644)
+}
+
+func (f *fakeFiles) DownloadPrefix(_ context.Context, bucket, prefix, dir string) (int64, error) {
+	f.note(bucket + "/" + prefix)
+	src, ok := f.local[bucket+"/"+prefix]
+	if !ok {
+		return 0, fmt.Errorf("nothing under gs://%s/%s", bucket, prefix)
+	}
+	var n int64
+	err := filepath.WalkDir(src, func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		rel, _ := filepath.Rel(src, p)
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		os.MkdirAll(filepath.Join(dir, filepath.Dir(rel)), 0o755)
+		n += int64(len(b))
+		return os.WriteFile(filepath.Join(dir, rel), b, 0o644)
+	})
+	return n, err
+}
+
+type published struct {
+	mu   sync.Mutex
+	msgs []map[string]string
+	data [][]byte
+}
+
+func (p *published) Publish(_ context.Context, data []byte, attrs map[string]string, _ string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.msgs, p.data = append(p.msgs, attrs), append(p.data, data)
+	return nil
+}
+
+const guests = "../../../guests/"
+
+var tgen struct {
+	once sync.Once
+	path string
+	err  error
+}
+
+// tgenWasm is tgen's ring module, built once for the tests.
+func tgenWasm(t *testing.T) string {
+	t.Helper()
+	tgen.once.Do(func() {
+		b, err := session.Build(guests + "tgen")
+		if err != nil {
+			tgen.err = err
+			return
+		}
+		dir, _ := os.MkdirTemp("", "sessionjob-test-")
+		tgen.path = filepath.Join(dir, "tgen.wasm")
+		tgen.err = os.WriteFile(tgen.path, b, 0o644)
+	})
+	if tgen.err != nil {
+		t.Fatal(tgen.err)
+	}
+	return tgen.path
+}
+
+// queued is a plan of x tables of the animals at hand cap hands, its plan
+// message as the queue sends it, and the files it names.
+func queued(t *testing.T, x, hands int) (session.Plan, []byte, *fakeFiles) {
+	t.Helper()
+	wasm := tgenWasm(t)
+	files := &fakeFiles{local: map[string]string{}, got: map[string]int{}}
+	msg := planMessage{V: 1, Secret: "s3cret", Modules: map[string]string{}, Data: map[string]string{}}
+	var es []session.Entrant
+	for _, a := range []string{"badger", "jaguar", "cheetah", "anglerfish"} {
+		m, err := session.Load(a, wasm, guests+"tgen/animals/"+a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		es = append(es, m.Entrant)
+		msg.Modules[m.Module] = "gs://bots/modules/" + m.Module
+		files.local["bots/modules/"+m.Module] = wasm
+		msg.Data[m.Data] = "gs://bots/data/" + m.Data + "/"
+		files.local["bots/data/"+m.Data+"/"] = guests + "tgen/animals/" + a
+	}
+	p, err := session.NewPlan("sess-1", 7, x, es[0], es[1:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.HandCap = hands
+	msg.Plan = p.JSON()
+	b, err := json.Marshal(msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p, b, files
+}
+
+func testConfig(t *testing.T, ps *fakePlans, pub *published, files *fakeFiles) config {
+	var p plans
+	if ps != nil {
+		p = ps
+	}
+	return config{plans: p, records: pub, files: files, work: t.TempDir(), wait: 0, lease: 60, every: 5 * time.Millisecond,
+		now: time.Now, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+}
+
+// A queued plan is played and published, plan first and result last, with
+// its delivery attempt; the plan is leased while it plays and acked after;
+// each module and data directory comes down once.
+func TestJobPlaysAQueuedPlan(t *testing.T) {
+	p, msg, files := queued(t, 2, 40)
+	ps := &fakePlans{queue: []pubsub.Received{{AckID: "a1", ID: "m1", Data: msg, Attributes: map[string]string{"session": p.Session, "plan_sha": p.SHA()},
+		DeliveryAttempt: 3}}}
+	pub := &published{}
+	if err := job(context.Background(), testConfig(t, ps, pub, files)); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(pub.msgs); n < 4 || pub.msgs[0]["kind"] != "plan" || string(pub.data[0]) != string(p.JSON()) || pub.msgs[n-1]["kind"] != "result" {
+		t.Fatalf("%d messages, first %v, last %v", n, pub.msgs[0], pub.msgs[n-1])
+	}
+	for _, m := range pub.msgs {
+		if m["attempt"] != "3" || m["plan_sha"] != p.SHA() || m["session"] != p.Session {
+			t.Fatalf("%v", m)
+		}
+	}
+	if fmt.Sprint(ps.acked) != "[a1]" || len(ps.leases) == 0 || ps.leases[0] != 60 || contains(ps.leases, 0) {
+		t.Fatalf("acked %v, leases %v", ps.acked, ps.leases)
+	}
+	for k, n := range files.got {
+		if n != 1 {
+			t.Fatalf("%s came down %d times", k, n)
+		}
+	}
+	if len(files.got) != 5 { // tgen's module once, and four data directories
+		t.Fatalf("downloads %v", files.got)
+	}
+}
+
+func contains(xs []int, x int) bool {
+	for _, y := range xs {
+		if y == x {
+			return true
+		}
+	}
+	return false
+}
+
+// A plan message without a dead-letter policy has no delivery attempt: the
+// run is attempt 1.
+func TestJobAttemptOneWithoutADeliveryCount(t *testing.T) {
+	p, msg, files := queued(t, 1, 5)
+	ps := &fakePlans{queue: []pubsub.Received{{AckID: "a", ID: "m", Data: msg, Attributes: map[string]string{"session": p.Session, "plan_sha": p.SHA()}}}}
+	pub := &published{}
+	if err := job(context.Background(), testConfig(t, ps, pub, files)); err != nil {
+		t.Fatal(err)
+	}
+	if pub.msgs[0]["attempt"] != "1" {
+		t.Fatalf("attempt %q", pub.msgs[0]["attempt"])
+	}
+}
+
+// The lease is renewed while the session plays.
+func TestJobRenewsTheLease(t *testing.T) {
+	p, msg, files := queued(t, 1, 400)
+	ps := &fakePlans{queue: []pubsub.Received{{AckID: "a", ID: "m", Data: msg, Attributes: map[string]string{"session": p.Session, "plan_sha": p.SHA()}}}}
+	c := testConfig(t, ps, &published{}, files)
+	c.every = time.Millisecond
+	if err := job(context.Background(), c); err != nil {
+		t.Fatal(err)
+	}
+	if len(ps.leases) < 3 {
+		t.Fatalf("leases %v", ps.leases)
+	}
+}
+
+// Whatever fails before the result is out hands the plan back (a lease of
+// 0) and is not acked: a module or data whose bytes are not the plan's,
+// a plan whose sha is not the one queued (or none given), a plan
+// message for another session, a plan with a field the runner does not
+// know, a plan message that is not one.
+func TestJobHandsBackOnFailure(t *testing.T) {
+	p, msg, files := queued(t, 1, 5)
+	other := filepath.Join(t.TempDir(), "other.wasm")
+	os.WriteFile(other, []byte("\x00asm\x01\x00\x00\x00"), 0o644)
+	var pm map[string]any
+	json.Unmarshal(msg, &pm)
+	pm["plan"].(map[string]any)["extra"] = 1
+	unknown, _ := json.Marshal(pm)
+	sha := p.SHA()
+	wrong := "a" + sha[1:] // another sha: its first digit changed
+	if sha[0] == 'a' {
+		wrong = "b" + sha[1:]
+	}
+	for name, tc := range map[string]struct {
+		data    []byte
+		session string
+		sha     string
+		swap    bool
+		want    string
+	}{
+		"module":        {msg, p.Session, sha, true, "module"},
+		"data":          {msg, p.Session, sha, false, "data"},
+		"sha":           {msg, p.Session, wrong, false, "the queue's"},
+		"no sha":        {msg, p.Session, "", false, "the queue's"},
+		"session":       {msg, "sess-2", sha, false, "for session"},
+		"unknown field": {unknown, p.Session, sha, false, "unknown field"},
+		"not a plan":    {[]byte("[]"), p.Session, sha, false, "plan message"},
+	} {
+		fs := &fakeFiles{local: map[string]string{}, got: map[string]int{}}
+		for k, v := range files.local {
+			fs.local[k] = v
+			if tc.swap && strings.HasPrefix(k, "bots/modules/") {
+				fs.local[k] = other
+			}
+			if name == "data" && strings.HasPrefix(k, "bots/data/") { // every bot's data is the badger's
+				fs.local[k] = guests + "tgen/animals/badger"
+			}
+		}
+		ps := &fakePlans{queue: []pubsub.Received{{AckID: "a", ID: "m", Data: tc.data, Attributes: map[string]string{"session": tc.session, "plan_sha": tc.sha}}}}
+		pub := &published{}
+		err := job(context.Background(), testConfig(t, ps, pub, fs))
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if len(ps.acked) != 0 || len(ps.leases) == 0 || ps.leases[len(ps.leases)-1] != 0 {
+			t.Fatalf("%s: acked %v, leases %v", name, ps.acked, ps.leases)
+		}
+		if len(pub.msgs) != 0 {
+			t.Fatalf("%s: %d messages published", name, len(pub.msgs))
+		}
+	}
+}
+
+// A cancelled run (SIGTERM) hands the plan back too.
+func TestJobCancelledHandsBack(t *testing.T) {
+	p, msg, files := queued(t, 2, 100000)
+	ps := &fakePlans{queue: []pubsub.Received{{AckID: "a", ID: "m", Data: msg, Attributes: map[string]string{"session": p.Session, "plan_sha": p.SHA()}}}}
+	pub := &published{}
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		for {
+			pub.mu.Lock()
+			n := len(pub.msgs)
+			pub.mu.Unlock()
+			if n > 3 {
+				cancel()
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}()
+	err := job(ctx, testConfig(t, ps, pub, files))
+	if !errors.Is(err, context.Canceled) || len(ps.acked) != 0 || ps.leases[len(ps.leases)-1] != 0 {
+		t.Fatalf("%v; acked %v, leases %v", err, ps.acked, ps.leases)
+	}
+}
+
+// held is a subscription whose pulls Pub/Sub holds open until the caller
+// gives up.
+type held struct{ fakePlans }
+
+func (h *held) Pull(ctx context.Context, _ int) ([]pubsub.Received, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// The wait bounds a pull held open too: no plan within it is errNoPlan.
+func TestJobWaitBoundsAHeldPull(t *testing.T) {
+	c := testConfig(t, nil, &published{}, &fakeFiles{})
+	c.plans, c.wait = &held{}, 20*time.Millisecond
+	done := make(chan error, 1)
+	go func() { done <- job(context.Background(), c) }()
+	select {
+	case err := <-done:
+		if !errors.Is(err, errNoPlan) {
+			t.Fatalf("%v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("still pulling 5 s into a 20 ms wait")
+	}
+}
+
+// No plan within the wait is errNoPlan, which the command takes as done.
+func TestJobNoPlan(t *testing.T) {
+	err := job(context.Background(), testConfig(t, &fakePlans{}, &published{}, &fakeFiles{}))
+	if !errors.Is(err, errNoPlan) {
+		t.Fatalf("%v", err)
+	}
+}

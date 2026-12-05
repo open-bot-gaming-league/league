@@ -55,6 +55,13 @@ func LoadModule(spec string) (*Module, error) {
 		return nil, fmt.Errorf("session: %q is not Name=path or Name=path@datadir", spec)
 	}
 	path, dataDir, _ := strings.Cut(path, "@")
+	return Load(name, path, dataDir)
+}
+
+// Load is LoadModule's bot given in parts: its name, the path of its
+// module (a .wasm file, or a Go bot's package directory), and its data
+// directory, if it has one ("" if not).
+func Load(name, path, dataDir string) (*Module, error) {
 	var wasm []byte
 	var err error
 	if strings.HasSuffix(path, ".wasm") {
