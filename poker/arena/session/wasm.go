@@ -2,7 +2,6 @@ package session
 
 import (
 	"io/fs"
-	"math/rand/v2"
 	"time"
 
 	"github.com/open-bot-gaming-league/league/poker/arena"
@@ -46,11 +45,8 @@ const RingTag = "obgl_ring"
 // Build compiles the Go bot in package directory dir as a ring module.
 func Build(dir string) ([]byte, error) { return arena.Build(dir, "-tags", RingTag) }
 
-// replaceStream is where a table seed's replacement draws start.
-const replaceStream = 2 << 32
-
 // Draw is which of n defenders in a pool is the table's kth replacement:
-// a function of the table's seed and k alone.
+// a function of the table's seed and k alone (seeds.go).
 func Draw(seed uint64, k, n int) int {
-	return rand.New(rand.NewPCG(seed, replaceStream+uint64(k))).IntN(n)
+	return stream(seed, "replace", uint64(k)).IntN(n)
 }

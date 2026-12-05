@@ -89,21 +89,16 @@ type Result struct {
 }
 
 // Deck is the cards of hand k at a table with this seed: drawn from its
-// own stream, so no hand's cards depend on how many hands came before.
+// own stream (seeds.go), so no hand's cards depend on how many hands came
+// before.
 func Deck(seed uint64, hand, seats int) []engine.Card {
-	p := rand.New(rand.NewPCG(seed, uint64(hand))).Perm(52)
+	p := stream(seed, "deck", uint64(hand)).Perm(52)
 	cs := make([]engine.Card, engine.RingCards(seats))
 	for i := range cs {
 		cs[i] = engine.Card(p[i])
 	}
 	return cs
 }
-
-// The streams a table's seed feeds: stream 0 places the button, stream k
-// (from 1) deals hand k, and stream entryStream+e is the Rand of the table's
-// eth entry (from 0: the first players in chair order, then replacements);
-// replaceStream+k is the kth replacement's draw (Draw).
-const entryStream = 1 << 32
 
 // maxReplace is how many replacements in a row may fail to load before the
 // table gives up: a pool that cannot seat a bot is the host's problem.
@@ -177,7 +172,7 @@ func NewTable(cfg Config) (*Table, error) {
 		t.sit(i, p)
 	}
 	t.res.Entries[cfg.Challenger].Challenger = true
-	t.button = rand.New(rand.NewPCG(cfg.Seed, 0)).IntN(n)
+	t.button = stream(cfg.Seed, "button", 0).IntN(n)
 	t.res.Stopped = "cap"
 	return t, nil
 }
@@ -331,7 +326,7 @@ func (t *Table) sit(chair int, p sdk.Bot) {
 	t.res.Entries = append(t.res.Entries, Entry{Chair: chair, Player: p, From: t.res.Hands + 1, To: t.res.Hands,
 		Stack: BuyIn, Bought: BuyIn})
 	t.chair[chair] = e
-	t.rands[chair] = rand.New(rand.NewPCG(t.cfg.Seed, entryStream+uint64(e)))
+	t.rands[chair] = stream(t.cfg.Seed, "entry", uint64(e))
 }
 
 // standUp, before hand k, stands up every defender that has faulted and
