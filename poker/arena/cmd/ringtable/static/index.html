@@ -14,22 +14,36 @@
   <div class="ctl">
     <button id="pause" type="button" title="Pause or play (space)">Pause</button>
     <label class="speed" title="How fast the hands play">Speed <input id="speed" type="range" min="0" max="4" step="1" value="2"><span id="speed-label">1&times;</span></label>
-    <button id="new" type="button" title="New table: new bots in the chairs, the scores from zero">New table</button>
+    <span class="newt">New table <button id="play" type="button" title="A new table where you sit at the bottom against five bots">Play</button><button id="watch" type="button" title="A new table of six bots to watch">Watch</button></span>
   </div>
 </header>
 <main>
+  <div id="stage">
   <section id="table" aria-label="The table">
     <div id="felt"><div class="tablemark">Open Bot Gaming League</div></div>
     <div id="pots" aria-live="polite"></div>
     <div id="seats"></div>
     <div id="dealer" class="dealer" title="The button">D</div>
   </section>
+  <div id="dock" hidden>
+    <div id="turn" aria-live="polite"></div>
+    <div id="sizer" hidden>
+      <div id="detents" role="group" aria-label="Sizes"></div>
+      <div id="trackrow">
+        <div id="track"><input id="size-range" type="range" min="0" max="1000" step="1" aria-label="Bet or raise to (slider)"><div id="ticks"></div></div>
+        <label id="amt"><input id="size-amount" type="number" step="0.5" inputmode="decimal" aria-label="Bet or raise to, in big blinds"><span>bb</span></label>
+      </div>
+    </div>
+    <div id="actions"></div>
+  </div>
+  </div>
   <aside id="side">
     <h2>Since they sat down</h2>
     <table id="score"><thead><tr><th>Seat</th><th title="Hands played">Hands</th><th title="Big blinds won, rebuys counted as chips put in">Net bb</th><th title="Big blinds won per 100 hands">bb/100</th></tr></thead><tbody></tbody></table>
     <h2>Hands</h2>
     <ol id="log" reversed></ol>
-    <p class="note">Every seat is a bot, and a watched table shows every seat's cards. A seat with no chips buys in again for 200 bb; a bot that stops stands up and another sits down.</p>
+    <p class="note" id="note"></p>
+    <p class="note keys">Space pauses between hands. On your turn: <kbd>F</kbd> fold, <kbd>C</kbd> check or call, <kbd>R</kbd> or <kbd>Enter</kbd> bet the size shown, <kbd>1</kbd>&ndash;<kbd>6</kbd> pick a size, arrows move it.</p>
   </aside>
 </main>
 <script type="module" src="ring.js"></script>

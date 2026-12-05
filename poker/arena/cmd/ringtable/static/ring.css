@@ -51,6 +51,47 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:18px;padding:16p
 #log li{margin:3px 0}#log li b{color:var(--text);font-weight:600}
 .cardname{font-weight:700;color:var(--text)}.cardname.r{color:#ff8f87}.cardname.d{color:#7fb3ff}.cardname.c{color:#7fd6a8}
 .note{font-size:11px;color:var(--muted);border-top:1px solid #ffffff10;padding-top:8px;margin-top:12px}
+.newt{display:flex;align-items:center;gap:6px;color:var(--muted)}
+#play{border-color:var(--accent);color:var(--warm)}
+#stage{min-width:0;display:flex;flex-direction:column;gap:10px}
+.seat.you{border-color:#7fd6a8aa}
+.keys{display:none}.playing .keys{display:block}
+kbd{font:700 .75em ui-monospace,monospace;background:#0005;border:1px solid #fff3;border-radius:4px;padding:0 4px;color:#fffc;margin-left:6px}
+.keys kbd{margin:0 1px}
+/* the dock: the person's moves, and the sizer above them */
+#dock{max-width:620px;width:100%;margin:0 auto;display:flex;flex-direction:column;gap:8px}
+#dock[hidden]{display:none}
+#turn{min-height:20px;text-align:center;color:var(--muted)}#turn b{color:var(--warm)}
+#actions{display:grid;grid-template-columns:1fr 1fr 1.35fr;gap:8px}
+#actions:empty{display:none}
+#actions button{font-size:16px;font-weight:700;padding:10px 6px;border-radius:10px;display:flex;gap:4px;align-items:center;justify-content:center}
+#actions button small{font-weight:400;opacity:.85;font-size:.82em}
+#actions button.fold{background:#6b3b3b;border-color:#8d5555;grid-column:1}
+#actions button.check,#actions button.call{background:#2f5c86;border-color:#4a7aa6;grid-column:2}
+#actions button.bet{background:#8a6420;border-color:#b78a3a;grid-column:3}
+#actions button.bet.allin{background:#962d28;border-color:#c0504a}
+#sizer{display:flex;flex-direction:column;gap:6px}
+#sizer[hidden]{display:none}
+#detents{display:flex;gap:5px}
+#detents button{flex:1;padding:5px 3px;font-size:13px;background:#2b3237;border-color:#465058;min-width:0}
+#detents button.on{border-color:var(--accent);color:var(--warm);background:#3a3322}
+#detents kbd{font-size:10px}
+#trackrow{display:flex;gap:10px;align-items:center}
+#track{position:relative;flex:1;height:34px;display:flex;align-items:center;min-width:0}
+#size-range{-webkit-appearance:none;appearance:none;width:100%;height:34px;background:transparent;margin:0;position:relative;z-index:2;cursor:pointer}
+#size-range::-webkit-slider-runnable-track{height:7px;border-radius:5px;background:linear-gradient(90deg,#b98a26 0 var(--p,0%),#3a434a var(--p,0%))}
+#size-range::-moz-range-track{height:7px;border-radius:5px;background:#3a434a}
+#size-range::-moz-range-progress{height:7px;border-radius:5px;background:#b98a26}
+#size-range::-webkit-slider-thumb{-webkit-appearance:none;width:22px;height:22px;margin-top:-8px;border-radius:50%;background:#f4efe2;border:3px solid var(--accent);box-shadow:0 2px 5px #000a}
+#size-range::-moz-range-thumb{width:18px;height:18px;border-radius:50%;background:#f4efe2;border:3px solid var(--accent)}
+#ticks{position:absolute;left:11px;right:11px;top:50%;height:0;z-index:1;pointer-events:none}
+#ticks b{position:absolute;top:-9px;width:2px;height:18px;margin-left:-1px;background:#c9d0d6;border-radius:1px;opacity:.75}
+#ticks .memo{position:absolute;top:-16px;margin-left:-4px;width:7px;height:7px;border-radius:50%;background:#7fd6a8;box-shadow:0 0 0 2px #0008}
+#amt{display:flex;align-items:center;background:#0f1214;border:1px solid var(--line);border-radius:6px;padding-right:8px}
+#size-amount{width:76px;font:700 16px system-ui,sans-serif;color:var(--text);background:none;border:0;padding:6px 8px;text-align:right}
+#amt span{color:var(--muted);font-size:13px}
 @media (max-width:980px){main{grid-template-columns:1fr}#side{max-height:none}}
 @media (max-width:640px){#top{padding:8px 10px}main{padding:8px}#table{aspect-ratio:3/4}.seat{min-width:92px;max-width:110px;padding:5px 7px}.seat .name{font-size:11px}.seat .stack,.seat .said{font-size:10px}.brand small{display:none}.tablemark{display:none}#felt{left:8%;right:8%;top:12%;bottom:14%}}
+@media (max-width:640px){.ctl{gap:6px;flex-wrap:wrap;width:100%}.speed input{width:56px}#actions button{font-size:14px;padding:12px 4px}#actions button.bet{flex-direction:column;gap:0;line-height:1.15}kbd{display:none}.newt{font-size:0}.newt button{font-size:14px}}
+@media (pointer:coarse) and (hover:none){kbd{display:none}}
 @media (prefers-reduced-motion:reduce){.dealer,.seat{transition:none}}

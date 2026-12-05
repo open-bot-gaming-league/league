@@ -1,6 +1,7 @@
 /* ring.js: the six-seat table page. It asks the server for one hand at a time (API.md), plays it out with
    cardmotion.js, and asks for the next when the last has settled, so the page sets the pace. */
 import { Motion, cardElement } from './cardmotion.js';
+import { exact, onGrid, stops } from './sizing.js';
 
 const $ = id => document.getElementById(id);
 const SEATS = 6;
@@ -27,12 +28,6 @@ async function call(method, path, body) {
   const j = await r.json().catch(() => ({ error: r.statusText }));
   if (!r.ok) { const e = new Error(j.error || r.statusText); e.status = r.status; throw e; }
   return j;
-}
-async function newTable() {
-  const s = await call('POST', 'api/new', {});
-  tableId = s.table; localStorage.setItem('ringtable', tableId);
-  $('log').innerHTML = '';
-  return s;
 }
 
 /* ---------- layout ---------- */
@@ -68,13 +63,13 @@ function placeButton() { const p = G.btn[buttonAt]; if (p) $('dealer').style.tra
 
 /* ---------- sprites ---------- */
 function cardFile(name) { return 'cards/' + name[0] + name[1].toUpperCase() + '.svg'; }
-function newCard(name, zone, who, i) {
+function newCard(name, zone, who, i) {           // name '': a card the person cannot see, face down until it shows
   const el = cardElement('card');
   el.style.width = G.cw + 'px'; el.style.height = G.ch + 'px';
-  el.querySelector('.front').innerHTML = `<img alt="${name}" src="${cardFile(name)}">`;
   el.querySelector('.back').innerHTML = '<img alt="" src="cards/back.svg">';
   const sp = M.add(el, G.cw, G.ch, { at: { ...G.deck, s: .7 } });
-  sp.zone = zone; sp.who = who; sp.i = i; sp.name = name;
+  setFace(sp, name);
+  sp.zone = zone; sp.who = who; sp.i = i;
   cards.push(sp);
   return sp;
 }
@@ -115,6 +110,7 @@ function seatPlates(s) {
     plates[i].tag.textContent = x.rebuys ? `rebuys ${x.rebuys}` : '';
     plates[i].el.title = `${x.name}: ${x.hands} hands since sitting down, ${signed(x.net)}`;
     plates[i].el.classList.remove('folded', 'won', 'acting');
+    plates[i].el.classList.toggle('you', i === s.you);
     plates[i].said.textContent = '';
   });
 }
@@ -165,49 +161,60 @@ function showPots(s) {
 }
 function cardSpan(c) { const suit = { s: '\u2660', h: '\u2665', d: '\u2666', c: '\u2663' }[c[1]]; return `<span class="cardname ${{ h: 'r', d: 'd', c: 'c' }[c[1]] || ''}">${c[0] === 'T' ? '10' : c[0]}${suit}</span>`; }
 
-function script(s) {
+// What the page has queued of the hand in play, so that a state of the same hand adds only what is new: at a
+// table with a person, the hand comes a decision at a time.
+const shown = { hand: 0, n: 0, round: 0, board: 0, ended: false };
+const playing = () => st && st.you != null;
+
+function setFace(sp, name) {
+  sp.name = name;
+  sp.el.querySelector('.front').innerHTML = name ? `<img alt="${name}" src="${cardFile(name)}">` : '';
+}
+function clearHand() {
+  for (const sp of cards) M.remove(sp);
+  for (const sp of bets) if (sp) M.remove(sp);
+  if (potSp) M.remove(potSp);
+  cards = []; bets = []; potSp = null; V.pot = 0;
+  showPots(null);
+}
+function startHand(s) {                         // clear the last hand, seat this one, post the blinds, deal
   const ev = [];
-  const name = i => s.seats[i].name;
-  ev.push(() => {                                // clear the last hand, seat this one
-    for (const sp of cards) M.remove(sp);
-    for (const sp of bets) if (sp) M.remove(sp);
-    if (potSp) M.remove(potSp);
-    cards = []; bets = []; potSp = null; V.pot = 0;
-    showPots(null);
+  ev.push(() => {
+    clearHand();
     seatPlates(s);
     s.seats.forEach((x, i) => { V.stack[i] = x.start; V.bet[i] = 0; showStack(i); });
     buttonAt = s.button; placeButton();
-    $('hand-number').textContent = s.hand;
+    showHand(s.hand);
     return 350;
   });
   ev.push(() => { for (const b of s.blinds) { bet(b.seat, b.amount); say(b.seat, (b === s.blinds[0] ? 'Small blind ' : 'Big blind ') + bb(b.amount)); } plates.forEach(p => p.el.classList.remove('acting')); return 420; });
   for (let r = 0; r < 2; r++) for (let k = 1; k <= SEATS; k++) {
     const i = (s.button + k) % SEATS;
-    ev.push(() => { const sp = newCard(s.seats[i].cards[r], 'hole', i, r); M.go(sp); return BEAT.card; });
+    ev.push(() => { const sp = newCard(s.seats[i].cards[r] || '', 'hole', i, r); M.go(sp); return BEAT.card; });
   }
-  ev.push(() => { cards.filter(c => c.zone === 'hole').forEach((c, k) => M.go(c, { up: true, delay: k * 25 })); return BEAT.flip; });
-  let round = 0, shown = 0;
-  const boards = [0, 3, 4, 5];
-  for (const e of s.events) {
-    if (e.round > round) {
-      const to = boards[e.round], from = shown;
-      ev.push(() => collect());
-      ev.push(() => { plates.forEach((p, i) => { if (!p.el.classList.contains('folded')) p.said.textContent = ''; }); return boardTo(s, to, from); });
-      round = e.round; shown = to;
+  ev.push(() => { cards.filter(c => c.zone === 'hole' && c.name).forEach((c, k) => M.go(c, { up: true, delay: k * 25 })); return BEAT.flip; });
+  return ev;
+}
+function street(s, to) {                        // the bets to the pot, then the board to `to` cards
+  const from = shown.board;
+  shown.board = to;
+  return [() => collect(), () => { plates.forEach(p => { if (!p.el.classList.contains('folded')) p.said.textContent = ''; }); return boardTo(s, to, from); }];
+}
+function action(s, e) {
+  return () => {
+    const [, short] = verb(e, s.seats[e.seat].name);
+    say(e.seat, short, 'acting');
+    bet(e.seat, e.cost);
+    if (e.kind === 'fold') {
+      plates[e.seat].el.classList.add('folded');
+      cards.filter(c => c.zone === 'hole' && c.who === e.seat).forEach(c => c.el.classList.add('dead'));
     }
-    ev.push(() => {
-      const [line, short] = verb(e, name(e.seat));
-      say(e.seat, short, 'acting');
-      bet(e.seat, e.cost);
-      if (e.kind === 'fold') {
-        plates[e.seat].el.classList.add('folded');
-        cards.filter(c => c.zone === 'hole' && c.who === e.seat).forEach(c => c.el.classList.add('dead'));
-      }
-      return BEAT.act;
-    });
-  }
-  ev.push(() => collect());
-  if (s.board.length > shown) { const from = shown; ev.push(() => boardTo(s, s.board.length, from)); }
+    return BEAT.act;
+  };
+}
+function endHand(s) {                            // the last bets in, the rest of the board, the showdown, the pots paid
+  const ev = [() => collect()];
+  if (s.board.length > shown.board) { const from = shown.board; shown.board = s.board.length; ev.push(() => boardTo(s, s.board.length, from)); }
   if (s.returned) ev.push(() => {
     const r = s.returned;
     V.pot -= r.amount; setChips(potSp, V.pot);
@@ -217,12 +224,18 @@ function script(s) {
     return BEAT.collect;
   });
   if (s.showdown) ev.push(() => {
+    let k = 0;
+    for (const c of cards) {                     // the cards the person could not see until now
+      if (c.zone !== 'hole' || c.name || !s.seats[c.who].cards.length) continue;
+      setFace(c, s.seats[c.who].cards[c.i]);
+      M.go(c, { up: true, delay: 40 * k++ });
+    }
     s.seats.forEach((x, i) => { if (x.holds) say(i, x.holds); });
     plates.forEach(p => p.el.classList.remove('acting'));
     showPots(s);
     return BEAT.show;
   });
-  ev.push(() => {                                // the pots go to the winners
+  ev.push(() => {
     const ret = s.returned ? s.returned : { seat: -1, amount: 0 };
     s.seats.forEach((x, i) => {
       const got = x.won - (i === ret.seat ? ret.amount : 0);
@@ -237,6 +250,31 @@ function script(s) {
   });
   ev.push(() => { finish(s); return BEAT.between; });
   return ev;
+}
+
+// queue plays out what s adds to what the page has shown: a new hand from its deal, the events since the last
+// state of this hand, and the end once it is over. A hand in play stops at the person's decision.
+function queue(s) {
+  if (!s.hand) return;
+  const ev = [];
+  if (s.hand !== shown.hand) {
+    ev.push(...startHand(s));
+    Object.assign(shown, { hand: s.hand, n: 0, round: 0, board: 0, ended: false });
+  }
+  const boards = [0, 3, 4, 5];
+  for (const e of s.events.slice(shown.n)) {
+    if (e.round > shown.round) { ev.push(...street(s, boards[e.round])); shown.round = e.round; }
+    ev.push(action(s, e));
+  }
+  shown.n = s.events.length;
+  if (!s.over) {
+    if (s.round > shown.round) { ev.push(...street(s, s.board.length)); shown.round = s.round; }
+    ev.push(() => { plates.forEach(p => p.el.classList.remove('acting')); plates[s.toAct].el.classList.add('acting'); return 0; });
+  } else if (!shown.ended) {
+    ev.push(...endHand(s));
+    shown.ended = true;                          // a later state of this hand adds nothing
+  }
+  M.enqueue(...ev);
 }
 
 function finish(s) {
@@ -265,22 +303,221 @@ function addLog(s) {
 }
 
 /* ---------- the loop ---------- */
-async function ask() {
-  if (paused || asking || !st || st.done || M.busy) return;
-  asking = true;
-  try {
-    const s = await call('POST', 'api/next', { table: tableId, hand: st.hand });
-    st = s;
-    M.enqueue(...script(s));
-  } catch (e) {
-    if (e.status === 409) st = await call('GET', 'api/state?table=' + tableId);      // another page moved it on
-    else if (e.status === 404) st = await newTable();
-    else { console.error(e); paused = true; showPaused(); }
-  } finally { asking = false; }
-  if (st && st.done) { $('hand-label').textContent = `Table ended after ${st.hand} hands`; }
+// When the queue is idle: at a hand in play, the person's turn (the dock); else the next hand, unless paused.
+let switching = false;                            // a new table is being opened: nothing moves the old one on
+function idle() {
+  if (switching) return;
+  ui();
+  if (!paused && st && st.over) setTimeout(ask, 0);
 }
+async function send(path, body) {                // a request that moves the table on; its state is queued
+  if (asking) return;
+  asking = true; ui();
+  try {
+    take(await call('POST', path, { table: tableId, ...body }));
+  } catch (e) {
+    if (e.status === 409) take(await call('GET', 'api/state?table=' + tableId));   // another page moved it on
+    else if (e.status === 404) show(await newTable(playing()));
+    else { console.error(e); paused = true; showPaused(); $('turn').textContent = e.message; }
+  } finally { asking = false; }
+  ui();
+}
+function take(s) {
+  st = s;
+  queue(s);
+  if (s.done) $('hand-label').textContent = `Table ended after ${s.hand} hands`;
+}
+function showHand(n) { $('hand-label').innerHTML = `Hand <b id="hand-number">${n || '\u2013'}</b>`; }
+function ask() { if (!paused && !asking && !switching && st && st.over && !st.done && !M.busy) send('api/next', { hand: st.hand }); }
+function act(move) { send('api/act', { hand: st.hand, step: st.step, ...move }); }
 function showPaused() { $('pause').textContent = paused ? 'Play' : 'Pause'; document.body.classList.toggle('paused', paused); }
 function togglePause() { paused = !paused; showPaused(); if (!paused) ask(); }
+
+/* ---------- the dock: the person's moves, and the sizer above them ---------- */
+const deciding = () => !!(st && st.legal && !asking && !M.busy);
+function ui() {
+  const bar = $('actions'); bar.replaceChildren();
+  $('dock').hidden = !playing();
+  const d = deciding();
+  showTurn(d);
+  sizer(d);
+  if (!d) return;
+  const l = st.legal;
+  const button = (kind, html, key, onclick) => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = kind; b.dataset.key = key;
+    b.innerHTML = html + `<kbd>${key}</kbd>`;
+    b.onclick = onclick;
+    bar.append(b);
+    return b;
+  };
+  if (l.fold) button('fold', 'Fold', 'F', () => act({ kind: 'fold' }));
+  if (l.check) button('check', 'Check', 'C', () => act({ kind: 'check' }));
+  else if (l.call) button('call', `Call <small>${bb(l.call)}</small>`, 'C', () => act({ kind: 'call' }));
+  if (l.wager) { button('bet', '', 'R', sizedBet).id = 'size-go'; showWager(); }
+}
+const you = () => st.seats[st.you];
+const facing = () => Math.max(...st.seats.map(x => x.inRound));       // the bet to match in this round
+const potNow = () => st.seats.reduce((a, x) => a + x.put, 0);
+function showTurn(d) {
+  const turn = $('turn');
+  if (!playing()) return;
+  if (d) {
+    const l = st.legal;
+    turn.innerHTML = '<b>Your turn</b> \u00b7 ' + (l.call ? `facing ${bb(facing())}` : 'you may check or bet') + ` \u00b7 pot ${bb(potNow())}`;
+  } else if (st.done) turn.textContent = 'The table has ended.';
+  else turn.textContent = st.over ? (paused ? 'Paused between hands.' : '') : asking || M.busy ? '' : 'Waiting';
+}
+
+/* ---------- the sizer ---------- */
+// Amounts are "raise to" chips (API.md): any whole number from legal.minTo to legal.maxTo; here they move in
+// small blinds, and the ends are exact. Three spots, each with its own detents and its own remembered size. The
+// track spaces the detents evenly and is linear in chips between them.
+//   pre    before the flop:        x the bet you face   2x 2.5x 3x 4x
+//   bet    postflop, first to bet: fraction of the pot  1/3 1/2 3/4 pot   (the pot after calling)
+//   raise  postflop, facing a bet: x the bet you face   2.5x 3x 4x
+// Every spot also has Min and All-in.
+const SPOTS = {
+  pre:   { unit: 'x',   detents: [2, 2.5, 3, 4],     labels: ['2x', '2.5x', '3x', '4x'],           def: 2.5 },
+  bet:   { unit: 'pot', detents: [1 / 3, 1 / 2, 3 / 4, 1], labels: ['\u2153 pot', '\u00bd pot', '\u00be pot', 'Pot'], def: 1 / 2 },
+  raise: { unit: 'x',   detents: [2.5, 3, 4],        labels: ['2.5x', '3x', '4x'],                 def: 3 },
+};
+const SIZE_KEY = 'ringtable.size.';               // + spot: the last size bet there, as a unit (x or pot fraction)
+const SNAP = 0.12;                                // the thumb snaps within this share of the gap between two detents
+const spotOf = () => st.round === 0 ? 'pre' : st.legal.call ? 'raise' : 'bet';
+const toLegal = n => onGrid(st.legal, info.smallBlind, n);   // a gesture's size; the ends of the range stay exact
+function unitChips(spot, k) {                     // unit value -> raise-to chips, unrounded
+  const call = st.legal.call || 0;
+  return SPOTS[spot].unit === 'pot' ? you().inRound + call + k * (potNow() + call) : k * facing();
+}
+function chipsUnit(spot, c) {
+  const call = st.legal.call || 0;
+  return SPOTS[spot].unit === 'pot' ? (c - you().inRound - call) / (potNow() + call) : c / facing();
+}
+const remembered = spot => { const k = parseFloat(localStorage.getItem(SIZE_KEY + spot)); return isNaN(k) ? null : k; };
+let size = null;                                  // the sizer as set for this decision: { spot, stops, c }
+let sizedFor = null;                              // the decision it was set for: re-renders keep the amount
+function stopsFor(spot) {                         // the legal detents, ascending, each once
+  return stops(st.legal, info.smallBlind, SPOTS[spot].detents.map((k, i) => ({ c: unitChips(spot, k), label: SPOTS[spot].labels[i] })));
+}
+function posOf(c) {                               // chips -> 0..1000 on the track
+  const s = size.stops, n = s.length - 1;
+  for (let i = 0; i < n; i++) if (c <= s[i + 1].c) return 1000 * (i + (c - s[i].c) / (s[i + 1].c - s[i].c)) / n;
+  return 1000;
+}
+function fromPos(p) {
+  const s = size.stops, n = s.length - 1, x = p / 1000 * n, i = Math.min(n - 1, Math.floor(x));
+  return s[i].c + (x - i) * (s[i + 1].c - s[i].c);
+}
+const boxText = c => String(+(c / info.bigBlind).toFixed(2));
+function sizer(d) {
+  const l = d && st.legal, show = !!(l && l.wager && l.minTo < l.maxTo);   // minTo == maxTo: only all-in
+  $('sizer').hidden = !show;
+  if (!show) { if (d) { size = null; sizedFor = null; } return; }        // (hidden while a request is out: keep the amount)
+  const at = [tableId, st.hand, st.step].join(':');
+  if (at === sizedFor) return;
+  sizedFor = at;
+  const spot = spotOf(), stops = stopsFor(spot);
+  size = { spot, stops, c: l.minTo };
+  $('detents').replaceChildren(...stops.map((x, i) => {
+    const b = document.createElement('button'); b.type = 'button'; b.dataset.c = x.c;
+    b.innerHTML = `<span></span><kbd>${i + 1}</kbd>`; b.firstChild.textContent = x.label;
+    b.onclick = () => setSize(x.c);
+    return b;
+  }));
+  const k = remembered(spot), mem = k == null ? null : toLegal(unitChips(spot, k));
+  $('ticks').innerHTML = stops.map(x => `<b style="left:${posOf(x.c) / 10}%"></b>`).join('') + (mem == null ? '' : `<i class="memo" title="your last size here" style="left:${posOf(mem) / 10}%"></i>`);
+  $('size-amount').min = boxText(l.minTo); $('size-amount').max = boxText(l.maxTo);
+  setSize(mem ?? toLegal(unitChips(spot, SPOTS[spot].def)));
+}
+function setSize(c, { snap = false, typing = false } = {}) {   // typing: leave the number box as typed
+  if (!size) return;
+  if (snap) {
+    const gap = 1000 / (size.stops.length - 1), near = size.stops.find(x => Math.abs(posOf(x.c) - posOf(c)) < gap * SNAP);
+    c = near ? near.c : toLegal(c);              // the slider: a detent exactly, else on the grid
+  }
+  size.c = exact(st.legal, c);                   // a detent or a typed size is sent as it is
+  const p = posOf(size.c);
+  $('size-range').value = p;
+  $('size-range').style.setProperty('--p', p / 10 + '%');
+  if (!typing) $('size-amount').value = boxText(size.c);
+  for (const b of document.querySelectorAll('#detents button')) b.classList.toggle('on', +b.dataset.c === size.c);
+  showWager();
+}
+function showWager() {                            // the third button says what it will bet
+  const b = $('size-go'); if (!b) return;
+  const l = st.legal, c = size ? size.c : l.maxTo, allin = c >= l.maxTo;
+  b.classList.toggle('allin', allin);
+  b.innerHTML = `${allin ? 'All-in' : l.wager === 'raise' ? 'Raise to' : 'Bet'} <small>${bb(c)}</small><kbd>R</kbd>`;
+}
+function sizedBet() {                             // the amount shown is the amount sent
+  if (!deciding() || !st.legal.wager) return;
+  if (size) { setSize(size.c); if (size.c < st.legal.maxTo) localStorage.setItem(SIZE_KEY + size.spot, chipsUnit(size.spot, size.c)); }
+  act({ kind: st.legal.wager, amount: size ? size.c : st.legal.maxTo });
+}
+const nudge = steps => size && setSize(toLegal(size.c + steps * info.smallBlind));
+function toDetent(dir) {                          // the next detent up or down from the current size
+  if (!size) return;
+  const s = size.stops, up = s.find(x => x.c > size.c), down = [...s].reverse().find(x => x.c < size.c);
+  const x = dir > 0 ? up : down; if (x) setSize(x.c);
+}
+
+/* ---------- keys ---------- */
+// Space pauses between hands; on your turn F folds, C checks or calls, R or Enter bets the size shown, 1-6 pick
+// a size, the arrows move it a small blind (two with Shift), Page Up and Down move it a detent.
+function onKey(e) {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  const el = e.target, k = e.key.toUpperCase();
+  if (el.tagName === 'INPUT' && el.type === 'number') {          // the box takes its own keys; Enter in it bets
+    if (k === 'ENTER' && $('size-go')) { e.preventDefault(); sizedBet(); }
+    return;
+  }
+  if (el.tagName === 'INPUT' || el.tagName === 'BUTTON' && (k === 'ENTER' || k === ' ')) return;
+  if (k === ' ') { e.preventDefault(); togglePause(); return; }
+  if (!deciding()) return;
+  const go = () => e.preventDefault();
+  if (k === 'R' || k === 'ENTER') { go(); sizedBet(); return; }
+  const b = [...document.querySelectorAll('#actions button')].find(x => x.dataset.key === k);
+  if (b) { go(); b.click(); return; }
+  if ($('sizer').hidden || !size) return;
+  if (/^[1-6]$/.test(k)) { go(); const x = size.stops[+k - 1]; if (x) setSize(x.c); }
+  else if (k === 'ARROWUP' || k === 'ARROWRIGHT') { go(); nudge(e.shiftKey ? 2 : 1); }
+  else if (k === 'ARROWDOWN' || k === 'ARROWLEFT') { go(); nudge(e.shiftKey ? -2 : -1); }
+  else if (k === 'PAGEUP' || k === 'PAGEDOWN') { go(); toDetent(k === 'PAGEUP' ? 1 : -1); }
+}
+
+/* ---------- a table ---------- */
+async function newTable(play) {
+  const s = await call('POST', 'api/new', play ? { play: true } : {});
+  tableId = s.table; localStorage.setItem('ringtable', tableId);
+  $('log').innerHTML = '';
+  return s;
+}
+function show(s) {                                // a table as it stands: its seats, and a hand in play from its deal
+  clearHand();
+  st = s;
+  document.body.classList.toggle('playing', playing());
+  $('note').textContent = playing()
+    ? 'You sit at the bottom; the other five seats are bots. You see your own cards, and the others\u2019 only at a showdown. A seat with no chips buys in again for 200 bb.'
+    : 'Every seat is a bot, and a watched table shows every seat\u2019s cards. A seat with no chips buys in again for 200 bb; a bot that stops stands up and another sits down.';
+  Object.assign(shown, { hand: s.over ? s.hand : 0, n: 0, round: 0, board: 0, ended: s.over });
+  seatPlates(s);
+  s.seats.forEach((x, i) => { V.stack[i] = x.stack; showStack(i); });
+  showHand(s.hand);
+  showScore(s);
+  queue(s);
+  ui();
+}
+async function open(play) {
+  if (switching || asking) return;
+  switching = true;
+  try {
+    M.queue.length = 0; M.skip();                 // what is left of the old table's hand, dropped
+    while (M.busy) await new Promise(r => setTimeout(r, 0));
+    show(await newTable(play));
+  } finally { switching = false; }
+  ask();
+}
 
 let M;
 async function boot() {
@@ -290,22 +527,24 @@ async function boot() {
   layout();
   new ResizeObserver(() => { layout(); M.snapAll(); }).observe($('table'));
   M.start();
-  M.onIdle = () => { if (!paused) setTimeout(ask, 0); };
+  M.onIdle = idle;
   info = await call('GET', 'api/info');
   tableId = localStorage.getItem('ringtable');
+  let s = null;
   if (tableId) {
-    try { st = await call('GET', 'api/state?table=' + tableId); } catch (e) { if (e.status !== 404) throw e; }
+    try { s = await call('GET', 'api/state?table=' + tableId); } catch (e) { if (e.status !== 404) throw e; }
   }
-  if (!st) st = await newTable();
-  seatPlates(st);
-  st.seats.forEach((x, i) => { V.stack[i] = x.stack; showStack(i); });
-  showScore(st);
+  show(s || await newTable(false));
   $('pause').onclick = togglePause;
-  $('new').onclick = async () => { M.skip(); st = await newTable(); seatPlates(st); st.seats.forEach((x, i) => { V.stack[i] = x.stack; showStack(i); }); showScore(st); ask(); };
+  $('play').onclick = () => open(true);
+  $('watch').onclick = () => open(false);
   const sp = $('speed');
   sp.oninput = () => { M.speed = SPEEDS[sp.value]; $('speed-label').textContent = SPEEDS[sp.value] + '\u00d7'; };
   sp.oninput();
-  addEventListener('keydown', e => { if (e.key === ' ' && e.target === document.body) { e.preventDefault(); togglePause(); } });
+  $('size-range').oninput = e => setSize(fromPos(+e.target.value), { snap: true });
+  $('size-amount').oninput = e => { const v = parseFloat(e.target.value); if (!isNaN(v)) setSize(Math.round(v * info.bigBlind), { typing: true }); };
+  $('size-amount').onchange = () => size && setSize(size.c);
+  addEventListener('keydown', onKey);
   ask();
 }
 boot().catch(e => { console.error(e); $('hand-label').textContent = 'The table is not answering: ' + e.message; });

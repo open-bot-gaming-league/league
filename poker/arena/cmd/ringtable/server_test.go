@@ -420,7 +420,7 @@ func TestPageServed(t *testing.T) {
 	}
 	ts := httptest.NewServer(newServer(pool(), 10, 4, time.Hour).handler(page))
 	defer ts.Close()
-	paths := []string{"/", "/health", "/ring.js", "/ring.css", "/cardmotion.js", "/logo.svg", "/cards/back.svg"}
+	paths := []string{"/", "/health", "/ring.js", "/ring.css", "/cardmotion.js", "/sizing.js", "/logo.svg", "/cards/back.svg"}
 	for c := range engine.Card(52) {
 		n := c.String()
 		paths = append(paths, "/cards/"+n[:1]+strings.ToUpper(n[1:])+".svg")
