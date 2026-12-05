@@ -10,6 +10,8 @@ import copy
 import gzip
 import hashlib
 import json
+import logging
+import re
 import os
 import uuid
 from pathlib import Path
@@ -96,7 +98,7 @@ class World:
 
     @property
     def v(self):
-        return sw.Validator(self.open(), self.blobs)
+        return sw.Validator(self.open(), self.blobs, clock=lambda: 1000.0)
 
     def send(self, m):
         return run(self.v.handle(*m))
@@ -333,12 +335,11 @@ def test_a_run_after_the_result_is_logged_once_at_info(caplog):
 
 
 def test_a_later_run_plays_again_from_where_the_last_left_off():
-    """A later run before any result: the session is playing (from queued
-    or any state an earlier run left), with its records started over."""
+    """A later run before any result: the session is playing, with its
+    records started over. (A session given up stays failed: below.)"""
     w = World()
     for m in everything()[:-1]:
         w.send(m)
-    run(w.open().update("sessions", SID, lambda ix: {**ix, "state": "failed"}))
     assert w.send(msg("plan", PLAN, attempt=2)).status == "filed"
     ix = w.index()
     assert (ix["state"], ix["attempt"], ix["tables"], ix["result"]) == ("playing", 2, {}, None)
@@ -437,3 +438,384 @@ def test_gcs_blobs_write_once():
     with pytest.raises(Differs):
         g.put_once("x", b"2")
     assert g.get("x") == b"1"
+
+
+def test_the_result_files_the_boards_the_session_pages_read():
+    """The stats filed with the result are SessionDir's for the same files."""
+    from session_dir import SessionDir
+
+    want = SessionDir(FIXTURE.parent).stats(SID)
+    for size in (1, 7, 100):  # any chunking of the same hands
+        w = World()
+        for m in everything(size):
+            w.send(m)
+        assert w.index()["stats"] == want, size
+
+
+def test_boards_read_from_chunks_that_moved_are_not_filed():
+    """If the index's chunks move while the boards are read, they are not
+    filed (the next message files them), and a result waits for them."""
+    w = World()
+    if w.kind != "memory":
+        pytest.skip("the race is staged on the memory store's own records")
+    store = w.open()
+    for m in everything()[:-1]:
+        if m[0]["kind"] == "record" and m[0]["table"] == "1":
+            continue  # table 1 not yet complete
+        run(sw.Validator(store, w.blobs).handle(*m))
+    last_record = rec(1)
+    real_get = w.blobs.get
+    moved = []
+
+    def get(name):  # the first chunk read: another delivery moves table 0's cursor meanwhile
+        if not moved:
+            store._data["sessions"][SID]["chunks"]["0"]["next"] += 1
+            moved.append(name)
+        return real_get(name)
+
+    w.blobs.get = get
+    assert run(sw.Validator(store, w.blobs).handle(*last_record)).status == "filed"
+    assert moved and store._data["sessions"][SID].get("stats") is None
+    store._data["sessions"][SID]["chunks"]["0"]["next"] -= 1
+    w.blobs.get = real_get
+    result = msg("result", (FIXTURE / "result.json").read_bytes())
+    assert run(sw.Validator(store, w.blobs).handle(*result)).status == "filed"  # the result files the boards first
+    assert store._data["sessions"][SID]["stats"] is not None
+
+
+def test_boards_are_filed_when_the_run_completes_result_or_not():
+    w = World()
+    ms = everything()
+    for m in ms[:-1]:
+        w.send(m)
+    ix = w.index()
+    assert ix["result"] is None and "partial" not in ix["stats"]
+    from session_dir import SessionDir
+    assert ix["stats"] == SessionDir(FIXTURE.parent).stats(SID)
+
+
+def test_the_boards_are_read_a_chunk_at_a_time(monkeypatch):
+    """Each chunk is read, then its hands added, before the next is read:
+    never the whole logs in memory."""
+    import session_dir
+
+    w = World()
+    events = []
+    real_get, real_add = w.blobs.get, session_dir.Boards.add
+    w.blobs.get = lambda name: events.append("get") or real_get(name)
+    monkeypatch.setattr(session_dir.Boards, "add", lambda self, h: events.append("add") or real_add(self, h))
+    for m in everything(size=10):
+        w.send(m)
+    runs = "".join("g" if e == "get" else "a" for e in events)
+    assert runs.count("g") == 8 and re.fullmatch(r"(ga+)+", runs), runs
+
+
+def test_a_dead_lettered_plan_files_what_played_as_partial():
+    from session_dir import SessionDir
+
+    w = World()
+    ms = [m for m in everything(size=10) if m[0]["kind"] != "result"]
+    for m in ms:
+        if not (m[0]["kind"] == "record" and m[0]["table"] == "1") and not (
+                m[0]["kind"] == "hands" and m[0]["table"] == "1" and int(m[0]["seq"]) >= 2):
+            w.send(m)
+    assert w.index()["stats"] is None if "stats" in w.index() else True
+    assert run(w.v.fail(SID)) is True and run(w.v.fail("other-1")) is False
+    ix = w.index()
+    assert ix["state"] == "failed" and ix["stats"]["partial"] is True
+    assert ix["stats"]["hands"] == 40  # table 1 has no record yet: its 20 filed hands have no challenger
+    full = SessionDir(FIXTURE.parent).stats(SID)
+    assert ix["stats"]["hands"] < full["hands"]
+
+
+def test_a_dead_letter_after_a_complete_run_keeps_its_whole_boards():
+    w = World()
+    for m in everything()[:-1]:
+        w.send(m)
+    whole = w.index()["stats"]
+    run(w.v.fail(SID))
+    assert w.index()["stats"] == whole and w.index()["state"] == "failed"
+    w = World()
+    for m in everything():
+        w.send(m)
+    run(w.v.fail(SID))
+    assert w.index()["state"] == "done"  # a result came: nothing to give up
+
+
+def test_the_dead_letter_endpoint():
+    from starlette.testclient import TestClient
+
+    w = World()
+    client = TestClient(sw.create_app(w.v))
+    push = lambda attrs: {"message": {"attributes": attrs, "data": "", "messageId": "1"}}  # noqa: E731
+    assert client.post("/dead", json=push({"session": SID})).status_code == 204
+    assert w.index()["state"] == "failed"
+    assert client.post("/dead", json=push({"session": "../x"})).status_code == 204
+    assert client.post("/dead", json={"nope": 1}).status_code == 400
+
+def test_a_result_waits_for_its_boards(monkeypatch):
+    async def nothing(self, sid):
+        return None
+
+    monkeypatch.setattr(sw.Validator, "close", nothing)
+    w = World()
+    for m in everything()[:-1]:
+        w.send(m)
+    assert w.send(everything()[-1]) == ("later", "result before its whole boards are filed")
+
+
+def test_a_redelivery_files_the_boards_its_first_delivery_died_before(monkeypatch):
+    w = World()
+    ms = everything()[:-1]
+    for m in ms[:-1]:
+        w.send(m)
+    real = sw.Validator.close
+    calls = []
+
+    async def dies(self, sid):
+        calls.append(sid)
+        if len(calls) == 1:
+            raise RuntimeError("the instance went away")
+        return await real(self, sid)
+
+    monkeypatch.setattr(sw.Validator, "close", dies)
+    with pytest.raises(RuntimeError):
+        w.send(ms[-1])  # filed, then died before the boards: Pub/Sub delivers it again
+    assert w.index().get("stats") is None
+    assert w.send(ms[-1]).status == "again" and w.index()["stats"] is not None
+
+
+def test_a_dead_letter_reads_past_an_expired_chunk():
+    w = World()
+    ms = [m for m in everything(size=10) if m[0]["kind"] != "result"
+          and not (m[0]["kind"] == "record" and m[0]["table"] == "1")]
+    for m in ms:
+        w.send(m)
+    del w.blobs.objects[chunk_name(SID, (1, 1000), 0, 2)]
+    assert run(w.v.fail(SID)) is True
+    assert w.index()["stats"]["partial"] is True and w.index()["stats"]["hands"] == 20
+
+
+def test_a_later_run_drops_the_boards_of_the_last():
+    w = World()
+    for m in everything()[:-1]:
+        w.send(m)
+    assert w.index()["stats"] is not None
+    assert w.send(msg("plan", PLAN, attempt=2)).status == "filed"
+    assert w.index()["stats"] is None
+
+
+def test_a_dead_letter_before_the_last_messages_gives_way_to_whole_boards():
+    """The plan's dead letter and the validating messages come on separate
+    subscriptions: partial boards filed early are replaced when the run
+    completes after all, and a result waits for the whole boards."""
+    from session_dir import SessionDir
+
+    w = World()
+    ms = everything()
+    last = [m for m in ms if m[0]["kind"] == "record" and m[0]["table"] == "1"]
+    for m in ms[:-1]:
+        if m not in last:
+            w.send(m)
+    assert run(w.v.fail(SID)) is True
+    assert w.index()["stats"]["partial"] is True
+    for m in last:
+        assert w.send(m).status == "filed"
+    assert w.send(ms[-1]).status == "filed"
+    ix = w.index()
+    assert ix["state"] == "done" and "partial" not in ix["stats"]
+    assert ix["stats"] == SessionDir(FIXTURE.parent).stats(SID)
+
+
+def test_a_result_waits_while_the_boards_are_partial(monkeypatch):
+    w = World()
+    ms = everything()
+    for m in ms[:-1]:
+        w.send(m)
+    run(w.open().update("sessions", SID, lambda ix: {**ix, "stats": {**ix["stats"], "partial": True}}))
+
+    async def nothing(self, sid):
+        return None
+
+    monkeypatch.setattr(sw.Validator, "close", nothing)
+    assert w.send(ms[-1]) == ("later", "result before its whole boards are filed")
+
+
+def test_partial_boards_never_replace_whole_ones():
+    """fail() read the index before the whole boards were filed: its
+    partial boards are then not filed over them."""
+    w = World()
+    for m in everything()[:-1]:
+        w.send(m)
+    whole = w.index()["stats"]
+    stale = {**w.index(), "stats": None}
+    run(w.v._file_boards(SID, stale, partial=True))
+    assert w.index()["stats"] == whole
+
+
+def test_a_dead_letter_files_failed_and_its_boards_in_one_write():
+    """If the chunks move while the dead letter's boards are read, nothing is
+    filed for that read; it reads again, and gives up (503: delivered
+    again) only if the index keeps moving."""
+    w = World()
+    store = w.open()
+    if w.kind != "memory":
+        pytest.skip("the race is staged on the memory store's own records")
+    ms = [m for m in everything(size=10) if m[0]["kind"] != "result"
+          and not (m[0]["kind"] == "record" and m[0]["table"] == "1")]
+    v = sw.Validator(store, w.blobs)
+    for m in ms:
+        run(v.handle(*m))
+    real_get = w.blobs.get
+    moves = {"left": 1}
+
+    def get(name):  # another delivery moves table 0's cursor while the boards are read
+        if moves["left"]:
+            moves["left"] -= 1
+            store._data["sessions"][SID]["chunks"]["0"]["next"] += 1
+        return real_get(name)
+
+    w.blobs.get = get
+    assert run(v.fail(SID)) is True  # the first read is not filed; the second matches, and files
+    ix = store._data["sessions"][SID]
+    assert ix["state"] == "failed" and ix["stats"]["partial"] is True
+
+    moves["left"] = 10 ** 6  # it never stops moving
+    store._data["sessions"][SID].pop("stats")
+    store._data["sessions"][SID]["state"] = "playing"
+    assert run(v.fail(SID)) is None
+    assert store._data["sessions"][SID]["state"] == "playing" and "stats" not in store._data["sessions"][SID]
+
+
+def test_a_dead_letter_for_a_run_that_completed_files_whole_boards():
+    from session_dir import SessionDir
+
+    w = World()
+    for m in everything()[:-1]:
+        w.send(m)
+    run(w.open().update("sessions", SID, lambda ix: {**ix, "stats": None}))  # the close never got to run
+    assert run(w.v.fail(SID)) is True
+    ix = w.index()
+    assert ix["state"] == "failed" and ix["stats"] == SessionDir(FIXTURE.parent).stats(SID)
+
+
+def test_a_result_filed_while_a_dead_letter_reads_stays_done():
+    w = World()
+    store = w.open()
+    if w.kind != "memory":
+        pytest.skip("the race is staged on the memory store's own records")
+    v = sw.Validator(store, w.blobs)
+    ms = everything()
+    for m in ms[:-1]:
+        run(v.handle(*m))
+    store._data["sessions"][SID]["stats"] = None  # the dead letter will build boards
+    done = {**store._data["sessions"][SID]}
+    real_get, hit = w.blobs.get, []
+
+    def get(name):  # the result is filed meanwhile
+        if not hit:
+            hit.append(1)
+            store._data["sessions"][SID].update(state="done", result={"hands": 80},
+                                                stats=done.get("stats") or {"hands": 80})
+        return real_get(name)
+
+    w.blobs.get = get
+    assert run(v.fail(SID)) is True
+    assert store._data["sessions"][SID]["state"] == "done"
+
+
+def test_a_dead_letter_with_nothing_to_build_rereads_if_a_run_began_meanwhile():
+    """No run had begun when the dead letter read the index; one begins
+    before it writes: it does not mark that run failed without boards."""
+    w = World()
+    store = w.open()
+    real, staged = store.transact, []
+
+    async def transact(keys, change):
+        if not staged:  # the first attempt's plan echo lands between the read and the write
+            staged.append(1)
+            await real(keys, lambda got: {k: {**v, "attempt": 1, "started": 1000, "state": "playing", "echo": True, "tables": {}, "chunks": {}} for k, v in got.items()})
+        return await real(keys, change)
+
+    store.transact = transact
+    v = sw.Validator(store, w.blobs)
+    assert run(v.fail(SID)) is True
+    ix = run(store.get("sessions", SID))
+    assert ix["state"] == "failed" and (ix.get("stats") or {}).get("partial") is True
+
+
+def test_a_session_given_up_stays_failed_when_a_later_run_turns_up(caplog):
+    """fail() gave the session up (failed, partial boards); a later run's
+    plan echo then arrives (a restart still starting, or a slow run that
+    was dead-lettered): it is passed over, so the session does not go back
+    to playing with no sweep watching it."""
+    w = World()
+    assert w.send(msg("plan", PLAN)).status == "filed"
+    assert w.send(chunks(0, 7)[0]).status == "filed"
+    assert run(w.v.fail(SID)) is True
+    before = w.index()
+    assert before["state"] == "failed" and before["stats"]["partial"] is True
+    with caplog.at_level(logging.INFO, logger="obgl.session_worker"):
+        got = w.send(msg("plan", PLAN, attempt=2, started=2000))
+    assert got.status == "again" and got.note == sw.AFTER_FAILED
+    assert w.send(rec(0, attempt=2, started=2000)).status == "again"
+    assert w.index() == before
+    assert [r.getMessage() for r in caplog.records if "played again" in r.getMessage()] == [
+        f"session played again after it was given up: session '{SID}', attempt 2, started 2000"]
+
+
+def test_the_sweep_gives_up_only_a_session_still_quiet_when_it_writes():
+    """fail(quiet_since=...) (the sweep's give-up): a session filed into
+    after quiet_since is not given up, whether that filing came before
+    fail() read the index, between its read and its write (the first run's
+    plan echo here), or on the boards path; without quiet_since (/dead)
+    it is failed as before."""
+    w = World()
+    store = w.open()
+    real, staged = store.transact, []
+
+    async def transact(keys, change):
+        if not staged:  # a run's plan echo is filed (updated 1000) after fail() read the index
+            staged.append(1)
+            assert (await w.v.handle(*msg("plan", PLAN))).status == "filed"
+        return await real(keys, change)
+
+    store.transact = transact
+    assert run(sw.Validator(store, w.blobs, clock=lambda: 1000.0).fail(SID, quiet_since=500.0)) is None
+    store.transact = real
+    assert w.index()["state"] == "playing"
+    assert run(w.v.fail(SID, quiet_since=500.0)) is None  # filed into since, seen at the read
+    assert w.send(chunks(0, 7)[0]).status == "filed"
+    assert run(w.v.fail(SID, quiet_since=999.0)) is None  # the boards path
+    assert w.index()["state"] == "playing" and w.index().get("stats") is None
+    assert run(w.v.fail(SID, quiet_since=1000.0)) is True  # quiet since its last filing
+    assert w.index()["state"] == "failed"
+
+
+def test_a_dead_letter_fails_a_session_however_recently_filed():
+    w = World()
+    assert w.send(msg("plan", PLAN)).status == "filed"
+    assert run(w.v.fail(SID)) is True and w.index()["state"] == "failed"
+
+
+def test_the_quiet_check_is_in_the_write_on_both_paths():
+    """A filing that moves only `updated` (same run, same boards and
+    cursors: a job message, say) between fail()'s read and its write is
+    still seen: the quiet check is part of the conditional write, on the
+    nothing-to-build path and on the boards path."""
+    for begun in (False, True):
+        w = World()
+        store = w.open()
+        if begun:
+            assert w.send(msg("plan", PLAN)).status == "filed" and w.send(chunks(0, 7)[0]).status == "filed"
+        real, staged = store.transact, []
+
+        async def transact(keys, change, real=real, staged=staged):
+            if not staged:
+                staged.append(1)
+                await real([("sessions", SID)], lambda got: {k: {**v, "updated": 2000.0} for k, v in got.items()})
+            return await real(keys, change)
+
+        store.transact = transact
+        assert run(sw.Validator(store, w.blobs, clock=lambda: 1000.0).fail(SID, quiet_since=1500.0)) is None, begun
+        assert w.index()["state"] == ("playing" if begun else "queued"), begun

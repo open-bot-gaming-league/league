@@ -23,10 +23,16 @@ What it files: hand chunks as objects (session_blobs.py), and in the store
 the session's index (kind "sessions", one record a session, made queued by
 SessionQueue): its latest record per table, each table's chunk cursor (the
 chunks filed and how many hands they hold without a gap), the plan echo,
-the result and the job record. A result is taken only after the plan echo
-and once every table's log is complete (its last record says done or failed,
-and the chunks without a gap hold as many hands as that record counts);
-before that it is left for Pub/Sub to deliver again.
+the result and the job record. Once every table's log is complete (its
+last record says done or failed, and the chunks without a gap hold as many
+hands as that record counts) it files the session's after-action boards
+(session_dir.Boards over the whole hand logs), so they outlive the logs'
+14 days, result or not. A result is taken only after the plan echo and the
+boards; before that it is left for Pub/Sub to deliver again.
+
+A run given up (its plan message dead-lettered: POST /dead) marks the
+session failed and, if its run never completed, files boards of what its
+tables' chunks hold without a gap, marked partial.
 
 An answer to Pub/Sub: 204 takes the message, refused ones included (they
 are logged; delivering them again would not change them); 503 leaves it to
@@ -41,15 +47,18 @@ import binascii
 import hashlib
 import json
 import logging
+import gzip
 import re
+import time
 import zlib
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any, NamedTuple
 
 import anyio.to_thread
 
 from oauth.store import AuthStore
 from session_blobs import Blobs, Differs, chunk_name
+from session_dir import Boards
 from session_wire import KINDS, VERSION, verify
 
 log = logging.getLogger("obgl.session_worker")
@@ -57,6 +66,8 @@ log = logging.getLogger("obgl.session_worker")
 SESSIONS = "sessions"
 SECRETS = "session-secrets"
 MAX_CHUNK_BYTES = 8 << 20  # a hands chunk, unzipped: the runner splits at 8 MiB of lines before gzip (MaxChunk)
+FAIL_TRIES = 5  # reads of a moving index before a dead letter is left for redelivery
+STATS_POINTS = 120  # the chips lines' length, as the session pages read them (SessionDir.stats)
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")  # session_dir's
 
 
@@ -118,9 +129,10 @@ def _hand_lines(body: bytes, session_id: str, table: int, first: int, lines: int
 
 
 class Validator:
-    def __init__(self, store: AuthStore, blobs: Blobs) -> None:
+    def __init__(self, store: AuthStore, blobs: Blobs, clock: Callable[[], float] = time.time) -> None:
         self.store = store
         self.blobs = blobs
+        self.clock = clock
 
     async def handle(self, attrs: Mapping[str, Any], body: bytes) -> Outcome:
         try:
@@ -130,11 +142,15 @@ class Validator:
             if outcome.status == "refused":
                 log.warning("session message refused: %s (session %r, kind %r)", outcome.note,
                             attrs.get("session"), attrs.get("kind"))
-        if outcome.note == AFTER_RESULT and attrs.get("kind") == "plan":
+        if outcome.note in (AFTER_RESULT, AFTER_FAILED) and attrs.get("kind") == "plan":
             # Once a run (its plan echo): a whole session played again after
-            # its result, from a lost ack or two executions of one plan.
-            log.info("session played again after its result: session %r, attempt %s, started %s",
+            # its result or after it was given up, from a lost ack, two
+            # executions of one plan, or a restart still starting.
+            log.info("session played again after %s: session %r, attempt %s, started %s",
+                     "its result" if outcome.note == AFTER_RESULT else "it was given up",
                      attrs.get("session"), attrs.get("attempt"), attrs.get("started"))
+        if outcome.status in ("filed", "again") and attrs.get("kind") in ("record", "hands"):
+            await self.close(str(attrs["session"]))  # a redelivery too: its first delivery may have died here
         return outcome
 
     async def _handle(self, a: dict[str, str], body: bytes) -> Outcome:
@@ -194,6 +210,11 @@ class Validator:
             except Differs:
                 raise _refuse(f"hands: chunk {seq} of table {table} is already filed with other bytes") from None
 
+        if kind == "result":
+            await self.close(sid)  # the boards first: a result is filed after them
+
+        now = self.clock()
+
         def change(got):
             index = got[key]
             _check_table(index, table)
@@ -204,10 +225,122 @@ class Validator:
             note = _file(index, kind, table, seq, item)
             if note:
                 raise _Stop(note)
+            index["updated"] = now  # the pages tell a session ending from one whose result never came
             return {key: index}
 
         await self.store.transact([key], change)
         return Outcome("filed")
+
+    async def close(self, sid: str) -> None:
+        """File the session's after-action boards once its run is complete
+        (every table's last record says done or failed, and its chunks
+        without a gap hold as many hands as that record counts), result or
+        not: so a run whose result never comes still has its report, and
+        the report outlives the hand logs. A no-op until then, or once filed."""
+        index = await self.store.get(SESSIONS, sid)
+        if index is None or _whole(index.get("stats")) or not index.get("attempt"):
+            return
+        tables = int(index["plan"]["tables"])
+        if not all(_complete(index, t) for t in range(tables)):
+            return
+        await self._file_boards(sid, index, partial=False)
+
+    async def fail(self, sid: str, quiet_since: float | None = None) -> bool | None:
+        """The session's run is given up (its plan dead-lettered, or the
+        sweep found nothing filed): in one write, state failed and its
+        boards: whole ones if its run is in fact complete, else from
+        whatever each table's chunks hold without a gap, marked partial.
+        False if there is no such session; None if the index kept moving
+        while the boards were read (the dead letter is then delivered
+        again). With quiet_since (the sweep's), only a session with nothing
+        filed after it (its queued_at and updated) is given up, checked in
+        the same write: one filed into since is None, and stays as it is."""
+        def quiet(ix: dict) -> bool:
+            return quiet_since is None or max(ix.get("queued_at", 0), ix.get("updated", 0)) <= quiet_since
+
+        for _ in range(FAIL_TRIES):
+            index = await self.store.get(SESSIONS, sid)
+            if index is None:
+                return False
+            if index.get("result") is not None:
+                return True  # a result came after all: nothing to give up
+            if not quiet(index):
+                return None  # filed into since the sweep looked: not given up
+            if _whole(index.get("stats")) or not index.get("attempt"):
+                # Nothing to build: failed alone, if the index is still as read (no run begun, or
+                # these whole boards); else read again.
+                key, run, whole = (SESSIONS, sid), _run(index), _whole(index.get("stats"))
+                filed = []
+
+                def mark(got, run=run, whole=whole):
+                    ix = got[key]
+                    filed.clear()
+                    if (ix is None or ix.get("result") is not None or _run(ix) != run
+                            or _whole(ix.get("stats")) != whole or not quiet(ix)):
+                        return None
+                    filed.append(True)
+                    return {key: {**ix, "state": "failed", "updated": self.clock()}}
+
+                await self.store.transact([key], mark)
+                if filed:
+                    return True
+                continue
+            complete = all(_complete(index, t) for t in range(int(index["plan"]["tables"])))
+            if await self._file_boards(sid, index, partial=not complete,
+                                       also={"state": "failed", "updated": self.clock()}, guard=quiet):
+                return True
+        return None
+
+    async def _file_boards(self, sid: str, index: dict, partial: bool, also: dict | None = None,
+                           guard: Callable[[dict], bool] | None = None) -> bool:
+        """Build the run's boards from its chunks (read one at a time, never
+        joined) and file them, with also's fields, if the index still holds
+        the same run and chunks and no whole boards (a result has them),
+        and guard (if any) holds for it;
+        else file nothing (the next
+        message, or the caller, tries again). Whether they were filed."""
+        run, tables = _run(index), int(index["plan"]["tables"])
+        records = [r for r in index.get("tables", {}).values() if r.get("v") == int(VERSION)]
+        cursors = {str(t): index.get("chunks", {}).get(str(t), {}).get("next", 0) for t in range(tables)}
+
+        def build() -> dict:
+            boards = Boards(records)
+            for t in range(tables):
+                for c in range(cursors[str(t)]):
+                    body = self.blobs.get(chunk_name(sid, run, t, c))
+                    if body is None:
+                        if partial:
+                            break
+                        raise RuntimeError(f"session {sid}: hand-log chunk {t}/{c} is missing")
+                    for line in gzip.decompress(body).splitlines():
+                        boards.add(json.loads(line))
+            out = boards.done(STATS_POINTS)
+            if partial:
+                out["partial"] = True
+            return out
+
+        stats = await anyio.to_thread.run_sync(build)
+        key = (SESSIONS, sid)
+        filed = []
+
+        def change(got):
+            ix = got[key]
+            filed.clear()
+            if (ix is None or _run(ix) != run or _whole(ix.get("stats"))
+                    or {t: ix.get("chunks", {}).get(t, {}).get("next", 0) for t in cursors} != cursors
+                    or (guard is not None and not guard(ix))):
+                return None
+            filed.append(True)
+            return {key: {**ix, "stats": stats, **(also or {})}}
+
+        await self.store.transact([key], change)
+        return bool(filed)
+
+
+def _whole(stats: dict | None) -> bool:
+    """Boards of the whole run: filed, and not the partial ones a dead
+    letter files (those are replaced if the run completes after all)."""
+    return stats is not None and not stats.get("partial")
 
 
 def _check_table(index: dict | None, table: int | None) -> None:
@@ -223,29 +356,34 @@ def _run(index: dict) -> tuple[int, int]:
 
 
 AFTER_RESULT = "a run after the session's result"
+AFTER_FAILED = "a run after the session was given up"
 
 
 def _superseded(index: dict, run: tuple[int, int]) -> str | None:
     """Why a message of this run is not filed, or None if it may be: an
     earlier run than the index holds, or a later one once the session has
     its result (a done session stays done: its plan's redelivery, before
-    the runner's ack, runs it again, and that run is passed over)."""
+    the runner's ack, runs it again, and that run is passed over) or has
+    been given up (a failed session stays failed: the sweep no longer
+    watches it, so a later run that died would leave it playing for good)."""
     have = _run(index)
     if run < have:
         return "an earlier attempt"
     if run > have and index.get("result") is not None:
         return AFTER_RESULT
+    if run > have and index.get("state") == "failed":
+        return AFTER_FAILED
     return None
 
 
 def _attempt(index: dict, run: tuple[int, int]) -> dict:
     """The index as this run sees it (not _superseded): for a later run,
-    its tables, chunks, echo and job started over, and the session playing.
+    its tables, chunks, echo, boards and job started over, and the session playing.
     Runs are ordered by (attempt, started): the attempt counts redeliveries,
     and the start time breaks a tie if two executions were handed one count."""
     if run > _run(index):
         index.update(attempt=run[0], started=run[1], echo=False, tables={}, chunks={}, result=None, job=None,
-                     state="playing")
+                     stats=None, state="playing")
     if index.get("state") == "queued":
         index["state"] = "playing"
     return index
@@ -316,6 +454,8 @@ def _file(index: dict, kind: str, table: int | None, seq: int, item: Any) -> Out
         bad = _disagrees(index, item)
         if bad:
             return Outcome("refused", bad)
+        if not _whole(index.get("stats")):
+            return Outcome("later", "result before its whole boards are filed")
         index["result"] = item
         index["state"] = "done"
     else:
@@ -343,7 +483,7 @@ def push_message(payload: Any) -> tuple[dict, bytes] | None:
 
 def create_app(validator: Validator):
     """The worker's web app: POST /validate takes the validating
-    subscription's pushes. It is reached only through Cloud Run's own
+    subscription's pushes, POST /dead the plans' dead-letter subscription's. It is reached only through Cloud Run's own
     check (a private service: the push subscription's account alone may
     invoke it, with an OIDC token Cloud Run verifies), and what it files
     is checked by each message's hmac, not by who delivered it."""
@@ -351,6 +491,25 @@ def create_app(validator: Validator):
     from starlette.requests import Request
     from starlette.responses import Response
     from starlette.routing import Route
+
+    async def dead(request: Request) -> Response:
+        """The plans' dead-letter subscription: a plan given up on. Only its
+        session attribute is read (the plan message carries no hmac); the
+        push's identity is Cloud Run's to check, as for /validate."""
+        try:
+            got = push_message(await request.json())
+        except ValueError:
+            got = None
+        sid = got[0].get("session") if got else None
+        if not isinstance(sid, str) or not _ID.match(sid):
+            log.warning("session worker: a dead-lettered plan with no session")
+            return Response(status_code=400 if got is None else 204)
+        failed = await validator.fail(sid)
+        if failed is None:
+            return Response(status_code=503)  # its index kept moving: delivered again
+        if not failed:
+            log.warning("session worker: a dead-lettered plan for no session we know: %r", sid)
+        return Response(status_code=204)
 
     async def validate(request: Request) -> Response:
         try:
@@ -363,7 +522,7 @@ def create_app(validator: Validator):
         outcome = await validator.handle(*got)
         return Response(status_code=503 if outcome.status == "later" else 204)
 
-    return Starlette(routes=[Route("/validate", validate, methods=["POST"])])
+    return Starlette(routes=[Route("/validate", validate, methods=["POST"]), Route("/dead", dead, methods=["POST"])])
 
 
 def from_env(env: Mapping[str, str]) -> Validator:

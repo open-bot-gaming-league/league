@@ -30,6 +30,7 @@ What it does today: the validating subscriber (POST /validate). The aggregator
    - push endpoint `https://<worker url>/validate`, with an OIDC token for a push service account that holds `roles/run.invoker` on this service only;
    - ack deadline 60 s; retry policy with exponential backoff (10 s to 600 s);
    - a dead-letter topic with max delivery attempts ~20. A result held for its tables' logs is answered 503 and redelivered until they are complete.
+   - **A second push subscription** `sessions-plan-dead` on the plans' dead-letter topic (the session runner's plan subscription dead-letters a plan it gave up on): push endpoint `https://<worker url>/dead`, same push account. The worker marks that session failed and files what it played as partial boards.
 
 ## Answers it gives Pub/Sub
 
