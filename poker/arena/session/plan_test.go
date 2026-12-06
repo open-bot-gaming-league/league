@@ -157,3 +157,52 @@ func TestDataSHA(t *testing.T) {
 		t.Fatal("a link was hashed past")
 	}
 }
+
+// Check refuses a plan that cannot be played as it says, however it was
+// made: a hand-written plan cannot seat a bot above the seat limit, change
+// that limit, or seat an entrant the pool does not have.
+func TestPlanCheck(t *testing.T) {
+	ch, pool := testPool()
+	good, err := NewPlan("s1", 42, 2, ch, pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	limit := SeatMemory()
+	for name, tc := range map[string]struct {
+		edit func(p *Plan)
+		want string // "" is a plan Check takes
+	}{
+		"as drawn":                 {func(p *Plan) {}, ""},
+		"a defender at the limit":  {func(p *Plan) { p.Pool[0].Memory = limit }, ""},
+		"a defender above it":      {func(p *Plan) { p.Pool[1].Memory = limit + 1 }, "Jaguar's memory"},
+		"the challenger above it":  {func(p *Plan) { p.Challenger.Memory = limit + 1 }, "Mine's memory"},
+		"a raised limit":           {func(p *Plan) { p.Limits.MemoryBytes = 2 * limit; p.Pool[0].Memory = 2 * limit }, "seat memory limit"},
+		"a lowered limit":          {func(p *Plan) { p.Limits.MemoryBytes = limit / 2 }, "seat memory limit"},
+		"too few tables":           {func(p *Plan) { p.Table = p.Table[:1] }, "tables of"},
+		"no tables":                {func(p *Plan) { p.Tables, p.Table = 0, nil }, "tables of"},
+		"a table numbered twice":   {func(p *Plan) { p.Table[1].Table = 0 }, "numbered 0"},
+		"a table numbered past X":  {func(p *Plan) { p.Table[1].Table = 2 }, "numbered 2"},
+		"tables out of order":      {func(p *Plan) { p.Table[0], p.Table[1] = p.Table[1], p.Table[0] }, "numbered 1"},
+		"a short table":            {func(p *Plan) { p.Table[1].Seats = p.Table[1].Seats[:Seats-1] }, "chairs"},
+		"a chair past the pool":    {func(p *Plan) { p.Table[0].Seats[(p.Table[0].Challenger()+1)%Seats] = len(p.Pool) }, "of a pool of"},
+		"a chair below -1":         {func(p *Plan) { p.Table[0].Seats[(p.Table[0].Challenger()+1)%Seats] = -2 }, "of a pool of"},
+		"two challengers":          {func(p *Plan) { p.Table[1].Seats[(p.Table[1].Challenger()+1)%Seats] = -1 }, "challenger 2 times"},
+		"no challenger":            {func(p *Plan) { p.Table[1].Seats[p.Table[1].Challenger()] = 0 }, "challenger 0 times"},
+		"an entrant with no name":  {func(p *Plan) { p.Pool[2].Name = "" }, "needs a name"},
+		"two entrants of one name": {func(p *Plan) { p.Pool[2].Name = "Mine" }, "two entrants"},
+	} {
+		var p Plan
+		if err := json.Unmarshal(good.JSON(), &p); err != nil { // a copy: edits must not reach good
+			t.Fatal(err)
+		}
+		tc.edit(&p)
+		err := p.Check()
+		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+			t.Errorf("%s: %v, want %q", name, err, tc.want)
+		}
+	}
+	ch.Memory = limit + 1
+	if _, err := NewPlan("s1", 42, 2, ch, pool); err == nil || !strings.Contains(err.Error(), "Mine's memory") {
+		t.Fatalf("NewPlan drew a plan with the challenger above the limit: %v", err)
+	}
+}

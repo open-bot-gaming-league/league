@@ -166,6 +166,9 @@ func decode(m pubsub.Received) (planMessage, session.Plan, error) {
 	if s := m.Attributes["session"]; s != p.Session {
 		return pm, p, fmt.Errorf("sessionjob: plan message %s is for session %q, its plan for %q", m.ID, s, p.Session)
 	}
+	if err := p.Check(); err != nil { // before any module is fetched
+		return pm, p, fmt.Errorf("sessionjob: plan message %s: %w", m.ID, err)
+	}
 	return pm, p, nil
 }
 

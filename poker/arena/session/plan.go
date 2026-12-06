@@ -84,16 +84,6 @@ func NewPlan(id string, seed uint64, x int, challenger Entrant, pool []Entrant) 
 	if len(pool) == 0 {
 		return Plan{}, fmt.Errorf("session: the pool is empty")
 	}
-	names := map[string]bool{}
-	for _, e := range append([]Entrant{challenger}, pool...) {
-		if e.Name == "" || e.Module == "" {
-			return Plan{}, fmt.Errorf("session: an entrant needs a name and a module sha: %+v", e)
-		}
-		if names[e.Name] {
-			return Plan{}, fmt.Errorf("session: two entrants named %q", e.Name)
-		}
-		names[e.Name] = true
-	}
 	l := Limits().Filled()
 	p := Plan{Session: id, Seed: seed, Runner: league.RunnerVersion(), Tables: x, HandCap: (SessionHands + x - 1) / x,
 		Setup: SetupSeconds, Seconds: TableSeconds, Grace: GraceSeconds,
@@ -111,7 +101,59 @@ func NewPlan(id string, seed uint64, x int, challenger Entrant, pool []Entrant) 
 		}
 		p.Table = append(p.Table, TablePlan{Table: t, Seed: ts, Seats: seats})
 	}
+	if err := p.Check(); err != nil {
+		return Plan{}, err
+	}
 	return p, nil
+}
+
+// Check is whether a plan can be played as it says, however it was made:
+// its tables are the X it names, numbered from 0 in order, each with Seats chairs, one of them the
+// challenger's and the rest the pool's; every entrant has a name of its
+// own and a module; and no entrant's memory is above the plan's seat
+// limit, which is this runner's (SeatMemory), the limit a seat is started
+// within when its entrant names none.
+func (p Plan) Check() error {
+	if len(p.Table) != p.Tables || p.Tables < 1 {
+		return fmt.Errorf("session: the plan has %d tables of %d", len(p.Table), p.Tables)
+	}
+	if m := SeatMemory(); p.Limits.MemoryBytes != m {
+		return fmt.Errorf("session: the plan's seat memory limit is %d bytes, this runner's %d", p.Limits.MemoryBytes, m)
+	}
+	names := map[string]bool{}
+	for _, e := range append([]Entrant{p.Challenger}, p.Pool...) {
+		if e.Name == "" || e.Module == "" {
+			return fmt.Errorf("session: an entrant needs a name and a module sha: %+v", e)
+		}
+		if names[e.Name] {
+			return fmt.Errorf("session: two entrants named %q", e.Name)
+		}
+		names[e.Name] = true
+		if e.Memory > p.Limits.MemoryBytes {
+			return fmt.Errorf("session: %s's memory, %d bytes, is above the plan's seat limit, %d", e.Name, e.Memory, p.Limits.MemoryBytes)
+		}
+	}
+	for i, tp := range p.Table {
+		if tp.Table != i {
+			return fmt.Errorf("session: the plan's table %d is numbered %d", i, tp.Table)
+		}
+		if len(tp.Seats) != Seats {
+			return fmt.Errorf("session: table %d has %d chairs, not %d", tp.Table, len(tp.Seats), Seats)
+		}
+		challengers := 0
+		for c, e := range tp.Seats {
+			switch {
+			case e == -1:
+				challengers++
+			case e < 0 || e >= len(p.Pool):
+				return fmt.Errorf("session: table %d's chair %d seats entrant %d of a pool of %d", tp.Table, c, e, len(p.Pool))
+			}
+		}
+		if challengers != 1 {
+			return fmt.Errorf("session: table %d seats the challenger %d times", tp.Table, challengers)
+		}
+	}
+	return nil
 }
 
 // JSON is the plan as written to plan.json; its SHA-256 is the plan_sha

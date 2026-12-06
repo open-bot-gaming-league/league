@@ -266,6 +266,17 @@ func TestJobHandsBackOnFailure(t *testing.T) {
 	json.Unmarshal(msg, &pm)
 	pm["plan"].(map[string]any)["extra"] = 1
 	unknown, _ := json.Marshal(pm)
+	over := p // a hand-written plan: a defender above the seat limit, signed as queued
+	over.Pool = append([]session.Entrant(nil), p.Pool...)
+	over.Pool[0].Memory = over.Limits.MemoryBytes + 1
+	var om map[string]any
+	json.Unmarshal(msg, &om)
+	om["plan"] = json.RawMessage(over.JSON())
+	overMsg, _ := json.Marshal(om)
+	twice := p // table 0 played twice
+	twice.Tables, twice.Table = 2, []session.TablePlan{p.Table[0], p.Table[0]}
+	om["plan"] = json.RawMessage(twice.JSON())
+	twiceMsg, _ := json.Marshal(om)
 	sha := p.SHA()
 	wrong := "a" + sha[1:] // another sha: its first digit changed
 	if sha[0] == 'a' {
@@ -285,6 +296,8 @@ func TestJobHandsBackOnFailure(t *testing.T) {
 		"session":       {msg, "sess-2", sha, false, "for session"},
 		"unknown field": {unknown, p.Session, sha, false, "unknown field"},
 		"not a plan":    {[]byte("[]"), p.Session, sha, false, "plan message"},
+		"memory":        {overMsg, p.Session, over.SHA(), false, "above the plan's seat limit"},
+		"table twice":   {twiceMsg, p.Session, twice.SHA(), false, "numbered 0"},
 	} {
 		fs := &fakeFiles{local: map[string]string{}, got: map[string]int{}}
 		for k, v := range files.local {
@@ -307,6 +320,9 @@ func TestJobHandsBackOnFailure(t *testing.T) {
 		}
 		if len(pub.msgs) != 0 {
 			t.Fatalf("%s: %d messages published", name, len(pub.msgs))
+		}
+		if (name == "memory" || name == "table twice") && len(fs.got) != 0 { // refused before anything came down
+			t.Fatalf("%s: downloads %v", name, fs.got)
 		}
 	}
 }

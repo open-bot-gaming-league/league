@@ -49,8 +49,8 @@ func Run(ctx context.Context, p Plan, o Options) ([]TableRecord, error) {
 	if o.Every == 0 {
 		o.Every = time.Second
 	}
-	if len(p.Table) != p.Tables || p.Tables < 1 {
-		return nil, fmt.Errorf("session: the plan has %d tables of %d", len(p.Table), p.Tables)
+	if err := p.Check(); err != nil {
+		return nil, err
 	}
 	if err := o.Sink.Plan(p); err != nil {
 		return nil, err
