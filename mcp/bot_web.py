@@ -47,7 +47,7 @@ from bots import Bots, FinalizeQueue, GoBotCheck, Limits, Refused
 from jobs import starter_from_env
 from oauth.store import AuthStore
 from ranked import RankedTables
-from table_web import COOKIE_PATH, ApiError, TableWeb
+from table_web import TABLE_PATH, ApiError, TableWeb
 
 
 def bots_from_env(env: Mapping[str, str], store: AuthStore, public_url: str,
@@ -79,7 +79,7 @@ def bots_from_env(env: Mapping[str, str], store: AuthStore, public_url: str,
 def with_url(table: dict) -> dict:
     """A ranked table as the API shows it: a done one with its page."""
     if "result" in table:
-        return {**table, "url": f"{COOKIE_PATH}/results/{table['result']}"}
+        return {**table, "url": f"{TABLE_PATH}/results/{table['result']}"}
     return table
 
 
@@ -123,15 +123,15 @@ def register_bot_routes(server: MCPServer, web: TableWeb, bots: Bots | None, ran
         if ranked is None:
             raise ApiError(503, "ranked tables are not set up on this server")
         view = await ranked.badges.view(account)
-        view["badges"] = [{**b, "url": f"{COOKIE_PATH}/results/{b['table']}"} for b in view["badges"]]
+        view["badges"] = [{**b, "url": f"{TABLE_PATH}/results/{b['table']}"} for b in view["badges"]]
         return view
 
-    api = f"{COOKIE_PATH}/api/bots"
+    api = f"{TABLE_PATH}/api/bots"
     server.custom_route(f"{api}/submissions", methods=["POST"])(run(create))
     server.custom_route(api + "/submissions/{id}", methods=["GET"])(run(status))
     server.custom_route(api + "/submissions/{id}/finalize", methods=["POST"])(run(finalize))
     server.custom_route(api, methods=["GET"])(run(listing))
-    server.custom_route(f"{COOKIE_PATH}/api/tables", methods=["GET"])(web.api(tables))
-    server.custom_route(f"{COOKIE_PATH}/api/badges", methods=["GET"])(web.api(badges))
+    server.custom_route(f"{TABLE_PATH}/api/tables", methods=["GET"])(web.api(tables))
+    server.custom_route(f"{TABLE_PATH}/api/badges", methods=["GET"])(web.api(badges))
     if bots is not None and isinstance(bots.files, LocalFiles):
         register_upload_routes(server, bots.files)

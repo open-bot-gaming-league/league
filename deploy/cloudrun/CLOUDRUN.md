@@ -426,7 +426,8 @@ and revoked on the page; 20 requests a second). Old watch links (`/table/watch/<
 to `/table/`. It signs in
 through the same OAuth server, as its own client (`obgl-table`,
 redirect `<OBGL_PUBLIC_URL>/table/signin/callback`, registered by the
-server at start). Its cookies are `Secure` when `OBGL_PUBLIC_URL` is
+server at start). Its sign-in cookies are the whole site's (`Path=/`), so
+every page can know who is signed in, and `Secure` when `OBGL_PUBLIC_URL` is
 https. Nothing to create or set beyond "OAuth". Each table's move lock,
 who is at it (the last move, who was seen), which table session each
 account's table is (read from the store once, then kept), each program

@@ -38,16 +38,21 @@ Sign-in. The table is an OAuth client of this same server ("Bot Poker
 table", registered here at start, public, PKCE): /table/signin sends the
 browser through the SDK's /authorize to the sign-in page every connector
 user sees (oauth/web.py), and the callback redeems the code in-process.
-The tokens go in two HttpOnly, SameSite=Lax cookies scoped to /table:
-the access token (1 h) and the refresh token (30 days, rotated through the
-provider when the access token runs out). So a browser and an agent that
-sign in with the same GitHub or Google account are the same owner.
+The tokens go in two HttpOnly, SameSite=Lax cookies for the whole site
+(Path=/): the access token (1 h) and the refresh token (30 days, rotated
+through the provider when the access token runs out). So a browser and an
+agent that sign in with the same GitHub or Google account are the same
+owner, and any page of the site can know who is signed in.
 
-Requests that change anything are POSTs with a JSON body, and refused if
-the browser says they come from another origin: with SameSite=Lax cookies
-that keeps other sites from acting for a signed-in user. A program's
-token is sent by the program itself, never by a browser on its own, so it
-needs no such check; a request carrying one is judged by it alone.
+The browser sends the cookies with every request to the site, but only
+what calls TableWeb.signed_in reads them; the MCP endpoint, the OAuth
+endpoints and the sign-in pages do not. A route that acts for a browser by
+its cookies and changes anything must take its body through
+TableWeb.json_body: a POST with a JSON body, refused if the browser says it
+comes from another origin. With SameSite=Lax cookies that keeps other
+sites from acting for a signed-in user. A program's token is sent by the
+program itself, never by a browser on its own, so it needs no such check;
+a request carrying one is judged by it alone.
 """
 
 from __future__ import annotations
@@ -84,7 +89,13 @@ TABLE_CLIENT_NAME = "Bot Poker table"
 ACCESS_COOKIE = "obgl_table_at"
 REFRESH_COOKIE = "obgl_table_rt"
 SIGNIN_COOKIE = "obgl_table_signin"
-COOKIE_PATH = "/table"
+TABLE_PATH = "/table"
+# The sign-in cookies are the whole site's: any page of the league's knows
+# who is signed in, wherever it is served. Before, they were /table's
+# alone; a browser may still hold those, and they are cleared whenever the
+# tokens are set or cleared (OLD_TOKEN_PATH).
+TOKEN_PATH = "/"
+OLD_TOKEN_PATH = "/table"
 # The longest place sign-in returns a browser to (a table link with its query).
 NEXT_MAX = 2048
 ASSETS = ("table.js", "table.css", "cardmotion.js", "sizing.js")
@@ -129,11 +140,11 @@ def _safe_next(path: str | None) -> str:
     them: no open redirect, no . or .. segment (plain or %-encoded: the
     browser would resolve them off /table/), no control characters, nothing over NEXT_MAX
     characters (it rides in a cookie). Anything else is the table."""
-    if (path and len(path) <= NEXT_MAX and path.startswith(COOKIE_PATH + "/") and not path.startswith("//")
+    if (path and len(path) <= NEXT_MAX and path.startswith(TABLE_PATH + "/") and not path.startswith("//")
             and "\\" not in path and not any(ord(ch) < 0x20 or ord(ch) == 0x7f for ch in path)
             and not {".", ".."} & set(unquote(path.split("?", 1)[0].split("#", 1)[0]).split("/"))):
         return path
-    return COOKIE_PATH + "/"
+    return TABLE_PATH + "/"
 
 
 def _here(request: Request) -> str:
@@ -185,7 +196,7 @@ class TableWeb:
         self.client = client
         self.public_url = public_url.rstrip("/")
         self.resource_url = resource_url
-        self.redirect_uri = self.public_url + COOKIE_PATH + "/signin/callback"
+        self.redirect_uri = self.public_url + TABLE_PATH + "/signin/callback"
         self.secure = self.public_url.startswith("https://")
         self._client_info: OAuthClientInformationFull | None = None
         # What the league's header links to besides the heads-up table: set as those pages are registered.
@@ -212,14 +223,16 @@ class TableWeb:
         return self._client_info
 
     def _set_tokens(self, response: Response, tok: OAuthToken) -> None:
-        common = {"path": COOKIE_PATH, "httponly": True, "samesite": "lax", "secure": self.secure}
+        self._clear_tokens(response, (OLD_TOKEN_PATH,))
+        common = {"path": TOKEN_PATH, "httponly": True, "samesite": "lax", "secure": self.secure}
         response.set_cookie(ACCESS_COOKIE, tok.access_token, max_age=tok.expires_in, **common)
         if tok.refresh_token:
             response.set_cookie(REFRESH_COOKIE, tok.refresh_token, max_age=REFRESH_MAX_AGE, **common)
 
-    def _clear_tokens(self, response: Response) -> None:
-        for name in (ACCESS_COOKIE, REFRESH_COOKIE):
-            response.delete_cookie(name, path=COOKIE_PATH, secure=self.secure, httponly=True, samesite="lax")
+    def _clear_tokens(self, response: Response, paths: tuple[str, ...] = (TOKEN_PATH, OLD_TOKEN_PATH)) -> None:
+        for path in paths:
+            for name in (ACCESS_COOKIE, REFRESH_COOKIE):
+                response.delete_cookie(name, path=path, secure=self.secure, httponly=True, samesite="lax")
 
     async def signed_in(self, request: Request) -> tuple[str | None, OAuthToken | None]:
         """(account, fresh tokens to set or None). The access cookie if it is
@@ -241,7 +254,7 @@ class TableWeb:
         return None, None
 
     def signin_url(self, next_path: str) -> str:
-        return f"{COOKIE_PATH}/signin?{urlencode({'next': next_path})}"
+        return f"{TABLE_PATH}/signin?{urlencode({'next': next_path})}"
 
     async def signin(self, request: Request) -> Response:
         await self.oauth_client()
@@ -262,7 +275,7 @@ class TableWeb:
             SIGNIN_COOKIE,
             _b64({"state": state, "verifier": verifier, "next": next_path}),
             max_age=SIGNIN_TTL,
-            path=COOKIE_PATH + "/signin",
+            path=TABLE_PATH + "/signin",
             httponly=True,
             samesite="lax",
             secure=self.secure,
@@ -294,10 +307,10 @@ class TableWeb:
             return self._signin_failed("That sign-in link was already used.", next_path=pending["next"])
         response = RedirectResponse(pending["next"], status_code=303, headers={"Cache-Control": "no-store"})
         self._set_tokens(response, tok)
-        response.delete_cookie(SIGNIN_COOKIE, path=COOKIE_PATH + "/signin")
+        response.delete_cookie(SIGNIN_COOKIE, path=TABLE_PATH + "/signin")
         return response
 
-    def _signin_failed(self, why: str, next_path: str = COOKIE_PATH + "/") -> Response:
+    def _signin_failed(self, why: str, next_path: str = TABLE_PATH + "/") -> Response:
         again = html.escape(self.signin_url(_safe_next(next_path)))
         return league_page("Sign-in failed", f'<h1>Not signed in</h1><p class="who">{html.escape(why)}</p>'
                                              f'<p class="small"><a href="{again}">Sign in again</a></p>', status=400)
@@ -323,7 +336,7 @@ class TableWeb:
         # under /table/ from /table/watch/<token> too.
         head = b"<head>"
         assert body.count(head) == 1, "the table page has no single <head>"
-        return with_league_header(body.replace(head, head + f'\n<base href="{COOKIE_PATH}/">'.encode(), 1), "hu")
+        return with_league_header(body.replace(head, head + f'\n<base href="{TABLE_PATH}/">'.encode(), 1), "hu")
 
     async def page(self, request: Request) -> Response:
         account, fresh = await self.signed_in(request)
@@ -334,7 +347,7 @@ class TableWeb:
     async def old_watch_link(self, request: Request) -> Response:  # noqa: ARG002
         """/table/watch/<token>, from before one table per login: the table
         itself (the owner's own, after sign-in), whatever the token."""
-        return RedirectResponse(COOKIE_PATH + "/", status_code=303, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+        return RedirectResponse(TABLE_PATH + "/", status_code=303, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
 
     async def results(self, request: Request) -> Response:
         """/table/results/<id>: a ranked table's results page, as the table
@@ -410,7 +423,7 @@ class TableWeb:
             try:
                 account, fresh, party = await self.caller(request)
                 if auth and account is None:
-                    raise ApiError(401, "sign in first", signIn=self.signin_url(COOKIE_PATH + "/"))
+                    raise ApiError(401, "sign in first", signIn=self.signin_url(TABLE_PATH + "/"))
                 if browser_only and party is not None and party.kind != BROWSER:
                     raise ApiError(403, "only the table page can do this, signed in")
                 body = await handler(request, account, party)
@@ -450,8 +463,8 @@ class TableWeb:
 
     async def info(self, request: Request, account: str | None, party: Party | None) -> dict:
         info = await self._call(self.client.info)
-        info["league"] = {"account": await self.who(account), "signIn": self.signin_url(COOKIE_PATH + "/"),
-                          "signOut": COOKIE_PATH + "/signout", "ranked": self.ranked is not None}
+        info["league"] = {"account": await self.who(account), "signIn": self.signin_url(TABLE_PATH + "/"),
+                          "signOut": TABLE_PATH + "/signout", "ranked": self.ranked is not None}
         return info
 
     async def header(self, request: Request) -> Response:
@@ -459,9 +472,9 @@ class TableWeb:
         signed-in browser, and which pages the site has."""
         account, fresh = await self.signed_in(request)
         if account is None:
-            return JSONResponse({"error": "sign in first", "signIn": self.signin_url(COOKIE_PATH + "/")},
+            return JSONResponse({"error": "sign in first", "signIn": self.signin_url(TABLE_PATH + "/")},
                                 status_code=401, headers={"Cache-Control": "no-store"})
-        body = {"account": await self.who(account), "signOut": COOKIE_PATH + "/signout", "nav": dict(self.nav)}
+        body = {"account": await self.who(account), "signOut": TABLE_PATH + "/signout", "nav": dict(self.nav)}
         if self.credits is not None:
             body["credits"] = await self.credits.balance(account)
         return self._finish(JSONResponse(body, headers={"Cache-Control": "no-store"}), fresh)
@@ -577,12 +590,12 @@ def register_table_routes(server: MCPServer, web: TableWeb) -> None:
     # Both spellings answer directly (as /docs does): Starlette's slash
     # redirect would be built from the request scheme, http:// behind
     # Cloud Run's TLS termination.
-    for path in (COOKIE_PATH, COOKIE_PATH + "/"):
+    for path in (TABLE_PATH, TABLE_PATH + "/"):
         server.custom_route(path, methods=["GET"])(web.page)
-    server.custom_route(COOKIE_PATH + "/watch/{token}", methods=["GET"])(web.old_watch_link)
-    server.custom_route(COOKIE_PATH + "/results/{id}", methods=["GET"])(web.results)
-    server.custom_route(COOKIE_PATH + "/signin", methods=["GET"])(web.signin)
-    server.custom_route(COOKIE_PATH + "/signin/callback", methods=["GET"])(web.callback)
+    server.custom_route(TABLE_PATH + "/watch/{token}", methods=["GET"])(web.old_watch_link)
+    server.custom_route(TABLE_PATH + "/results/{id}", methods=["GET"])(web.results)
+    server.custom_route(TABLE_PATH + "/signin", methods=["GET"])(web.signin)
+    server.custom_route(TABLE_PATH + "/signin/callback", methods=["GET"])(web.callback)
 
     async def signout(request: Request) -> Response:
         try:
@@ -590,9 +603,9 @@ def register_table_routes(server: MCPServer, web: TableWeb) -> None:
         except ApiError as e:
             return JSONResponse(e.body, status_code=e.status)
 
-    server.custom_route(COOKIE_PATH + "/signout", methods=["POST"])(signout)
+    server.custom_route(TABLE_PATH + "/signout", methods=["POST"])(signout)
     def _asset(name: str) -> None:
-        @server.custom_route(f"{COOKIE_PATH}/{name}", methods=["GET"])
+        @server.custom_route(f"{TABLE_PATH}/{name}", methods=["GET"])
         async def serve(request: Request) -> Response:  # noqa: ARG001
             return await web.asset(name)
 
@@ -619,10 +632,10 @@ def register_table_routes(server: MCPServer, web: TableWeb) -> None:
         ("POST", "token/revoke"): web.api(web.revoke_token, browser_only=True),
     }
     for (method, name), route in api.items():
-        server.custom_route(f"{COOKIE_PATH}/api/{name}", methods=[method])(route)
+        server.custom_route(f"{TABLE_PATH}/api/{name}", methods=[method])(route)
 
 
-RING_PATH = COOKIE_PATH + "/ring"
+RING_PATH = TABLE_PATH + "/ring"
 SEAT_PREFIX = "seat_"  # a seat code: the ring table's, for one AI's chair (API.md)
 SEAT_CALLS = ("state", "next", "act", "join")  # what a seat code may ask
 

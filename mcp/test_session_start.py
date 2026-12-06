@@ -280,3 +280,19 @@ async def test_the_route_queues_a_plan_on_the_emulator(start_site):
     msg = json.loads(base64.b64decode(m["data"]))
     assert m["attributes"]["session"] == r.json()["session"] == msg["plan"]["session"]
     assert msg["plan"]["challenger"]["name"] == "mybot v1" and sorted(msg["data"][msg["plan"]["challenger"]["data_sha"]]) == sorted(DATA)
+
+
+@pytest.mark.asyncio
+async def test_the_session_pages_see_a_signed_in_coach(start_site):
+    """The sign-in cookies are the whole site's (Path=/): the session pages
+    and their API know the coach, and a browser not signed in is sent to sign in."""
+    with start_site(Published()) as site:
+        async with site.browser(USER_A) as alice:
+            assert {c.path for c in alice.cookies.jar if c.name.startswith("obgl_table_")} == {"/"}
+            for path in ("/table/sessions/", "/table/sessions/some-session"):
+                r = await alice.get(path)
+                assert r.status_code == 200 and r.headers["content-type"].startswith("text/html"), (path, r.status_code)
+            assert (await alice.get("/table/sessions/api/list")).json() == {"sessions": []}
+        async with httpx2.AsyncClient(base_url=site.base, timeout=10) as anon:
+            r = await anon.get("/table/sessions/")
+            assert r.status_code == 303 and r.headers["location"].startswith("/table/signin?")

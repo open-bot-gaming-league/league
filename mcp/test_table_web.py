@@ -421,7 +421,7 @@ async def test_the_browser_stays_signed_in_through_a_refresh_and_signs_out(site_
             old_refresh = browser.cookies.get("obgl_table_rt")
             # The access token runs out (here: is gone): the refresh token signs the
             # browser in again, as the same account, and both cookies rotate.
-            browser.cookies.set("obgl_table_at", "obgl_at_expired", domain="127.0.0.1", path="/table")
+            browser.cookies.set("obgl_table_at", "obgl_at_expired", domain="127.0.0.1", path="/")
             r = await browser.get("/table/api/info")
             assert r.json()["league"]["account"]["name"] == "alice"
             assert "obgl_table_at=" in r.headers.get("set-cookie", "")
@@ -430,9 +430,53 @@ async def test_the_browser_stays_signed_in_through_a_refresh_and_signs_out(site_
             tokens = (browser.cookies.get("obgl_table_at"), browser.cookies.get("obgl_table_rt"))
             assert (await browser.post("/table/signout", json={})).status_code == 200
             assert (await browser.get("/table/api/info")).json()["league"]["account"] is None
-            browser.cookies.set("obgl_table_at", tokens[0], domain="127.0.0.1", path="/table")
-            browser.cookies.set("obgl_table_rt", tokens[1], domain="127.0.0.1", path="/table")
+            browser.cookies.set("obgl_table_at", tokens[0], domain="127.0.0.1", path="/")
+            browser.cookies.set("obgl_table_rt", tokens[1], domain="127.0.0.1", path="/")
             assert (await browser.get("/table/api/info")).json()["league"]["account"] is None
+
+
+
+def _token_cookies(http) -> dict[str, list[str]]:
+    """The sign-in cookies the client holds: name -> the paths it holds them at."""
+    out: dict[str, list[str]] = {}
+    for c in http.cookies.jar:
+        if c.name in ("obgl_table_at", "obgl_table_rt"):
+            out.setdefault(c.name, []).append(c.path)
+    return out
+
+
+@pytest.mark.asyncio
+async def test_the_sign_in_cookies_are_the_whole_sites(site_on, info_table):
+    """Signed in, the browser holds its tokens for the whole site (Path=/),
+    so a page anywhere on it is sent them, not only pages under /table."""
+    with site_on(info_table) as site:
+        async with site.browser(USER_A) as browser:
+            assert _token_cookies(browser) == {"obgl_table_at": ["/"], "obgl_table_rt": ["/"]}
+            sent = browser.build_request("GET", "/docs/").headers.get("cookie", "")
+            assert "obgl_table_at=" in sent and "obgl_table_rt=" in sent
+
+
+@pytest.mark.asyncio
+async def test_a_browser_signed_in_before_keeps_its_sign_in_and_moves_to_the_site(site_on, info_table):
+    """A browser signed in when the cookies were /table's holds them at
+    Path=/table. It stays signed in; the next time its tokens are set (here
+    a refresh) they move to Path=/ and the /table ones are cleared, so it
+    never holds both. Signing out clears both paths."""
+    with site_on(info_table) as site:
+        async with site.browser(USER_A) as browser:
+            at, rt = browser.cookies.get("obgl_table_at"), browser.cookies.get("obgl_table_rt")
+            browser.cookies.clear()
+            browser.cookies.set("obgl_table_at", at, domain="127.0.0.1", path="/table")
+            browser.cookies.set("obgl_table_rt", rt, domain="127.0.0.1", path="/table")
+            assert (await browser.get("/table/api/info")).json()["league"]["account"]["name"] == "alice"
+            browser.cookies.set("obgl_table_at", "obgl_at_expired", domain="127.0.0.1", path="/table")
+            r = await browser.get("/table/api/info")
+            assert r.json()["league"]["account"]["name"] == "alice"
+            assert _token_cookies(browser) == {"obgl_table_at": ["/"], "obgl_table_rt": ["/"]}, r.headers.get_list("set-cookie")
+            assert (await browser.get("/table/api/info")).json()["league"]["account"]["name"] == "alice"
+            browser.cookies.set("obgl_table_rt", "obgl_rt_old", domain="127.0.0.1", path="/table")  # a stray old one
+            assert (await browser.post("/table/signout", json={})).status_code == 200
+            assert _token_cookies(browser) == {}
 
 
 def test_every_file_the_page_imports_is_served():
