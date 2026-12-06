@@ -16,7 +16,9 @@ NAV = ["Sessions", "Six-seat table", "Heads-up table"]
 
 
 def header(page):
-    page.wait_for_function("() => !!document.querySelector('header.league-header .lg-who')", timeout=10000)
+    # Who is signed in, and the stats drawn from the session list: a fetch of its own, which can land later.
+    page.wait_for_function("() => !!document.querySelector('header.league-header .lg-who')"
+                           " && !!document.querySelector('header.league-header #league-latest')", timeout=10000)
     return page.evaluate("""() => { const h = document.querySelector('header.league-header');
   return { first: document.body.firstElementChild === h,
            nav: [...h.querySelectorAll('nav a')].map(a => [a.textContent, a.getAttribute('href'), a.classList.contains('lg-here')]),
