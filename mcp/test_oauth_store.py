@@ -303,14 +303,19 @@ async def test_firestore_reads_expired_as_absent(fs):
     assert not (await fs._db().collection("oauth_refresh").document("old").get()).exists
 
 
-@firestore_only
 @pytest.mark.asyncio
-async def test_firestore_rejects_keys_that_are_not_document_ids(fs):
+async def test_every_store_rejects_keys_that_are_not_document_ids(store):
+    """Firestore's document-id rules hold in every store, so a key from
+    outside that Firestore refuses fails the same way in a test as in prod."""
     for bad in ["", "a/b", ".", "..", "__x__", "k" * 1501]:
-        with pytest.raises(ValueError):
-            await fs.get("clients", bad)
-    await fs.put("accounts", "github:4242", {"ok": True})  # what real keys look like
-    assert await fs.get("accounts", "github:4242") == {"ok": True}
+        for call in (lambda: store.get("clients", bad), lambda: store.put("clients", bad, {}),
+                     lambda: store.delete("clients", bad), lambda: store.take("clients", bad),
+                     lambda: store.update("clients", bad, lambda r: r),
+                     lambda: store.transact([("clients", bad)], lambda got: None)):
+            with pytest.raises(ValueError):
+                await call()
+    await store.put("accounts", "github:4242", {"ok": True})  # what real keys look like
+    assert await store.get("accounts", "github:4242") == {"ok": True}
 
 
 @firestore_only

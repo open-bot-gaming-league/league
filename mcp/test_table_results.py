@@ -126,7 +126,7 @@ async def test_the_page_of_a_table_not_yet_played_says_so(table_url, serve_asgi,
     """A ranked table queued or playing has no results yet: its page says
     it is playing or waiting to (and, waiting, how many play before it), not that
     there is no such table. One that stopped says it did not finish; an
-    id no table has is still no such table."""
+    id no table has, or no record could have, is still no such table."""
     import anyio
     from ranked import RankedTables
 
@@ -149,9 +149,10 @@ async def test_the_page_of_a_table_not_yet_played_says_so(table_url, serve_asgi,
             return e.code, e.read().decode()
 
     with serve_asgi(server.streamable_http_app(), free_port):
-        pages = await anyio.to_thread.run_sync(lambda: [get(f"/table/results/{t}") for t in ids] + [get("/table/results/nope")])
-    (s0, running), (s1, queued), (s2, failed), (s3, nope) = pages
+        pages = await anyio.to_thread.run_sync(lambda: [get(f"/table/results/{t}") for t in ids] + [get("/table/results/nope")] + [get(f"/table/results/{j}") for j in ("__x__", "x" * 1600)])
+    (s0, running), (s1, queued), (s2, failed), (s3, nope), *junk = pages
     assert s0 == 200 and "<h1>Playing now</h1>" in running and "No such table" not in running
     assert s1 == 200 and "<h1>Waiting to play</h1>" in queued and "No such table" not in queued and "One table plays before it." in queued and "waiting its turn" in queued  # the playing one
     assert "Did not finish" in failed and "interrupted" not in failed and s2 == 200  # the reason is the owner's to read
     assert s3 == 404 and "No such table" in nope
+    assert all(s == 404 and "No such table" in t for s, t in junk), junk  # an id no record could have: not found, not a 500

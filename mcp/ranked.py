@@ -63,7 +63,7 @@ import anyio.to_thread
 
 from badges import Badges, BadgeSettings, settings_from_env as badge_settings_from_env
 from bot_files import bot_key
-from oauth.store import AuthStore, Key, Record
+from oauth.store import AuthStore, Key, Record, is_key
 from jobs import JobStarter, kick, taken
 
 log = logging.getLogger("obgl.ranked")
@@ -160,8 +160,9 @@ class RankedTables:
         return await self.view(got["id"])
 
     async def view(self, tid: str) -> dict | None:
-        """A table as its account's list shows it, or None."""
-        table = await self.store.get("ranked-tables", tid)
+        """A table as its account's list shows it, or None. tid may come
+        from a URL: one no record could have names no table."""
+        table = await self.store.get("ranked-tables", tid) if is_key(tid) else None
         return None if table is None else await self._view(tid, table)
 
     async def kick(self) -> None:

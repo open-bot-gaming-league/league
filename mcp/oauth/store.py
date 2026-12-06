@@ -149,21 +149,25 @@ class MemoryStore:
 
     async def get(self, kind: str, key: str) -> Record | None:
         _check_kind(kind)
+        _check_doc_id(key)
         value = self._data[kind].get(key)
         return copy.deepcopy(value) if value is not None else None
 
     async def put(self, kind: str, key: str, value: Record) -> None:
         _check_kind(kind)
+        _check_doc_id(key)
         self._data[kind][key] = copy.deepcopy(value)
         self._changed()
 
     async def delete(self, kind: str, key: str) -> None:
         _check_kind(kind)
+        _check_doc_id(key)
         if self._data[kind].pop(key, None) is not None:
             self._changed()
 
     async def take(self, kind: str, key: str) -> Record | None:
         _check_kind(kind)
+        _check_doc_id(key)
         value = self._data[kind].pop(key, None)
         if value is not None:
             self._changed()
@@ -171,6 +175,7 @@ class MemoryStore:
 
     async def update(self, kind: str, key: str, change: Callable[[Record | None], Record | None]) -> Record | None:
         _check_kind(kind)
+        _check_doc_id(key)
         value = change(copy.deepcopy(self._data[kind].get(key)))
         if value is not None:
             self._data[kind][key] = copy.deepcopy(value)
@@ -179,8 +184,9 @@ class MemoryStore:
 
     async def transact(self, keys: Sequence[Key],
                        change: Callable[[dict[Key, Record | None]], Mapping[Key, Record] | None]) -> Mapping[Key, Record]:
-        for kind, _ in keys:
+        for kind, key in keys:
             _check_kind(kind)
+            _check_doc_id(key)
         writes = _writes(keys, change({(kind, key): copy.deepcopy(self._data[kind].get(key)) for kind, key in keys}))
         if not writes:
             return {}
@@ -436,16 +442,18 @@ def _adc_project() -> str | None:
         return None
 
 
+def is_key(key: str) -> bool:
+    """Whether key can name a record: Firestore's document-id rules, which
+    every store keeps. A key from outside (a request id in a URL) that is
+    not one names no record."""
+    return bool(key) and "/" not in key and key not in (".", "..") \
+        and not (key.startswith("__") and key.endswith("__")) and len(key.encode()) <= 1500
+
+
 def _check_doc_id(key: str) -> None:
-    """Firestore's document-id rules, checked here so a bad key fails with
-    its name instead of as a path error deep in the client."""
-    if (
-        not key
-        or "/" in key
-        or key in (".", "..")
-        or (key.startswith("__") and key.endswith("__"))
-        or len(key.encode()) > 1500
-    ):
+    """A bad key fails here with its name instead of as a path error deep
+    in the Firestore client."""
+    if not is_key(key):
         raise ValueError(f"key {key!r} cannot be a Firestore document id")
 
 

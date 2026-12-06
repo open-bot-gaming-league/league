@@ -253,6 +253,31 @@ async def test_unknown_or_reused_sign_in_request(http):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("rid", [None, "", "a/b", "..", "__x__", "x" * 2000])
+async def test_a_request_id_we_never_made_is_refused_not_a_500(http, rid):
+    """Scanners ask for /login on the bare IP with no request, or junk: each
+    is the expired page (400), never a 500, whatever the store allows as a
+    key (the test store keeps Firestore's document-id rules)."""
+    q = {} if rid is None else {"request": rid}
+    headers = {"Host": "34.110.185.67"}
+    assert (await http.get("/login", params=q, headers=headers)).status_code == 400
+    assert (await http.post("/login/github", data=q, headers=headers)).status_code == 400
+    assert (await http.post("/login/cancel", data=q, headers=headers)).status_code == 400
+    r = await http.get("/login/github/callback", params={"code": "c", **({} if rid is None else {"state": rid})},
+                       headers=headers)
+    assert 400 <= r.status_code < 500, r.status_code
+    cid = {} if rid is None else {"client_id": rid}
+    r = await http.get("/authorize", params={**cid, "response_type": "code", "redirect_uri": "https://x.example/cb",
+                                             "code_challenge": "c" * 43, "code_challenge_method": "S256"},
+                       headers=headers)
+    assert 400 <= r.status_code < 500, r.status_code
+    r = await http.post("/token", data={**cid, "grant_type": "authorization_code", "code": rid or "c",
+                                        "code_verifier": "v" * 43, "redirect_uri": "https://x.example/cb"},
+                        headers=headers)
+    assert 400 <= r.status_code < 500, r.status_code
+
+
+@pytest.mark.asyncio
 async def test_guest_sign_in_is_gone(http):
     client = await ot.register(http, BASE)
     _, challenge = ot.pkce_pair()

@@ -51,7 +51,7 @@ from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 
 from .allowlist import Allowlist, AllowlistUnavailable
 from .idp import UpstreamError, UpstreamIdP
-from .store import AuthStore
+from .store import AuthStore, is_key
 
 PENDING_TTL = 10 * 60
 CODE_TTL = 5 * 60
@@ -137,7 +137,7 @@ class LeagueOAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, Re
     # ---- clients (dynamic client registration) ---------------------------
 
     async def get_client(self, client_id: str) -> OAuthClientInformationFull | None:
-        record = await self.store.get("clients", client_id)
+        record = await self.store.get("clients", client_id) if is_key(client_id) else None
         return OAuthClientInformationFull.model_validate(record) if record else None
 
     async def register_client(self, client_info: OAuthClientInformationFull) -> None:
@@ -172,7 +172,8 @@ class LeagueOAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, Re
         return f"{self.issuer_url}/login?request={request_id}"
 
     async def _pending(self, request_id: str, *, take: bool) -> dict:
-        record = await (self.store.take if take else self.store.get)("pending", request_id)
+        # The id comes from the browser: one no record could have is unknown, not an error.
+        record = await (self.store.take if take else self.store.get)("pending", request_id) if is_key(request_id) else None
         if record is None:
             raise SignInError("unknown or already used sign-in request")
         if record["expires_at"] < self.clock():
