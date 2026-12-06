@@ -1,8 +1,10 @@
 package session
 
 import (
+	"bytes"
 	"context"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -150,7 +152,7 @@ func TestLoadModuleCompilesEachModuleOnce(t *testing.T) {
 	}
 	n := 0
 	old := compiled
-	compiled = &programCache{compile: func(w []byte) (*arena.Program, error) { n++; return arena.Compile(w) }, by: map[string]*arena.Program{}}
+	compiled = &programCache{load: func(w, native []byte) (*arena.Program, error, error) { n++; return arena.LoadNative(w, native) }, by: map[string]cached{}}
 	defer func() { compiled = old }()
 	var ms []*Module
 	for _, animal := range []string{"badger", "jaguar"} {
@@ -182,5 +184,86 @@ func TestLoadModuleCompilesEachModuleOnce(t *testing.T) {
 	}
 	if n != 3 {
 		t.Fatalf("%d compiles: the bad module should be tried each time", n)
+	}
+}
+
+// LoadHouse loads a module from its artifact in the directory it is given;
+// one whose artifact cannot be used is compiled, and the log says why; with
+// no artifact it is compiled and nothing is logged. LoadModule and Load
+// never read an artifact: not one beside the .wasm, not one in any
+// directory.
+func TestLoadHouseUsesItsArtifacts(t *testing.T) {
+	wasm, err := Build("../guests/tgen")
+	if err != nil {
+		t.Fatal(err)
+	}
+	native, err := arena.Precompile(wasm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var logged strings.Builder
+	log.SetOutput(&logged)
+	defer log.SetOutput(os.Stderr)
+	old := compiled
+	defer func() { compiled = old }()
+	changed := append(bytes.Clone(native[:len(native)-1]), native[len(native)-1]^1)
+	for _, c := range []struct {
+		name        string
+		inDir       []byte // the artifact in the house directory (nil: none)
+		beside      []byte // a file beside the .wasm, path.native (nil: none)
+		house       bool   // LoadHouse; else LoadModule
+		precompiled bool
+		log         string
+	}{
+		{"its artifact", native, nil, true, true, ""},
+		{"no artifact", nil, nil, true, false, ""},
+		{"a changed artifact", changed, nil, true, false, "A: its native artifact was not used, so it was compiled: its machine code's sha256"},
+		{"another module's artifact", []byte("obgl-native 1\nmodule 00\n\nx"), nil, true, false, "A: its native artifact was not used, so it was compiled: its header"},
+		{"LoadHouse ignores a file beside the wasm", nil, native, true, false, ""},
+		{"LoadModule ignores a file beside the wasm", nil, native, false, false, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			compiled = &programCache{load: arena.LoadNative, by: map[string]cached{}}
+			logged.Reset()
+			path := filepath.Join(t.TempDir(), "tgen.wasm")
+			dir := t.TempDir()
+			if err := os.WriteFile(path, wasm, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if c.inDir != nil {
+				if err := os.WriteFile(filepath.Join(dir, NativeName(wasm)), c.inDir, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if c.beside != nil {
+				if err := os.WriteFile(path+".native", c.beside, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			spec := "A=" + path + "@../guests/tgen/animals/badger"
+			var m *Module
+			if c.house {
+				m, err = LoadHouse(spec, dir)
+			} else {
+				m, err = LoadModule(spec)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if m.Precompiled != c.precompiled {
+				t.Fatalf("precompiled %v", m.Precompiled)
+			}
+			if got := logged.String(); c.log == "" && got != "" || !strings.Contains(got, c.log) {
+				t.Fatalf("logged %q, want %q", got, c.log)
+			}
+			b, err := m.Start()
+			if err != nil || b.Fault() != nil {
+				t.Fatalf("%v %v", err, b.Fault())
+			}
+			b.Close()
+		})
+	}
+	if _, err := LoadHouse("A=x.wasm", ""); err == nil {
+		t.Fatal("LoadHouse with no directory")
 	}
 }

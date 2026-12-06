@@ -1,8 +1,10 @@
 package session
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,57 +14,94 @@ import (
 )
 
 // Module is a bot compiled once, to seat as often as a session or a ring
-// table needs it: its name, its shas, and its data.
+// table needs it: its name, its shas, and its data. Precompiled says its
+// program came from its native artifact (see LoadHouse) rather than a compile.
 type Module struct {
 	Entrant
-	prog *arena.Program
-	data fs.FS
+	Precompiled bool
+	prog        *arena.Program
+	data        fs.FS
 }
 
 // compiled is every module compiled in this process, by its sha: bots
 // that share a module (the animals share tgen's, each with its own data)
 // compile it once. A Program starts any number of bots, concurrently.
-var compiled = &programCache{compile: arena.Compile, by: map[string]*arena.Program{}}
+var compiled = &programCache{load: arena.LoadNative, by: map[string]cached{}}
 
 type programCache struct {
-	mu      sync.Mutex
-	compile func([]byte) (*arena.Program, error)
-	by      map[string]*arena.Program
+	mu   sync.Mutex
+	load func(wasm, native []byte) (p *arena.Program, stale, err error)
+	by   map[string]cached
 }
 
-// get is the module with sha compiled, compiling wasm if it is the first;
-// a module that fails to compile is not kept, so it fails again.
-func (c *programCache) get(sha string, wasm []byte) (*arena.Program, error) {
+type cached struct {
+	prog        *arena.Program
+	precompiled bool
+}
+
+// get is the module with sha, loaded from wasm (and native, its artifact,
+// if it has one) if it is the first; a module that fails to compile is not
+// kept, so it fails again. An artifact that cannot be used is logged, with
+// why, and the module is compiled instead.
+func (c *programCache) get(name, sha string, wasm, native []byte) (cached, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if p := c.by[sha]; p != nil {
+	if p, ok := c.by[sha]; ok {
 		return p, nil
 	}
-	p, err := c.compile(wasm)
-	if err != nil {
-		return nil, err
+	p, stale, err := c.load(wasm, native)
+	if stale != nil {
+		log.Printf("session: %s: its native artifact was not used, so it was compiled: %v", name, stale)
 	}
-	c.by[sha] = p
-	return p, nil
+	if err != nil {
+		return cached{}, err
+	}
+	got := cached{prog: p, precompiled: native != nil && stale == nil}
+	c.by[sha] = got
+	return got, nil
 }
 
 // LoadModule reads a bot given as Name=path or Name=path@datadir: path is
 // a ring module's .wasm file or a Go bot's package directory (built here
-// as a ring module); datadir, if given, is the bot's data.
+// as a ring module); datadir, if given, is the bot's data. It compiles the
+// module (see LoadHouse for the house bots' precompiled ones).
 func LoadModule(spec string) (*Module, error) {
+	return loadSpec(spec, "")
+}
+
+// LoadHouse is LoadModule for the house bots, whose modules the image
+// compiled when it was built (ringtable precompile): a module with its
+// artifact in nativeDir, as nativeDir/<module sha>.native, loads from that
+// instead of compiling. Loading an artifact runs its machine code as it
+// is, so nativeDir must be a directory the image owns, never one a coach's
+// files can reach. An artifact that cannot be used is logged, and the
+// module compiled.
+func LoadHouse(spec, nativeDir string) (*Module, error) {
+	if nativeDir == "" {
+		return nil, fmt.Errorf("session: LoadHouse with no directory of artifacts")
+	}
+	return loadSpec(spec, nativeDir)
+}
+
+func loadSpec(spec, nativeDir string) (*Module, error) {
 	name, path, ok := strings.Cut(spec, "=")
 	if !ok || name == "" || path == "" {
 		return nil, fmt.Errorf("session: %q is not Name=path or Name=path@datadir", spec)
 	}
 	path, dataDir, _ := strings.Cut(path, "@")
-	return Load(name, path, dataDir)
+	return load(name, path, dataDir, nativeDir)
 }
 
 // Load is LoadModule's bot given in parts: its name, the path of its
 // module (a .wasm file, or a Go bot's package directory), and its data
-// directory, if it has one ("" if not).
+// directory, if it has one ("" if not). It compiles the module: a file
+// beside it is never read as its machine code.
 func Load(name, path, dataDir string) (*Module, error) {
-	var wasm []byte
+	return load(name, path, dataDir, "")
+}
+
+func load(name, path, dataDir, nativeDir string) (*Module, error) {
+	var wasm, native []byte
 	var err error
 	if strings.HasSuffix(path, ".wasm") {
 		wasm, err = os.ReadFile(path)
@@ -73,9 +112,16 @@ func Load(name, path, dataDir string) (*Module, error) {
 		return nil, fmt.Errorf("session: %s: %w", name, err)
 	}
 	m := &Module{Entrant: Entrant{Name: name, Module: ModuleSHA(wasm)}}
-	if m.prog, err = compiled.get(m.Module, wasm); err != nil {
+	if nativeDir != "" {
+		if native, err = readNative(filepath.Join(nativeDir, m.Module+".native")); err != nil {
+			return nil, fmt.Errorf("session: %s: %w", name, err)
+		}
+	}
+	c, err := compiled.get(name, m.Module, wasm, native)
+	if err != nil {
 		return nil, fmt.Errorf("session: %s: %w", name, err)
 	}
+	m.prog, m.Precompiled = c.prog, c.precompiled
 	if dataDir != "" {
 		files, err := dataFiles(dataDir)
 		if err == nil {
@@ -87,6 +133,20 @@ func Load(name, path, dataDir string) (*Module, error) {
 		m.data = files
 	}
 	return m, nil
+}
+
+// NativeName is the file a module's artifact has in a directory of them:
+// its module sha (ModuleSHA) and ".native".
+func NativeName(wasm []byte) string { return ModuleSHA(wasm) + ".native" }
+
+// readNative is an artifact file's bytes; no file is no artifact (nil),
+// not an error.
+func readNative(path string) ([]byte, error) {
+	b, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	return b, err
 }
 
 // dataFiles lists a data directory's files once, as the mount a seat is
