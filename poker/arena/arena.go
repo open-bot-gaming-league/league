@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/bytecodealliance/wasmtime-go/v51"
@@ -15,6 +16,16 @@ import (
 // tick is how often the wall-clock deadlines are checked: wasmtime's epoch
 // advances once a tick, and a deadline is a count of ticks.
 const tick = 10 * time.Millisecond
+
+// The epoch counts whole ticks of wall-clock time since epochStart. The
+// ticker raises it to that count, catching up after a stall, and never
+// past it, so the epoch reaches k no sooner than k ticks after epochStart.
+// epochSeen follows the engine's epoch, raised after it, so it is never
+// above it.
+var (
+	epochStart = time.Now()
+	epochSeen  atomic.Uint64
+)
 
 // runtime is the one wasmtime engine and WASI linker every bot shares.
 type runtime struct {
@@ -40,15 +51,37 @@ var shared = sync.OnceValues(func() (*runtime, error) {
 	}
 	go func() {
 		for range time.Tick(tick) {
-			e.IncrementEpoch()
+			for want := uint64(time.Since(epochStart) / tick); epochSeen.Load() < want; {
+				e.IncrementEpoch()
+				epochSeen.Add(1)
+			}
 		}
 	}()
 	return &runtime{engine: e, linker: l}, nil
 })
 
-// ticks is a deadline of d as epoch ticks, rounded up, plus one for the
-// tick in progress.
-func ticks(d time.Duration) uint64 { return uint64((d+tick-1)/tick) + 1 }
+// deadline is d after from (no later than now), as epoch ticks from the
+// engine's epoch, for Store.SetEpochDeadline: the engine reaches it no
+// sooner than d after from, and about a tick later at most, unless the
+// ticker stalls.
+//
+// Counting ticks from the engine's epoch, as d's ticks plus one, could
+// stop a bot early: a tick the ticker had yet to deliver, under load,
+// counted as a whole tick passed (a 100 ms deadline stopped at 98 ms).
+func deadline(from time.Time, d time.Duration) uint64 {
+	return deadlineTicks(from.Sub(epochStart), d, epochSeen.Load())
+}
+
+// deadlineTicks is the ticks to wait, from an epoch of at least seen, until
+// the epoch reaches its first count at or past from+d (from and the
+// result's wall times measured since epochStart).
+func deadlineTicks(from, d time.Duration, seen uint64) uint64 {
+	at := uint64((from + d + tick - 1) / tick)
+	if at <= seen {
+		return 1
+	}
+	return at - seen
+}
 
 // Program is a compiled bot module, checked against the ABI. One Program
 // starts any number of Bots, concurrently.

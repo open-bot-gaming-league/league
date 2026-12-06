@@ -168,7 +168,7 @@ func (b *Bot) start(rt *runtime, p *Program, ring, abiOnly bool) {
 		b.die(0, 0, FaultHost, err.Error())
 		return
 	}
-	b.store.SetEpochDeadline(ticks(b.lim.StartTimeout))
+	b.store.SetEpochDeadline(deadline(time.Now(), b.lim.StartTimeout))
 	defer func() { box.spent = box.fuelSpent() }()
 	inst, err := rt.linker.Instantiate(b.store, p.module)
 	if err != nil {
@@ -275,9 +275,9 @@ func (b *Bot) ask(s sdk.State) (a sdk.Action, err error) {
 		b.die(b.rep.Decisions, s.Hand, FaultHost, err.Error())
 		return a, nil
 	}
-	b.store.SetEpochDeadline(ticks(b.lim.DecisionTimeout))
-	box.rand = s.Rand
 	t := time.Now()
+	b.store.SetEpochDeadline(deadline(t, b.lim.DecisionTimeout))
+	box.rand = s.Rand
 	r, callErr := b.call(int32(n))
 	box.rand = nil
 	b.rep.DecisionTime += time.Since(t)
