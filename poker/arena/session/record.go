@@ -63,6 +63,7 @@ type EntryRecord struct {
 	Chair      int    `json:"chair"`
 	Name       string `json:"name"`
 	Module     string `json:"module_sha"`
+	Data       string `json:"data_sha,omitempty"` // its Entrant's data sha: with module_sha, the bot that sat
 	Challenger bool   `json:"challenger,omitempty"`
 	From       int    `json:"from"`
 	To         int    `json:"to"` // less than from if it never played a hand

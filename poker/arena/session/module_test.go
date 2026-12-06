@@ -113,6 +113,7 @@ func TestRunOnWasmBots(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	withData := 0
 	for i, r := range recs {
 		if r.Stop != "cap" || r.Hands != 20 || len(r.Entries) != 6 || len(s.lines[i]) != 20 {
 			t.Fatalf("table %d: %s after %d hands, %d entries", i, r.Stop, r.Hands, len(r.Entries))
@@ -122,11 +123,17 @@ func TestRunOnWasmBots(t *testing.T) {
 			if x := p.Table[i].Seats[c]; x >= 0 {
 				want = p.Pool[x]
 			}
-			if e.Name != want.Name || e.Module != want.Module || e.Decisions == 0 || e.Fuel == 0 || e.Fault != "" ||
+			if e.Name != want.Name || e.Module != want.Module || e.Data != want.Data || e.Decisions == 0 || e.Fuel == 0 || e.Fault != "" ||
 				!strings.HasPrefix(s.lines[i][0].Seats[c].Name, want.Name) {
 				t.Fatalf("table %d chair %d: %+v, planned %s", i, c, e, want.Name)
 			}
+			if e.Data != "" {
+				withData++
+			}
 		}
+	}
+	if withData == 0 {
+		t.Fatal("no entry had data: the data sha went unchecked")
 	}
 }
 
