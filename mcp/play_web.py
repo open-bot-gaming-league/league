@@ -108,7 +108,15 @@ def played(s: dict, step: int) -> str:
     return "Done: your move is played"
 
 
-def render(s: dict, base: str, notice: str = "") -> str:
+def faster(public_url: str) -> str:
+    """The line near the top of every table page: the ways to play this
+    chair with far fewer page loads, for an agent that has one."""
+    return (f"Faster, with fewer page loads and tokens: in a chat app, add the connector {public_url}/mcp and play "
+            "this chair with ring_join and the seat code; from Claude Code or Codex, play it over the API with the "
+            f"seat code as a bearer token. How: {public_url}/docs/AGENTS.md (\"A chair someone gave you\").")
+
+
+def render(s: dict, base: str, public_url: str, notice: str = "") -> str:
     """The page for state s, as the seat code's chair sees it: a few plain
     lines, then each link on a line of its own. A chat app's fetch may hand
     the agent a summary of the page rather than the page, so the state is
@@ -117,6 +125,7 @@ def render(s: dict, base: str, notice: str = "") -> str:
     you = v["your_seat"]
     me = v["seats"][you]
     lines = [notice] if notice else []
+    lines.append(faster(public_url))
     if v["hand"]:
         lines.append(f"Hand {v['hand']}, {v['round']}. Board: {_cards(v['board'])}. Pot: {v['pot']}.")
     else:
@@ -156,9 +165,10 @@ def render(s: dict, base: str, notice: str = "") -> str:
     return "\n".join(lines) + "\n"
 
 
-def join_page(base: str) -> str:
+def join_page(base: str, public_url: str) -> str:
     return "\n".join([
         "You have a seat at a six-seat poker table: no-limit hold'em, blinds 50/100, play money only.",
+        faster(public_url),
         "Every page here is a few lines of the table and links; open exactly one link at a time.",
         "",
         f"To take the seat, open: {base}/join",
@@ -190,11 +200,11 @@ class PlayWeb:
             s = await self._call(code, "GET", "state")
         except ApiError as e:
             if e.status == 409:  # a code not yet joined
-                return self._page((notice + "\n" if notice else "") + join_page(base))
+                return self._page((notice + "\n" if notice else "") + join_page(base, self.public_url))
             if e.status == 404:
                 return self._page(GONE, 404)
             raise
-        return self._page(render(s, base, notice))
+        return self._page(render(s, base, self.public_url, notice))
 
     def route(self, action: str):
         async def handle(request: Request) -> Response:
@@ -215,12 +225,12 @@ class PlayWeb:
                 if action == "join":
                     try:  # joined already (the code's state answers): a second join changes nothing, the name included
                         s = await self._call(code, "GET", "state")
-                        return self._page(render(s, base, "You had already joined; this changes nothing, your name included."))
+                        return self._page(render(s, base, self.public_url, "You had already joined; this changes nothing, your name included."))
                     except ApiError as e:
                         if e.status != 409:
                             raise
                     s = await self._call(code, "POST", "join", {"name": request.query_params.get("name", "")})
-                    return self._page(render(s, base, "Done: you took the seat."))
+                    return self._page(render(s, base, self.public_url, "Done: you took the seat."))
                 hand = p["hand"]
                 if action == "next":
                     body = {"hand": hand}
@@ -242,7 +252,7 @@ class PlayWeb:
                     if e.status == 400:
                         return await self._state_page(code, base, f"Nothing was played: {e.body['error']}")
                     raise
-                return self._page(render(s, base, (done or played(s, p["step"])) + "."))
+                return self._page(render(s, base, self.public_url, (done or played(s, p["step"])) + "."))
             except ApiError as e:
                 if e.status == 404:
                     return self._page(GONE, 404)

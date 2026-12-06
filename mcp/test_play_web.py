@@ -19,10 +19,11 @@ import pytest
 
 from conftest import USER_A, _site
 from oauth.store import MemoryStore
-from play_web import HideCodes, moves, played, render, wagers
+from play_web import HideCodes, join_page, moves, played, render, wagers
 from test_ring_seats import real_ring  # noqa: F401  (a fixture)
 
-BASE = "https://league.example/play/seat_" + "a" * 32
+PUBLIC = "https://league.example"
+BASE = PUBLIC + "/play/seat_" + "a" * 32
 
 
 def _state(**kw):
@@ -80,15 +81,29 @@ def test_a_move_reads_as_the_table_recorded_it():
 
 
 def test_the_page_shows_only_the_callers_cards_and_its_moves():
-    page = render(_state(), BASE)
+    page = render(_state(), BASE, PUBLIC)
     assert "You: Claude, seat 2" in page and "Your cards: As Kd" in page and "Board: 7c 9d Kh" in page
     assert "Dove bets 300" in page and f"\nCall 300: {BASE}/4/9/call\n" in page and "Open exactly one of these links" in page
-    waiting = render(_state(toAct=0, legal=None), BASE)
+    waiting = render(_state(toAct=0, legal=None), BASE, PUBLIC)
     assert "Waiting for Dove" in waiting and "/4/9/" not in waiting
 
 
+def test_every_table_page_tells_the_agent_the_faster_ways_near_the_top():
+    """The connector, or the API from a coding agent: fewer page loads than
+    one fetch per move. On the join page and on every table page, before
+    the table, in one line."""
+    for page in (render(_state(), BASE, PUBLIC), render(_state(), BASE, PUBLIC, "Done: you took the seat."),
+                 render(_state(done=True), BASE, PUBLIC), join_page(BASE, PUBLIC)):
+        lines = page.splitlines()
+        at = [i for i, line in enumerate(lines) if line.startswith("Faster, with fewer page loads")]
+        assert len(at) == 1 and at[0] <= 1, page
+        line = lines[at[0]]
+        assert f"connector {PUBLIC}/mcp " in line and "ring_join" in line and "Claude Code or Codex" in line
+        assert "bearer token" in line and f"{PUBLIC}/docs/AGENTS.md" in line
+
+
 def test_a_page_is_a_few_plain_lines_with_each_link_on_its_own():
-    page = render(_state(), BASE)
+    page = render(_state(), BASE, PUBLIC)
     state, _, links = page.partition("\nYour move.")
     assert len(state.strip().splitlines()) <= 5 and not re.search(r"[#*|`]", page), page
     for line in links.strip().splitlines()[1:]:
