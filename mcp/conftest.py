@@ -131,10 +131,11 @@ def run_server():
 
 class Site:
     """Our server with a fake GitHub; `browser(user)` and `agent(user)`
-    sign in as that GitHub user."""
+    sign in as that GitHub user. wiring: what the test's bots maker gave
+    the server (a Wiring), if any."""
 
-    def __init__(self, base, fake):
-        self.base, self.fake = base, fake
+    def __init__(self, base, fake, wiring=None):
+        self.base, self.fake, self.wiring = base, fake, wiring
 
     @asynccontextmanager
     async def browser(self, user):
@@ -154,12 +155,12 @@ class Wiring:
     """What a test's `bots(base, store)` maker may give the server: its
     bot submissions, and the ranked tables they queue, with the runner
     that plays them in the server (jobs.with_runner) if any, and where it
-    queues sessions (session_queue.SessionQueue) if anywhere."""
+    starts sessions (session_start.SessionStarter) if anywhere."""
 
     bots: object
     ranked: object = None
     runner: object = None
-    session_queue: object = None
+    session_starter: object = None
 
 
 def league_app(base, idp_base, store, bots=None, table_url=None):
@@ -179,7 +180,7 @@ def league_app(base, idp_base, store, bots=None, table_url=None):
     made = bots(base, store) if bots else None
     wiring = made if isinstance(made, Wiring) else Wiring(made)
     app = server_module.build_server(table_url, config, wiring.bots, wiring.ranked,
-                                     session_queue=wiring.session_queue).streamable_http_app()
+                                     session_starter=wiring.session_starter).streamable_http_app()
     if wiring.runner is not None:
         with_runner(app, wiring.runner)
     if wiring.bots is not None and wiring.bots.queue.starter is None:
@@ -200,10 +201,16 @@ def _site_store(kind):
 @contextmanager
 def _site(serve_asgi, port, store, bots=None, table_url=None):
     fake = ot.FakeIdP(USER_A)
+    made = []
+
+    def kept(base, store):
+        made.append(bots(base, store))
+        return made[-1]
     with serve_asgi(fake.app) as idp_base:
         base = f"http://127.0.0.1:{port}"
-        with serve_asgi(league_app(base, idp_base, store, bots, table_url), port):
-            yield Site(base, fake)
+        with serve_asgi(league_app(base, idp_base, store, kept if bots else None, table_url), port):
+            wiring = made[0] if made and isinstance(made[0], Wiring) else Wiring(made[0]) if made else None
+            yield Site(base, fake, wiring)
 
 
 @pytest.fixture(params=["memory", "firestore"])

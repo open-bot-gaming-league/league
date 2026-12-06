@@ -13,6 +13,10 @@ An account's sessions are those whose plan names it as owner.
     GET /table/sessions/<id>                one session: live while it plays, then its report
     GET /table/sessions/static/<file>       the pages' files
     GET /table/sessions/api/list            {sessions: [row, ...] newest first}
+    POST /table/sessions/api/new            {bot, version?} -> {session, state, tables, url}: start a
+                                            session for one of the account's bots (session_start.py),
+                                            where sessions are queued here; 400 for one refused,
+                                            403 from another origin, 415 for a body that is not JSON
     GET /table/sessions/api/s/<id>          {session, log}: plan, tables' latest records, result, state
     GET /table/sessions/api/s/<id>/stats    the report's boards (session_dir.Boards)
     GET /table/sessions/api/s/<id>/hands.jsonl.gz   its hand logs, for download (410 once deleted)
@@ -20,6 +24,7 @@ An account's sessions are those whose plan names it as owner.
 
 from __future__ import annotations
 
+import inspect
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
@@ -28,6 +33,8 @@ from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 
 from session_dir import run_log
+from session_queue import QueueError
+from session_start import SessionStarter
 from session_store import Expired, SessionStore
 from table_web import _PAGE_HEADERS, COOKIE_PATH, ApiError, TableWeb, _here
 from tables import BROWSER
@@ -38,8 +45,10 @@ FILES = ("sessions.js", "sessions.css")
 
 
 class SessionWeb:
-    def __init__(self, web: TableWeb, sessions: SessionStore) -> None:
-        self.web, self.dir = web, sessions
+    def __init__(self, web: TableWeb, sessions: SessionStore, starter: SessionStarter | None = None) -> None:
+        """starter: where a session is started (session_start.py); None:
+        sessions are only read here, and api/new is not served."""
+        self.web, self.dir, self.starter = web, sessions, starter
 
     def _page(self, name: str) -> Callable[[Request], Awaitable[Response]]:
         async def page(request: Request) -> Response:
@@ -104,7 +113,16 @@ class SessionWeb:
                     **headers, "Content-Disposition": f'attachment; filename="{sid}-hands.jsonl.gz"'})
         return self.web._finish(response, fresh)
 
-    def api(self, handler: Callable[[str, Request], dict]) -> Callable[[Request], Awaitable[Response]]:
+    async def new(self, account: str, request: Request) -> dict:
+        """Start a session for one of the account's bots: {bot, version?}."""
+        body = await self.web.json_body(request)  # same origin, JSON, an object: as every browser POST
+        try:
+            started = await self.starter.start(account, body.get("bot"), body.get("version"))
+        except QueueError as e:
+            raise ApiError(getattr(e, "status", 400), str(e)) from None
+        return {**started, "url": f"{SESSIONS_PATH}/{started['session']}"}
+
+    def api(self, handler: Callable[[str, Request], dict | Awaitable[dict]]) -> Callable[[Request], Awaitable[Response]]:
         async def route(request: Request) -> Response:
             fresh, headers = None, {"Cache-Control": "no-store"}
             try:
@@ -113,7 +131,10 @@ class SessionWeb:
                     raise ApiError(401, "sign in first", signIn=self.web.signin_url(SESSIONS_PATH + "/"))
                 if party is None or party.kind != BROWSER:
                     raise ApiError(403, "the session pages are for the browser, signed in")
-                result = await anyio.to_thread.run_sync(lambda: handler(account, request))
+                if inspect.iscoroutinefunction(handler):
+                    result = await handler(account, request)
+                else:
+                    result = await anyio.to_thread.run_sync(lambda: handler(account, request))
                 response = JSONResponse(result, headers=headers)
             except ApiError as e:
                 response = JSONResponse(e.body, status_code=e.status, headers={**headers, **e.headers})
@@ -126,6 +147,8 @@ def register_session_routes(server, sessions: SessionWeb) -> None:
     """The session pages' routes: the API and files before the page of one session."""
     sessions.web.nav["sessions"] = True
     server.custom_route(SESSIONS_PATH + "/api/list", methods=["GET"])(sessions.api(sessions.list))
+    if sessions.starter is not None:
+        server.custom_route(SESSIONS_PATH + "/api/new", methods=["POST"])(sessions.api(sessions.new))
     server.custom_route(SESSIONS_PATH + "/api/s/{id}", methods=["GET"])(sessions.api(sessions.one))
     server.custom_route(SESSIONS_PATH + "/api/s/{id}/stats", methods=["GET"])(sessions.api(sessions.stats))
     server.custom_route(SESSIONS_PATH + "/api/s/{id}/hands.jsonl.gz", methods=["GET"])(sessions.hands)

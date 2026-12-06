@@ -1,0 +1,162 @@
+"""session_start.py: a signed-in coach starts a session for one of their bots.
+
+The coach names a bot of theirs (and a version, else the newest). The
+server makes it the session's challenger, against defenders drawn from the
+house pool, and queues the session (session_queue.SessionQueue.add), which
+starts the session job. The browser and the coach's agent start one the
+same way:
+
+    POST /table/sessions/api/new   {"bot": name, "version": n (optional)}
+                                   -> {session, state, tables, url}
+    MCP tool start_session(bot, version=None)
+
+A bot must be one that plays at a six-seat table (ABI version 2): a
+heads-up bot is refused, with why, and so is one whose ABI the league
+cannot confirm. A version filed before versions recorded their ABI is
+checked now, and its ABI filed (bots.Bots.abi).
+
+The challenger's module and data are where the bots' bucket keeps them,
+one object per sha256 (bot_files.bot_key). The house pool is a JSON file in
+the image ($OBGL_SESSION_POOL):
+
+    {"bots": [{"name", "module", "data" (optional), "peak_bytes"}, ...]}
+
+module and data are paths relative to the file's folder (a wasm module,
+a data folder). The server hashes them when it starts. The deploy stages
+each file in the bots' bucket at house/<sha256>, where the job fetches it:
+`python mcp/session_start.py pool` lists each one as "<file> gs://<bucket>/house/<sha256>".
+peak_bytes is the most wasm memory each bot has been seen to use. A
+defender's memory is reserved from it, and the job's memory then decides
+how many tables a session plays (session.Tables). A bot without one
+reserves the whole seat limit, so a pool with no peaks fits no table in
+the job, and every session is refused.
+
+The env (session_starter_from_env): OBGL_SESSION_PLANS_TOPIC turns it on
+(session_queue.queue_from_env), and then the bots must be in a bucket
+(OBGL_BOT_STORE=gcs:<bucket>) and OBGL_SESSION_POOL must name the pool.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import sys
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+
+from bot_files import bot_key
+from bots import HEADS_UP, HEADS_UP_NOTE, RING, Bots
+from session_queue import QueueError, Seat, SessionQueue, data_sha
+
+HOUSE = "house/"  # the house bots' files in the bots' bucket, by sha256
+
+
+def _sha_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for piece in iter(lambda: f.read(1 << 20), b""):
+            h.update(piece)
+    return h.hexdigest()
+
+
+def _pool_files(pool_file: str) -> list[tuple[dict, Path, list[tuple[str, Path]]]]:
+    """Each house bot in the pool file: its entry, its module file, and its
+    data files (path in its data folder, file)."""
+    root = Path(pool_file).parent
+    with open(pool_file, encoding="utf-8") as f:
+        bots = json.load(f)["bots"]
+    out = []
+    for b in bots:
+        data = []
+        if b.get("data"):
+            folder = root / b["data"]
+            data = sorted((p.relative_to(folder).as_posix(), p) for p in folder.rglob("*") if p.is_file())
+            if not data:
+                raise ValueError(f"{pool_file}: {b['name']}'s data folder {folder} has no files")
+        out.append((b, root / b["module"], data))
+    return out
+
+
+def load_pool(pool_file: str, bucket: str) -> list[Seat]:
+    """The house pool as the session's defenders, each file where the
+    deploy stages it: gs://<bucket>/house/<sha256>."""
+    seats = []
+    for b, module, data in _pool_files(pool_file):
+        files = [{"path": p, "size": f.stat().st_size, "sha256": _sha_file(f)} for p, f in data]
+        seats.append(Seat(b["name"], _sha_file(module), f"gs://{bucket}/{HOUSE}{_sha_file(module)}",
+                          data_sha(files) if files else "",
+                          {f["path"]: f"gs://{bucket}/{HOUSE}{f['sha256']}" for f in files},
+                          sum(f["size"] for f in files), int(b.get("peak_bytes", 0))))
+    return seats
+
+
+def staging(pool_file: str, bucket: str) -> list[tuple[Path, str]]:
+    """Each file the pool needs in the bucket: (the file, gs://bucket/house/<sha256>), once each."""
+    out: dict[str, Path] = {}
+    for _, module, data in _pool_files(pool_file):
+        for f in [module, *(f for _, f in data)]:
+            out.setdefault(f"gs://{bucket}/{HOUSE}{_sha_file(f)}", f)
+    return [(f, gs) for gs, f in out.items()]
+
+
+class SessionStarter:
+    def __init__(self, queue: SessionQueue, bots: Bots, bucket: str, pool: Sequence[Seat]) -> None:
+        self.queue, self.bots, self.bucket, self.pool = queue, bots, bucket, list(pool)
+
+    async def start(self, account: str, bot: str, version: int | None = None) -> dict:
+        """Queue a session for the account's bot: {session, state, tables}.
+        Raises QueueError for one it refuses (no such bot, a heads-up bot,
+        anything SessionQueue.add refuses), with a sentence the coach can act on."""
+        if not isinstance(bot, str) or not bot or (version is not None and (not isinstance(version, int) or isinstance(version, bool))):
+            raise QueueError("name one of your bots (bot), and a version number if not its newest")
+        entry = await self.bots.version(account, bot, version)
+        if entry is None:
+            raise QueueError(f"you have no bot {bot!r}" + (f" at version {version}" if version is not None else "")
+                             + ": submit it first (your bots are listed at GET /table/api/bots)")
+        label = f"{entry['name']} v{entry['version']}"
+        abi = await self.bots.abi(account, entry)
+        if abi == HEADS_UP:
+            raise QueueError(f"{label} is {HEADS_UP_NOTE}")
+        if abi != RING:
+            raise QueueError(f"the league could not confirm that {label} is built for six seats (its module's check "
+                             "did not say so): submit it again")
+        files = entry["files"]
+        url = lambda sha: f"gs://{self.bucket}/{bot_key(account, sha)}"  # noqa: E731
+        challenger = Seat(label, entry["wasm"]["sha256"], url(entry["wasm"]["sha256"]),
+                          data_sha(files) if files else "", {f["path"]: url(f["sha256"]) for f in files},
+                          sum(f["size"] for f in files))
+        index = await self.queue.add(account, challenger, self.pool)
+        return {"session": index["plan"]["session"], "state": index["state"], "tables": index["plan"]["tables"]}
+
+
+def session_starter_from_env(env: Mapping[str, str], queue: SessionQueue | None, bots: Bots | None) -> SessionStarter | None:
+    """The starter the env sets up with `queue`, or None if no sessions are queued here."""
+    if queue is None:
+        return None
+    kind, _, bucket = env.get("OBGL_BOT_STORE", "").partition(":")
+    if bots is None or kind != "gcs" or not bucket:
+        raise ValueError("OBGL_SESSION_PLANS_TOPIC needs the bots in a bucket (OBGL_BOT_STORE=gcs:<bucket>): "
+                         "the session job fetches them from there")
+    pool_file = env.get("OBGL_SESSION_POOL", "")
+    if not pool_file:
+        raise ValueError("OBGL_SESSION_PLANS_TOPIC is set but OBGL_SESSION_POOL is not: no house bots to play")
+    return SessionStarter(queue, bots, bucket, load_pool(pool_file, bucket))
+
+
+def main(argv: Sequence[str]) -> int:
+    if len(argv) != 2 or argv[1] != "pool":
+        print("usage: OBGL_SESSION_POOL=... OBGL_BOT_STORE=gcs:<bucket> python mcp/session_start.py pool", file=sys.stderr)
+        return 2
+    kind, _, bucket = os.environ.get("OBGL_BOT_STORE", "").partition(":")
+    pool_file = os.environ.get("OBGL_SESSION_POOL", "")
+    if kind != "gcs" or not bucket or not pool_file:
+        print("set OBGL_SESSION_POOL and OBGL_BOT_STORE=gcs:<bucket>", file=sys.stderr)
+        return 2
+    for f, gs in staging(pool_file, bucket):
+        print(f, gs)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

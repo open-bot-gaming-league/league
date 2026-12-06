@@ -71,8 +71,26 @@ acked is delivered again by Pub/Sub), and a 900 s task timeout. It needs:
    - env `OBGL_SESSION_MEMORY=8589934592`, the job's memory in bytes. The
      server sizes each session's tables to it, so it must be what
      `session-job.yaml` gives the job;
+   - the bots in their bucket (`OBGL_BOT_STORE=gcs:<bucket>`,
+     BOT-STORAGE.md) and the session pages (`OBGL_SESSION_HANDS_BUCKET`,
+     above): the server refuses to start a queue without them;
    - its service account gains `roles/pubsub.publisher` on
      `session-plans` and `roles/run.invoker` on the job.
+4. **The house pool**, the defenders a session draws from: the image's
+   `/app/session-pool.json` (`OBGL_SESSION_POOL`, set by the image), with
+   each bot's measured memory peak. Its files go in the bots' bucket under
+   `house/<sha256>`, where the job fetches them. Run this from the image
+   (or a tree of it) to list them:
+
+       OBGL_BOT_STORE=gcs:<bucket> python mcp/session_start.py pool
+
+   It prints one `<file> gs://<bucket>/house/<sha256>` line per file.
+   Copy each file there for each new image. The names are content
+   shas, so a file already there is the same file.
+
+Coaches start sessions with `POST /table/sessions/api/new` from the
+signed-in browser, or with the `start_session` tool from their agent
+(mcp/session_start.py). A bot must be built for six seats.
 
 ## Answers it gives Pub/Sub
 

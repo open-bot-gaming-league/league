@@ -1,0 +1,282 @@
+"""session_start.py: a signed-in coach starts a session for one of their
+bots, from the browser (POST /table/sessions/api/new) or their agent (the
+start_session tool), against the house pool; the plan is drawn by the real
+sessionplan. The route's Pub/Sub case runs against an emulator
+(PUBSUB_EMULATOR_HOST) and skips without one.
+"""
+
+import base64
+import json
+import os
+import sys
+import uuid
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import httpx2
+import pytest
+
+import oauth_testing as ot
+from bot_files import LocalFiles
+from bots import Bots, Limits
+from conftest import USER_A, USER_B, Wiring, _site
+from oauth.store import MemoryStore
+from session_queue import GoPlanner, PubSubTopic, QueueError, SessionQueue, data_sha
+from session_start import SessionStarter, load_pool, staging, session_starter_from_env
+from test_bots import submit
+from test_session_queue import Published, sessionplan  # noqa: F401  (the fixture)
+
+ME = f"github:{USER_A['id']}"
+ANIMAL_PEAK, NEURAL_PEAK = 10551296, 51904512  # as the image's pool file has them
+DATA = {"config.json": b'{"style": "tight"}', "w/weights.bin": b"\x01" * 1000}
+
+
+@pytest.fixture
+def pool_file(tmp_path):
+    """A pool file like the image's: a module shared by two bots with their
+    own data, one with no data; with peaks, or (peaks=False) without."""
+    def make(peaks=True):
+        root = tmp_path / ("pool" if peaks else "nopeaks")
+        (root / "ring").mkdir(parents=True, exist_ok=True)
+        (root / "ring" / "tgen.wasm").write_bytes(b"\0asm\x01\0\0\0tgen")
+        (root / "ring" / "plain.wasm").write_bytes(b"\0asm\x01\0\0\0plain")
+        for animal in ("badger", "jaguar"):
+            (root / "animals" / animal).mkdir(parents=True, exist_ok=True)
+            (root / "animals" / animal / "config.json").write_text(json.dumps({"animal": animal}))
+        bots = [{"name": "Badger", "module": "ring/tgen.wasm", "data": "animals/badger", "peak_bytes": ANIMAL_PEAK},
+                {"name": "Jaguar", "module": "ring/tgen.wasm", "data": "animals/jaguar", "peak_bytes": ANIMAL_PEAK},
+                {"name": "Plain", "module": "ring/plain.wasm", "peak_bytes": NEURAL_PEAK}]
+        if not peaks:
+            for b in bots:
+                b.pop("peak_bytes")
+        (root / "pool.json").write_text(json.dumps({"bots": bots}))
+        return str(root / "pool.json")
+    return make
+
+
+def _bots(store, tmp_path, said):
+    return Bots(store, LocalFiles(str(tmp_path / "bots"), "http://league.test"), lambda wasm: said, Limits(per_hour=0))
+
+
+def _starter(sessionplan, store, bots, pool, publisher):
+    q = SessionQueue(store, GoPlanner(sessionplan), publisher, memory=8 << 30)
+    return SessionStarter(q, bots, "tmg-bots", load_pool(pool, "tmg-bots"))
+
+
+def test_the_images_pool_has_a_peak_for_every_bot_and_files_the_image_makes():
+    """deploy/cloudrun/session-pool.json: every bot has its measured peak
+    (without one, no session fits the job), and its module and data are
+    what the Dockerfile puts at those paths under /app."""
+    repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(repo, "deploy", "cloudrun", "session-pool.json"), encoding="utf-8") as f:
+        bots = json.load(f)["bots"]
+    with open(os.path.join(repo, "deploy", "cloudrun", "Dockerfile"), encoding="utf-8") as f:
+        dockerfile = f.read()
+    with open(os.path.join(repo, "deploy", "local", "ring-data.sha256"), encoding="utf-8") as f:
+        staged = f.read()
+    assert len({b["name"] for b in bots}) == len(bots) == 5
+    for b in bots:
+        assert b["peak_bytes"] > 0, b
+        module = b["module"].removeprefix("arena/ring/")
+        assert f"-o /out/ring/{module} " in dockerfile and "COPY --from=guestbuilder /out/ring/ ./arena/ring/" in dockerfile, b
+        if b["data"].startswith("arena/ring/animals/"):
+            assert "COPY poker/arena/guests/tgen/animals/ ./arena/ring/animals/" in dockerfile
+            assert os.path.isdir(os.path.join(repo, "poker", "arena", "guests", "tgen", "animals", b["data"].rsplit("/", 1)[1])), b
+        else:
+            assert b["data"].startswith("table/data/") and f" {b['data'].removeprefix('table/data/')}/" in staged, b
+
+
+def test_the_pool_is_hashed_and_staged_by_sha(pool_file):
+    pool = load_pool(pool_file(), "tmg-bots")
+    badger, jaguar, plain = pool
+    assert badger.module_sha == jaguar.module_sha and badger.module_url == f"gs://tmg-bots/house/{badger.module_sha}"
+    assert badger.data_sha != jaguar.data_sha and list(badger.data_files) == ["config.json"]
+    assert badger.data_sha == data_sha([{"path": "config.json", "size": badger.data_bytes,
+                                         "sha256": badger.data_files["config.json"].rsplit("/", 1)[1]}])
+    assert plain.data_sha == "" and plain.data_files == {} and plain.peak_bytes == NEURAL_PEAK
+    staged = staging(pool_file(), "tmg-bots")  # each file once: the shared module once
+    assert len(staged) == 4 and len({gs for _, gs in staged}) == 4 and all(f.is_file() for f, _ in staged)
+
+
+@pytest.mark.asyncio
+async def test_a_six_seat_bot_is_queued_as_the_bots_bucket_keeps_it(sessionplan, pool_file, tmp_path):
+    store, pub = MemoryStore(), Published()
+    bots = _bots(store, tmp_path, 2)
+    await submit(bots, ME, data=DATA)
+    started = await _starter(sessionplan, store, bots, pool_file(), pub).start(ME, "mybot")
+    assert started["state"] == "queued" and started["tables"] == 2  # 8 GiB holds 2 tables of this pool
+    msg = json.loads(pub.messages[0][0])
+    ch = msg["plan"]["challenger"]
+    v = (await bots.list(ME))["bots"][0]
+    assert ch["name"] == "mybot v1" and ch["module_sha"] == v["wasm"]["sha256"]
+    assert msg["modules"][ch["module_sha"]] == f"gs://tmg-bots/bots/{ME}/{v['wasm']['sha256']}"
+    files = msg["data"][ch["data_sha"]]
+    assert sorted(files) == sorted(DATA) and all(u.startswith(f"gs://tmg-bots/bots/{ME}/") for u in files.values())
+    assert {e["name"] for e in msg["plan"]["pool"]} == {"Badger", "Jaguar", "Plain"}
+    assert (await store.get("sessions", started["session"]))["owner"] == ME
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bot, version, why", [("nobot", None, "no bot 'nobot'"), ("mybot", 2, "at version 2"),
+                                               ("", None, "name one of your bots"), ("mybot", "1", "name one of your bots")])
+async def test_a_bot_it_cannot_find_is_refused(sessionplan, pool_file, tmp_path, bot, version, why):
+    store, pub = MemoryStore(), Published()
+    bots = _bots(store, tmp_path, 2)
+    await submit(bots, ME)
+    with pytest.raises(QueueError, match=why):
+        await _starter(sessionplan, store, bots, pool_file(), pub).start(ME, bot, version)
+    assert not pub.messages
+
+
+@pytest.mark.asyncio
+async def test_a_heads_up_bot_is_refused_with_why(sessionplan, pool_file, tmp_path):
+    store, pub = MemoryStore(), Published()
+    bots = _bots(store, tmp_path, 1)
+    await submit(bots, ME)
+    with pytest.raises(QueueError, match="mybot v1 is a heads-up bot.*obgl_ring"):
+        await _starter(sessionplan, store, bots, pool_file(), pub).start(ME, "mybot")
+    assert not pub.messages and not await store.get("account-sessions", ME)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("abi, queued", [(2, True), (1, False), (None, False), ("not a bot now", False), (3, False)])
+async def test_a_version_filed_before_versions_had_an_abi_is_checked_now(sessionplan, pool_file, tmp_path, abi, queued):
+    """Its module is checked when a session is asked for, the ABI filed on
+    the version, and the session queued only for a confirmed six-seat bot:
+    a heads-up bot, a check that says no version or fails the module now,
+    or another version is refused, with nothing filed."""
+    store, pub = MemoryStore(), Published()
+    await submit(_bots(store, tmp_path, None), ME)  # the check said no version, as an older one
+    assert "abi" not in (await _bots(store, tmp_path, None).list(ME))["bots"][0]
+    bots = _bots(store, tmp_path, abi)
+    starter = _starter(sessionplan, store, bots, pool_file(), pub)
+    if queued:
+        await starter.start(ME, "mybot")
+    else:
+        with pytest.raises(QueueError, match="heads-up" if abi == 1 else "could not confirm"):
+            await starter.start(ME, "mybot")
+    assert (await bots.list(ME))["bots"][0].get("abi") == (abi if isinstance(abi, int) else None)
+    assert len(pub.messages) == int(queued) and len((await store.get("account-sessions", ME) or {}).get("ids", [])) == int(queued)
+    if not queued:  # asked again: the filed answer is used, the module not checked again
+        bots.wasm_check = lambda wasm: pytest.fail("checked again")
+        with pytest.raises(QueueError):
+            await starter.start(ME, "mybot")
+
+
+@pytest.mark.asyncio
+async def test_a_pool_without_peaks_refuses_every_session_cleanly(sessionplan, pool_file, tmp_path):
+    """With no peak a defender reserves the whole seat limit, and 8 GiB
+    holds no table: sessionplan refuses, and nothing is filed or sent."""
+    store, pub = MemoryStore(), Published()
+    bots = _bots(store, tmp_path, 2)
+    await submit(bots, ME)
+    with pytest.raises(QueueError, match="table"):
+        await _starter(sessionplan, store, bots, pool_file(peaks=False), pub).start(ME, "mybot")
+    assert not pub.messages and not await store.get("account-sessions", ME)
+
+
+def test_the_env_needs_the_bots_in_a_bucket_and_a_pool(pool_file, tmp_path):
+    q, bots = object(), _bots(MemoryStore(), tmp_path, 2)
+    assert session_starter_from_env({}, None, bots) is None
+    for env, why in (({}, "OBGL_BOT_STORE=gcs"), ({"OBGL_BOT_STORE": "local:/x"}, "OBGL_BOT_STORE=gcs"),
+                     ({"OBGL_BOT_STORE": "gcs:b"}, "OBGL_SESSION_POOL")):
+        with pytest.raises(ValueError, match=why):
+            session_starter_from_env(env, q, bots)
+    s = session_starter_from_env({"OBGL_BOT_STORE": "gcs:b", "OBGL_SESSION_POOL": pool_file()}, q, bots)
+    assert s.bucket == "b" and len(s.pool) == 3
+
+
+@pytest.fixture
+def start_site(serve_asgi, free_port, monkeypatch, tmp_path, sessionplan, pool_file):
+    """The league with sessions started here: the session pages read from
+    the store (the hand-log bucket in memory), plans published to `pub`
+    (a list, or the emulator's topic if given), Alice with a six-seat bot."""
+    import session_blobs
+
+    def make(publisher):
+        monkeypatch.setenv("OBGL_SESSION_HANDS_BUCKET", "hands")
+        monkeypatch.delenv("OBGL_SESSIONS_DIR", raising=False)
+        monkeypatch.setattr(session_blobs, "GcsBlobs", lambda bucket: session_blobs.MemoryBlobs())
+        store = MemoryStore()
+
+        def wiring(base, store):
+            bots = _bots(store, tmp_path, 2)
+            return Wiring(bots, session_starter=_starter(sessionplan, store, bots, pool_file(), publisher))
+        return _site(serve_asgi, free_port, store, wiring)
+    return make
+
+
+@pytest.mark.asyncio
+async def test_the_browser_starts_a_session(start_site):
+    pub = Published()
+    with start_site(pub) as site:
+        async with site.browser(USER_A) as alice:
+            await submit(site.wiring.bots, ME, data=DATA)
+            r = await alice.post("/table/sessions/api/new", json={"bot": "mybot"})
+            assert r.status_code == 200, r.text
+            sid = r.json()["session"]
+            assert r.json()["url"] == f"/table/sessions/{sid}" and len(pub.messages) == 1
+            rows = (await alice.get("/table/sessions/api/list")).json()["sessions"]
+            assert [row["id"] for row in rows] == [sid]
+            for body, why in (({"bot": "nobot"}, "no bot"), ([1], "JSON object"), ({"bot": "mybot", "version": 9}, "version 9")):
+                r = await alice.post("/table/sessions/api/new", json=body)
+                assert r.status_code == 400 and why in r.json()["error"], (body, r.text)
+            r = await alice.post("/table/sessions/api/new", content=b"{", headers={"content-type": "application/json"})
+            assert r.status_code == 400
+            # As every browser POST: not from another origin, and JSON, so
+            # no form on another site starts a session and spends credits.
+            r = await alice.post("/table/sessions/api/new", json={"bot": "mybot"}, headers={"origin": "https://evil.example"})
+            assert r.status_code == 403
+            r = await alice.post("/table/sessions/api/new", content=b'{"bot": "mybot"}', headers={"content-type": "text/plain"})
+            assert r.status_code == 415
+            assert len(pub.messages) == 1 and len((await site.wiring.bots.store.get("account-sessions", ME))["ids"]) == 1
+        async with site.browser(USER_B) as bob:  # Bob has no bot called mybot: Alice's is not his
+            r = await bob.post("/table/sessions/api/new", json={"bot": "mybot"})
+            assert r.status_code == 400 and "no bot" in r.json()["error"]
+        async with httpx2.AsyncClient(base_url=site.base, timeout=10) as anon:
+            assert (await anon.post("/table/sessions/api/new", json={"bot": "mybot"})).status_code == 401
+        assert len(pub.messages) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_agent_starts_a_session(start_site):
+    pub = Published()
+    with start_site(pub) as site:
+        await submit(site.wiring.bots, ME, data=DATA)
+        token = await site.agent_token(USER_A)
+        async with ot.mcp_client(f"{site.base}/mcp", token) as mcp:
+            assert "start_session" in {t.name for t in (await mcp.list_tools()).tools}
+            got = json.loads((await mcp.call_tool("start_session", {"bot": "mybot"})).content[0].text)
+            assert got["state"] == "queued" and got["url"] == f"{site.base}/table/sessions/{got['session']}"
+            bad = json.loads((await mcp.call_tool("start_session", {"bot": "nobot"})).content[0].text)
+            assert "no bot" in bad["error"]
+        async with httpx2.AsyncClient(base_url=site.base, timeout=10, headers={"Authorization": f"Bearer {token}"}) as prog:
+            # The route is the browser's: a token is not a browser (and an
+            # MCP token is not a program token either).
+            assert (await prog.post("/table/sessions/api/new", json={"bot": "mybot"})).status_code in (401, 403)
+    assert len(pub.messages) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_route_queues_a_plan_on_the_emulator(start_site):
+    host = os.environ.get("PUBSUB_EMULATOR_HOST")
+    if not host:
+        pytest.skip("PUBSUB_EMULATOR_HOST not set (deploy/local/emulators.sh)")
+    import requests
+
+    project = os.environ.get("GOOGLE_CLOUD_PROJECT", "demo-obgl")
+    name = f"plans-{uuid.uuid4().hex[:12]}"
+    ps = f"http://{host}/v1/projects/{project}"
+    assert requests.put(f"{ps}/topics/{name}", timeout=10).ok
+    assert requests.put(f"{ps}/subscriptions/{name}", json={"topic": f"projects/{project}/topics/{name}"}, timeout=10).ok
+    with start_site(PubSubTopic(f"projects/{project}/topics/{name}", emulator=host)) as site:
+        async with site.browser(USER_A) as alice:
+            await submit(site.wiring.bots, ME, data=DATA)
+            r = await alice.post("/table/sessions/api/new", json={"bot": "mybot"})
+            assert r.status_code == 200, r.text
+    got = requests.post(f"{ps}/subscriptions/{name}:pull", json={"maxMessages": 2}, timeout=30).json()["receivedMessages"]
+    assert len(got) == 1
+    m = got[0]["message"]
+    msg = json.loads(base64.b64decode(m["data"]))
+    assert m["attributes"]["session"] == r.json()["session"] == msg["plan"]["session"]
+    assert msg["plan"]["challenger"]["name"] == "mybot v1" and sorted(msg["data"][msg["plan"]["challenger"]["data_sha"]]) == sorted(DATA)

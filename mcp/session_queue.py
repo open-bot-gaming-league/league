@@ -39,9 +39,10 @@ The env (queue_from_env):
     OBGL_SESSION_PLANS_TOPIC  projects/<project>/topics/<topic>: plans go there.
                               Unset: no sessions are queued here.
     OBGL_SESSIONPLAN          the sessionplan binary (the image sets it)
-    OBGL_SESSION_MEMORY       the session job's memory, bytes (default 16 GiB):
-                              a session plays as many tables as it holds
-                              (sessionplan; session.Tables)
+    OBGL_SESSION_MEMORY       the session job's memory, bytes (required): a
+                              session plays as many tables as it holds
+                              (sessionplan; session.Tables), so it must be
+                              what the job is given (session-job.yaml)
     OBGL_SESSION_JOB          the session job, started once a session is
                               queued (projects/.../locations/.../jobs/...).
                               Unset: nothing is started here; a job started
@@ -78,7 +79,7 @@ TOPIC = re.compile(r"projects/[a-z][a-z0-9-]{4,28}[a-z0-9]/topics/[A-Za-z][A-Za-
 SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")  # as sessionplan and session_dir have it
 SHA = re.compile(r"[0-9a-f]{64}")
 MAX_TABLES = 8  # session.MaxTables
-JOB_MEMORY = 16 << 30  # the session job's memory by default
+JOB_MEMORY = 16 << 30  # SessionQueue's memory if none is given (the env must give it: queue_from_env)
 GS = re.compile(r"gs://[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]/\S*")
 
 
@@ -192,7 +193,8 @@ class PubSubTopic:
 
 def _locations(seats: Sequence[Seat]) -> tuple[dict[str, str], dict[str, dict[str, str]]]:
     """The plan message's modules and data: each module sha's one location,
-    and each data sha's files, path -> location."""
+    and each data sha's files, path -> location; for a sha two seats share,
+    the first seat's."""
     modules: dict[str, str] = {}
     data: dict[str, dict[str, str]] = {}
     for s in seats:
@@ -203,9 +205,12 @@ def _locations(seats: Sequence[Seat]) -> tuple[dict[str, str], dict[str, dict[st
         for path, url in s.data_files.items():
             if not _inside(path) or not GS.fullmatch(url):
                 raise QueueError(f"{s.name!r}: a data file is a path inside its folder and a gs:// path: {path!r} {url!r}")
-        for into, sha, where in ((modules, s.module_sha, s.module_url), (data, s.data_sha, dict(s.data_files))):
-            if sha and into.setdefault(sha, where) != where:
-                raise QueueError(f"{s.name!r}: sha {sha} is at two places, {into[sha]} and {where}")
+        # The same sha is the same bytes wherever they are kept (the job
+        # checks every file against its sha): the first seat's places are
+        # used. Data under one sha must still be the same files.
+        modules.setdefault(s.module_sha, s.module_url)
+        if s.data_sha and set(data.setdefault(s.data_sha, dict(s.data_files))) != set(s.data_files):
+            raise QueueError(f"{s.name!r}: data {s.data_sha} is given as two different sets of files")
     return modules, data
 
 
@@ -251,7 +256,7 @@ class SessionQueue:
             raise QueueError(f"a session id is 1 to 100 of A-Z a-z 0-9 . _ -, starting with a letter or digit: {sid!r}")
         if not owner:
             raise QueueError("a session needs its owner's account")
-        modules, data = _locations([challenger, *pool])
+        modules, data = _locations([*pool, challenger])  # a sha the house has: fetched from the house's copy
         request = {"session": sid, "owner": owner, "tables": tables, "memory_bytes": self.memory, "hands": hands, "seed": str(seed),
                    "challenger": challenger.entrant(), "pool": [s.entrant() for s in pool]}
         plan_bytes = await anyio.to_thread.run_sync(self.planner, request)
@@ -333,7 +338,8 @@ def queue_from_env(env: Mapping[str, str], store: AuthStore | None) -> SessionQu
     except ValueError as e:
         raise ValueError(f"OBGL_SESSION_PLANS_TOPIC: {e}") from None
     memory = env.get("OBGL_SESSION_MEMORY", "")
-    if memory and not (memory.isdigit() and int(memory) > 0):
-        raise ValueError(f"OBGL_SESSION_MEMORY is the session job's memory in bytes, got {memory!r}")
+    if not (memory.isdigit() and int(memory) > 0):
+        raise ValueError(f"OBGL_SESSION_PLANS_TOPIC needs OBGL_SESSION_MEMORY, the session job's memory in bytes "
+                         f"(a session is planned to fit it), got {memory!r}")
     return SessionQueue(store, GoPlanner(command), publisher, jobs.starter_from_env(env, "OBGL_SESSION_JOB"),
-                        memory=int(memory) if memory else JOB_MEMORY)
+                        memory=int(memory))

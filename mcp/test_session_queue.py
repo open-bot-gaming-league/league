@@ -28,6 +28,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ARENA = os.path.join(REPO, "poker", "arena")
 A, B, C = "a" * 64, "b" * 64, "c" * 64
 ME = "github:1001"
+MEM = str(16 << 30)  # OBGL_SESSION_MEMORY in these tests
 
 pytestmark = pytest.mark.skipif(shutil.which("go") is None, reason="no go on PATH")
 
@@ -211,7 +212,6 @@ async def test_a_made_id(sessionplan):
     (Seat("M", A, "gs://bkt/m.wasm", C, {"a//b": "gs://bkt/a"}), "inside its folder"),
     (Seat("M", A, "gs://bkt/m.wasm", C, {"a\\b": "gs://bkt/a"}), "inside its folder"),
     (Seat("M", A, "gs://bkt/m.wasm", C, {"a": "https://x/a"}), "inside its folder"),
-    (Seat("M", A, "gs://bkt/other.wasm"), "two places"),
 ])
 async def test_a_seat_the_job_cannot_fetch_is_refused(sessionplan, seat, why):
     asked = []
@@ -223,13 +223,30 @@ async def test_a_seat_the_job_cannot_fetch_is_refused(sessionplan, seat, why):
 
 
 @pytest.mark.asyncio
-async def test_one_data_sha_with_two_lists_of_files_is_refused(sessionplan):
+async def test_one_data_sha_with_two_sets_of_files_is_refused(sessionplan):
     store, pub = MemoryStore(), Published()
     q = queue(sessionplan, store, pub, planner=lambda r: pytest.fail("planned"))
-    other = Seat("O", A, "gs://bkt/o.wasm", C, {"a": "gs://bkt/elsewhere"})
-    with pytest.raises(QueueError, match="two places"):
+    other = Seat("O", A, "gs://bkt/o.wasm", C, {"b": "gs://bkt/b"})
+    with pytest.raises(QueueError, match="two different sets of files"):
         await q.add(ME, Seat("M", A, "gs://bkt/o.wasm", C, {"a": "gs://bkt/a"}), [other], tables=1, session_id="s-1")
     assert not pub.messages and await store.get("sessions", "s-1") is None
+
+
+@pytest.mark.asyncio
+async def test_the_same_bytes_kept_in_two_places_are_fetched_from_the_house(sessionplan):
+    """A coach's module or data identical to a house bot's is the same sha
+    at another place: it is fetched from the house's copy, not refused.
+    The same module with other data is two seats that share one module."""
+    store, pub = MemoryStore(), Published()
+    q = queue(sessionplan, store, pub)
+    house = Seat("Badger", B, "gs://bots/house/" + B, C, {"a": "gs://bots/house/x"}, data_bytes=600, peak_bytes=40 << 20)
+    same = Seat("Mine", B, f"gs://bots/bots/{ME}/" + B, C, {"a": f"gs://bots/bots/{ME}/x"}, data_bytes=600)
+    other_data = Seat("Mine", B, f"gs://bots/bots/{ME}/" + B, A, {"w": f"gs://bots/bots/{ME}/w"}, data_bytes=600)
+    for i, mine in enumerate((same, other_data)):
+        await q.add(ME, mine, [house], tables=1, session_id=f"s-{i}")
+        m = json.loads(pub.messages[-1][0])
+        assert m["modules"] == {B: "gs://bots/house/" + B}
+        assert m["data"][C] == {"a": "gs://bots/house/x"} and (mine is same or m["data"][A] == mine.data_files)
 
 
 @pytest.mark.asyncio
@@ -371,12 +388,15 @@ def test_env_guard(sessionplan):
     for env, why in [({"OBGL_SESSION_JOB": "projects/p/locations/r/jobs/j"}, "OBGL_SESSION_PLANS_TOPIC is not"),
                      ({"OBGL_SESSION_PLANS_TOPIC": topic}, "OBGL_SESSIONPLAN"),
                      ({"OBGL_SESSION_PLANS_TOPIC": "sessions-plan", "OBGL_SESSIONPLAN": sessionplan}, "projects/<project>/topics"),
-                     ({"OBGL_SESSION_PLANS_TOPIC": topic, "OBGL_SESSIONPLAN": sessionplan, "OBGL_SESSION_JOB": "j"}, "OBGL_SESSION_JOB")]:
+                     ({"OBGL_SESSION_PLANS_TOPIC": topic, "OBGL_SESSIONPLAN": sessionplan}, "OBGL_SESSION_MEMORY"),
+                     ({"OBGL_SESSION_PLANS_TOPIC": topic, "OBGL_SESSIONPLAN": sessionplan, "OBGL_SESSION_MEMORY": MEM,
+                       "OBGL_SESSION_JOB": "j"}, "OBGL_SESSION_JOB")]:
         with pytest.raises(ValueError, match=why):
             queue_from_env(env, store)
     with pytest.raises(ValueError, match="sign-in"):
         queue_from_env({"OBGL_SESSION_PLANS_TOPIC": topic, "OBGL_SESSIONPLAN": sessionplan}, None)
-    q = queue_from_env({"OBGL_SESSION_PLANS_TOPIC": topic, "OBGL_SESSIONPLAN": sessionplan, "PUBSUB_EMULATOR_HOST": "127.0.0.1:1"}, store)
+    q = queue_from_env({"OBGL_SESSION_PLANS_TOPIC": topic, "OBGL_SESSIONPLAN": sessionplan, "OBGL_SESSION_MEMORY": MEM,
+                        "PUBSUB_EMULATOR_HOST": "127.0.0.1:1"}, store)
     assert q.starter is None and q.publisher.base == "http://127.0.0.1:1/v1"
 
 
@@ -396,7 +416,7 @@ async def test_on_the_emulators(sessionplan):
     assert requests.put(f"{ps}/subscriptions/{name}", json={"topic": f"projects/{project}/topics/{name}"}, timeout=10).ok
     store = FirestoreStore(f"demo-obgl-{uuid.uuid4().hex[:12]}")
     q = queue_from_env({"OBGL_SESSION_PLANS_TOPIC": f"projects/{project}/topics/{name}", "OBGL_SESSIONPLAN": sessionplan,
-                        "PUBSUB_EMULATOR_HOST": host}, store)
+                        "OBGL_SESSION_MEMORY": MEM, "PUBSUB_EMULATOR_HOST": host}, store)
     ix = await q.add(ME, MINE, POOL, tables=2, session_id="s-emu")
     assert await store.get("sessions", "s-emu") == ix
     secret = await store.get("session-secrets", "s-emu")
@@ -439,9 +459,8 @@ async def test_the_tables_are_what_the_job_holds(sessionplan):
 
 def test_env_memory(sessionplan):
     base = {"OBGL_SESSION_PLANS_TOPIC": "projects/demo-obgl/topics/plans", "OBGL_SESSIONPLAN": sessionplan}
-    assert queue_from_env(base, MemoryStore()).memory == 16 << 30
     assert queue_from_env(base | {"OBGL_SESSION_MEMORY": str(8 << 30)}, MemoryStore()).memory == 8 << 30
-    for bad in ("16G", "0", "-1"):
+    for bad in ("", "16G", "0", "-1"):  # required: a forgotten one would plan tables the job cannot hold
         with pytest.raises(ValueError, match="OBGL_SESSION_MEMORY"):
             queue_from_env(base | {"OBGL_SESSION_MEMORY": bad}, MemoryStore())
 

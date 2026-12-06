@@ -96,6 +96,10 @@ COPY mcp/session_dir.py mcp/session_web.py mcp/session_store.py ./mcp/
 # imports session_sweep.py for the open-sessions record the sweep reads,
 # and credits.py for the balance a session is paid from.
 COPY mcp/session_queue.py mcp/session_sweep.py mcp/credits.py ./mcp/
+# Starting a session (mcp/session_start.py), and the house pool it draws
+# the defenders from: paths in it are relative to /app.
+COPY mcp/session_start.py ./mcp/
+COPY deploy/cloudrun/session-pool.json ./session-pool.json
 # The session worker, a service of its own run from this image with
 # `python ./mcp/session_worker.py` (SESSION-WORKER.md): the validating
 # subscriber of the session runner's records.
@@ -177,10 +181,11 @@ ENV OBGL_AUTH_STORE=firestore
 # (OBGL_BOT_STORE=gcs:<bucket>) is the deploy's to set, and until it does
 # the submission API answers 503.
 ENV OBGL_BOTCHECK=/app/arena/bin/botcheck
-# Sessions: how the server draws a plan. Where plans go
-# (OBGL_SESSION_PLANS_TOPIC) and the job it starts (OBGL_SESSION_JOB) are
-# the deploy's to set; until they are, no session is queued.
+# Sessions: how the server draws a plan, and the house pool. Where plans
+# go (OBGL_SESSION_PLANS_TOPIC) and the job it starts (OBGL_SESSION_JOB)
+# are the deploy's to set; until they are, no session is queued.
 ENV OBGL_SESSIONPLAN=/app/arena/bin/sessionplan
+ENV OBGL_SESSION_POOL=/app/session-pool.json
 # Ranked tables: what the runner plays them with. Where the records go
 # (OBGL_RECORDS, also the table's -records) and where the bots' files are
 # (OBGL_BOT_FILES_DIR) are the deploy's: RANKED-TABLES.md. The house bots'

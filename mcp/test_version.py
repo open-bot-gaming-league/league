@@ -42,7 +42,8 @@ def test_version_says_unknown_when_nobody_set_it(monkeypatch):
 def test_version_says_whether_sessions_are_queued_here():
     from oauth.store import MemoryStore
     from session_queue import SessionQueue
+    from session_start import SessionStarter
 
-    q = SessionQueue(MemoryStore(), planner=lambda r: b"", publisher=None)
-    app = server_module.build_server("http://127.0.0.1:1/", session_queue=q).streamable_http_app()
+    starter = SessionStarter(SessionQueue(MemoryStore(), planner=lambda r: b"", publisher=None), bots=None, bucket="b", pool=[])
+    app = server_module.build_server("http://127.0.0.1:1/", session_starter=starter).streamable_http_app()
     assert TestClient(app).get("/version").json()["session_queue"] is True

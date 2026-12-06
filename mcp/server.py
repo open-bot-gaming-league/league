@@ -84,7 +84,7 @@ from markdown_lite import render_markdown  # noqa: E402
 from pages import LEGAL_PAGES, SMALL_STYLE, legal_links, render  # noqa: E402
 from table_client import TableClient, TableError  # noqa: E402
 from session_dir import SessionDir  # noqa: E402
-from session_web import SessionWeb, register_session_routes  # noqa: E402
+from session_web import SESSIONS_PATH, SessionWeb, register_session_routes  # noqa: E402
 from session_store import from_env as session_store_from_env  # noqa: E402
 from play_web import PlayWeb, register_play_routes  # noqa: E402
 from table_web import RING_PATH, ApiError, RingWeb, TableWeb, register_ring_routes, register_table_routes  # noqa: E402
@@ -96,7 +96,8 @@ from finalize import Finalizer  # noqa: E402
 from jobs import starter_from_env, with_runner  # noqa: E402
 from ranked import RankedTables, runner_from_env  # noqa: E402
 from credits import Credits  # noqa: E402
-from session_queue import SessionQueue, queue_from_env  # noqa: E402
+from session_queue import QueueError, queue_from_env  # noqa: E402
+from session_start import SessionStarter, session_starter_from_env  # noqa: E402
 from programs import ProgramTokens  # noqa: E402
 from tables import Tables  # noqa: E402
 
@@ -269,17 +270,34 @@ def _register_docs_routes(server: MCPServer, oauth: OAuthConfig | None, ring: bo
         _legal_route(name, url_path)
 
 
+def _register_session_tools(server: MCPServer, starter: SessionStarter, account: Callable[[], str | None], pages: str) -> None:
+    @server.tool()
+    async def start_session(bot: str, version: int | None = None) -> dict:
+        """Start a session for one of your user's submitted bots: it plays
+        about a minute against five house bots at each of several six-seat
+        tables at once, in the cloud, and its report is at url. bot is the
+        bot's name as submitted; version, its version number (default: the
+        newest). The bot must be built for six seats (a Go bot: with -tags
+        obgl_ring); a heads-up bot is refused, with why."""
+        try:
+            started = await starter.start(account(), bot, version)
+        except QueueError as e:
+            return {"error": str(e)}
+        return {**started, "url": pages + started["session"]}
+
+
 def build_server(base_url: str | None = None, oauth: OAuthConfig | None = None, bots: Bots | None = None,
                  ranked: RankedTables | None = None, ring_url: str | None = None,
-                 sessions_dir: str | None = None, session_queue: SessionQueue | None = None) -> MCPServer:
+                 sessions_dir: str | None = None, session_starter: SessionStarter | None = None) -> MCPServer:
     """ring_url: the six-seat ring table (the arena's cmd/ringtable), served
     at /table/ring/ with sign-in; default $OBGL_RING_URL, and none if unset.
     sessions_dir: the session runner's directory, its sessions shown at
     /table/sessions/ with sign-in; default $OBGL_SESSIONS_DIR, none if unset.
     Or, with $OBGL_SESSION_HANDS_BUCKET set, the sessions the session worker
     filed (session_store.py); setting both refuses to start.
-    session_queue: where sessions are queued for the session job
-    (session_queue.py), or None: no sessions are queued here."""
+    session_starter: where a coach starts a session, queued for the session
+    job (session_start.py, session_queue.py), or None: no sessions are
+    started here. It needs the cloud's session pages, where they are watched."""
     client = TableClient(base_url)
     ring_url = ring_url or os.environ.get("OBGL_RING_URL")
     sessions_dir = sessions_dir or os.environ.get("OBGL_SESSIONS_DIR")
@@ -341,10 +359,13 @@ def build_server(base_url: str | None = None, oauth: OAuthConfig | None = None, 
             _register_ring_tools(server, ring, _account, f"{oauth.public_url.rstrip('/')}{RING_PATH}/")
         if sessions_dir and cloud_sessions:
             raise SystemExit("OBGL_SESSIONS_DIR and OBGL_SESSION_HANDS_BUCKET: set one, the session pages read one")
+        if session_starter is not None and cloud_sessions is None:
+            raise SystemExit("OBGL_SESSION_PLANS_TOPIC needs OBGL_SESSION_HANDS_BUCKET: the sessions it queues are watched there")
         if sessions_dir or cloud_sessions:
-            register_session_routes(server, SessionWeb(web, cloud_sessions or SessionDir(sessions_dir)))
-        if session_queue is not None:  # sessions cost credits: the header shows the balance
-            web.credits = Credits(session_queue.store)
+            register_session_routes(server, SessionWeb(web, cloud_sessions or SessionDir(sessions_dir), session_starter))
+        if session_starter is not None:  # sessions cost credits: the header shows the balance
+            web.credits = Credits(session_starter.queue.store)
+            _register_session_tools(server, session_starter, _account, f"{oauth.public_url.rstrip('/')}{SESSIONS_PATH}/")
         # Submitted bots (bots.py) and their ranked tables (ranked.py) on
         # the table's API: the same program token; answered 503 when no bot
         # store is configured.
@@ -467,10 +488,10 @@ def build_server(base_url: str | None = None, oauth: OAuthConfig | None = None, 
         # deploy/local/run.sh. "unknown" = nobody set it (a bare run).
         # signin_allowlist: whether only listed accounts can sign in
         # (oauth/allowlist.py), so a deploy can be checked from outside.
-        # session_queue: whether sessions are queued here (session_queue.py).
+        # session_queue: whether sessions are started and queued here (session_start.py).
         return JSONResponse({"sha": os.environ.get("OBGL_GIT_SHA") or "unknown",
                              "signin_allowlist": provider is not None and provider.allowlist.on,
-                             "session_queue": session_queue is not None})
+                             "session_queue": session_starter is not None})
 
     return server
 
@@ -676,8 +697,9 @@ def main() -> None:
             raise ValueError("OBGL_FINALIZE_JOB needs sign-in (OBGL_PUBLIC_URL) and bot submissions (OBGL_BOT_STORE)")
         # Sessions (session_queue.py): queued here and played by the session
         # job, when OBGL_SESSION_PLANS_TOPIC is set; a half-set env stops here.
-        session_queue = queue_from_env(os.environ, oauth.store if oauth else None)
-        server = build_server(base_url, oauth, bots, ranked, session_queue=session_queue)
+        session_starter = session_starter_from_env(os.environ, queue_from_env(os.environ, oauth.store if oauth else None),
+                                                   bots)
+        server = build_server(base_url, oauth, bots, ranked, session_starter=session_starter)
         host = os.environ.get("HOST", "0.0.0.0")
         port = int(os.environ.get("PORT", "8080"))
         app = server.streamable_http_app(streamable_http_path=MCP_PATH, host=host)

@@ -465,12 +465,19 @@ async def test_the_league_header_is_served_to_every_page_and_says_who_is_signed_
 
 
 @pytest.mark.asyncio
-async def test_where_sessions_are_queued_the_header_has_the_accounts_credits(bot_site, info_table):
+async def test_where_sessions_are_queued_the_header_has_the_accounts_credits(bot_site, info_table, monkeypatch):
     """Sessions cost credits (credits.py): where they are queued here, the
     header shows the signed-in account's balance, read as the queue's
     charge reads it (topped up at midnight Pacific; nothing written)."""
+    import session_blobs
     from conftest import Wiring
     from session_queue import SessionQueue
+    from session_start import SessionStarter
+
+    # Sessions are started only where they are watched: the cloud's session pages.
+    monkeypatch.setenv("OBGL_SESSION_HANDS_BUCKET", "hands")
+    monkeypatch.delenv("OBGL_SESSIONS_DIR", raising=False)
+    monkeypatch.setattr(session_blobs, "GcsBlobs", lambda bucket: session_blobs.MemoryBlobs())
 
     def nothing(*_):
         raise AssertionError("no session is queued here")
@@ -479,7 +486,7 @@ async def test_where_sessions_are_queued_the_header_has_the_accounts_credits(bot
 
     def wiring(base, store):
         stores.append(store)
-        return Wiring(None, session_queue=SessionQueue(store, nothing, nothing))
+        return Wiring(None, session_starter=SessionStarter(SessionQueue(store, nothing, nothing), None, "b", []))
 
     with bot_site(wiring, info_table) as site:
         async with site.browser(USER_A) as browser:

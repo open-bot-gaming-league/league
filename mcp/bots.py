@@ -109,6 +109,7 @@ class Refused(Exception):
 # None, one that can, its version not said.
 WasmCheck = Callable[[bytes], "str | int | None"]
 HEADS_UP = 1  # the ABI version of a heads-up bot (abi.VersionHeadsUp)
+RING = 2  # the ABI version of a bot that plays at a ring table (abi.Version)
 HEADS_UP_NOTE = ("a heads-up bot: it plays ranked heads-up tables, but not sessions or the six-seat table, which need "
                  "a bot built for six seats (a Go bot: build it with -tags obgl_ring)")
 
@@ -476,6 +477,40 @@ class Bots:
     async def list(self, account: str) -> dict:
         index = await self._index(account)
         return {"bots": sorted(index["versions"], key=lambda v: (v["name"], v["version"])), "open": index["open"]}
+
+    async def version(self, account: str, name: str, version: int | None = None) -> dict | None:
+        """The account's bot `name` at `version` (its newest if None), with
+        its data files ({path, size, sha256}, as the submission declared and
+        the check confirmed them) as "files"; None if it has no such version."""
+        versions = [v for v in (await self._index(account))["versions"] if v["name"] == name]
+        entry = max(versions, key=lambda v: v["version"], default=None) if version is None else \
+            next((v for v in versions if v["version"] == version), None)
+        if entry is None:
+            return None
+        sub = await self.store.get("bot-submissions", entry["submission"])
+        return {**entry, "files": (sub or {}).get("data", [])}
+
+    async def abi(self, account: str, entry: Mapping) -> int | None:
+        """The ABI version of a version's module: as filed, or, for a version
+        filed before versions said it, from the wasm check run on its module
+        now, then filed on the version. None if the check does not say (or
+        refuses the module now), and that None is filed too, so the check
+        runs once per version."""
+        if "abi" in entry:
+            return entry["abi"]
+        sha = entry["wasm"]["sha256"]
+        checked = await anyio.to_thread.run_sync(
+            lambda: self.wasm_check(b"".join(self.files.read(bot_key(account, sha)))))
+        if not isinstance(checked, int):
+            checked = None  # filed too: the check is run once per version, not on every ask
+
+        def learned(index):
+            versions = [{**v, "abi": checked} if v.get("submission") == entry["submission"] else v
+                        for v in (index or {}).get("versions", [])]
+            return {**index, "versions": versions} if index and versions != index.get("versions") else None
+
+        await self.store.update("account-bots", account, learned)
+        return checked
 
     # ---- the steps ------------------------------------------------------------------
 
