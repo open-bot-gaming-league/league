@@ -143,7 +143,8 @@ def main():
             def old(body):
                 body.pop("you"), body.pop("endings")
                 for o in body["opponents"]:
-                    o.pop("together_net")
+                    for k in ("together_net", "cbet_chances", "cbet", "fcb_chances", "fcb"):
+                        o.pop(k)
             got = opponents_board(old)
             assert got["heads"] == ["Bot", "Hands", "VPIP", "PFR", "Pots with you", "Your net against it", "Its net"], got
             assert got["rows"] and all(len(r) == 7 and r[0] != "You" for r in got["rows"]), got
@@ -154,8 +155,20 @@ def main():
             def none_together(body):
                 body["opponents"][0].update(together=0, together_net=0)
             got = opponents_board(none_together)
-            assert "Your bb/100 in those hands" in got["heads"] and len(got["heads"]) == 8, got
-            assert all(len(r) == 8 for r in got["rows"]) and got["rows"][0][0] == "You" and got["rows"][1][6] == "\u2014", got
+            assert got["heads"][4:6] == ["C-bet", "Folds to c-bet"] and got["heads"][8] == "Your bb/100 in those hands", got
+            assert all(len(r) == 10 for r in got["rows"]) and got["rows"][0][0] == "You" and got["rows"][1][8] == "\u2014", got
+            assert got["rows"][0][4].endswith(tuple("0123456789")) and "/" in got["rows"][0][4], got
+            assert "C-bet:" in got["note"], got
+
+        @step("NOCBETS: boards filed before the continuation bets have no c-bet columns, You row included")
+        def _():
+            def no_cbets(body):
+                for o in [body["you"], *body["opponents"]]:
+                    for k in ("cbet_chances", "cbet", "fcb_chances", "fcb"):
+                        o.pop(k)
+            got = opponents_board(no_cbets)
+            assert "C-bet" not in got["heads"] and len(got["heads"]) == 8 and all(len(r) == 8 for r in got["rows"]), got
+            assert got["rows"][0][0] == "You" and "C-bet:" not in got["note"], got
 
         @step("PHONE: at 390 wide the header's nav and Sign out are wholly on screen")
         def _():

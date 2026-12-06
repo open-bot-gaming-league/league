@@ -159,18 +159,25 @@
     return '<td class="' + cls(r) + '">' + signed(r, 1) + "</td>";
   }
 
+  // A share of a seat's chances, with how many there were: a dash when there were none.
+  function chances(a, b) {
+    return "<td>" + (b ? pct(a, b) + ' <span class="note">/' + num(b) + "</span>" : "\u2014") + "</td>";
+  }
+
   function boards(s, st) {
-    // Boards filed before together_net have no rate column at all: their page reads as it did.
+    // Boards filed before together_net, or before the continuation bets, have no such columns at all: their page reads as it did.
     var rate = st.opponents.some(function (o) { return o.together_net != null; });
+    var cb = st.opponents.some(function (o) { return o.cbet_chances != null; });
+    function cbets(o) { return cb ? chances(o.cbet, o.cbet_chances) + chances(o.fcb, o.fcb_chances) : ""; }
     var opp = st.opponents.map(function (o) {
       return "<tr><td>" + esc(o.name) + (o.copies > 1 ? ' <span class="note">\u00D7' + o.copies + "</span>" : "") + "</td><td>" + num(o.hands) +
         "</td><td>" + pct(o.vpip, o.seat_hands) + "</td><td>" + pct(o.pfr, o.seat_hands) +
-        "</td><td>" + num(o.together) + '</td><td class="' + cls(o.challenger_net) + '">' + signed(o.challenger_net, 1) +
+        "</td>" + cbets(o) + "<td>" + num(o.together) + '</td><td class="' + cls(o.challenger_net) + '">' + signed(o.challenger_net, 1) +
         "</td>" + (rate ? perHand(o) : "") + '<td class="' + cls(o.net) + '">' + signed(o.net, 1) + "</td></tr>";
     }).join("");
     // Your own VPIP and PFR, to read beside theirs (boards filed before it have no `you`).
     var you = st.you ? '<tr class="you"><td>You</td><td>' + num(st.you.hands) + "</td><td>" + pct(st.you.vpip, st.you.hands) +
-      "</td><td>" + pct(st.you.pfr, st.you.hands) + "</td><td></td><td></td>" + (rate ? "<td></td>" : "") + "<td></td></tr>" : "";
+      "</td><td>" + pct(st.you.pfr, st.you.hands) + "</td>" + cbets(st.you) + "<td></td><td></td>" + (rate ? "<td></td>" : "") + "<td></td></tr>" : "";
     var ends = (st.endings || []).map(function (e) {
       return "<tr><td>" + (ENDINGS[e.ending] || esc(e.ending)) + "</td><td>" + num(e.hands) + "</td><td>" + pct(e.hands, st.hands) +
         '</td><td class="' + cls(e.net_bb) + '">' + signed(e.net_bb, 1) + "</td></tr>";
@@ -186,9 +193,11 @@
         " s</td><td>" + esc(STOPS[r.stop_reason] || r.stop_reason) + (r.error ? ': <span class="error">' + esc(r.error) + "</span>" : "") + "</td></tr>";
     }).join("");
     return '<div class="boards">' +
-      '<div class="panel"><h2>Opponents</h2><table class="board"><thead><tr><th>Bot</th><th>Hands</th><th>VPIP</th><th>PFR</th>' +
-      "<th>Pots with you</th><th>Your net against it</th>" + (rate ? "<th>Your bb/100 in those hands</th>" : "") + "<th>Its net</th></tr></thead><tbody>" + you + opp + "</tbody></table>" +
-      '<p class="note">\u00D7N: up to N copies of it at your table at once; hands count once however many sat in. VPIP and PFR: how often a copy put chips in, and raised, before the flop by choice. Pots with you: hands you both put chips in by choice (a call, bet or raise; a blind alone is not). Your net against it: each hand\u2019s chips go from those who lost them to those who won them, so these add up to your net.' + (rate ? " Your bb/100 in those hands: your net against it in the hands you both played, per 100 of those hands (each counted once, however many pots); the rest of your net against it is blinds and folds." : "") + '</p></div>' +
+      '<div class="panel wide"><h2>Opponents</h2><table class="board"><thead><tr><th>Bot</th><th>Hands</th><th>VPIP</th><th>PFR</th>' +
+      (cb ? "<th>C-bet</th><th>Folds to c-bet</th>" : "") + "<th>Pots with you</th><th>Your net against it</th>" + (rate ? "<th>Your bb/100 in those hands</th>" : "") + "<th>Its net</th></tr></thead><tbody>" + you + opp + "</tbody></table>" +
+      '<p class="note">\u00D7N: up to N copies of it at your table at once; hands count once however many sat in. VPIP and PFR: how often a copy put chips in, and raised, before the flop by choice.' +
+      (cb ? " C-bet: how often it bet the flop when it made the last raise before it and no one had bet the flop yet. Folds to c-bet: how often it folded when such a bet came to it before any raise. /N: the chances it had." : "") +
+      ' Pots with you: hands you both put chips in by choice (a call, bet or raise; a blind alone is not). Your net against it: each hand\u2019s chips go from those who lost them to those who won them, so these add up to your net.' + (rate ? " Your bb/100 in those hands: your net against it in the hands you both played, per 100 of those hands (each counted once, however many pots); the rest of your net against it is blinds and folds." : "") + '</p></div>' +
       '<div class="panel"><h2>Your positions</h2><table class="board"><thead><tr><th>Seat</th><th>Hands</th><th>Net bb</th><th>bb/100</th></tr></thead><tbody>' +
       pos + "</tbody></table></div>" +
       (ends ? '<div class="panel"><h2>Where your hands ended</h2><table class="board"><thead><tr><th></th><th>Hands</th><th>Share</th><th>Net bb</th></tr></thead><tbody>' +

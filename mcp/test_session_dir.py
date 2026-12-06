@@ -92,7 +92,7 @@ def test_your_vpip_and_pfr_and_where_your_hands_ended_from_the_hand_lines():
                else "showdown" if h["showdown"] else "uncontested")
         ends[end] += 1
         nets[end] += me["won"] - me["put"]
-    assert st["you"] == {"hands": 80, "vpip": vpip, "pfr": pfr} and 0 < pfr <= vpip < 80
+    assert {k: st["you"][k] for k in ("hands", "vpip", "pfr")} == {"hands": 80, "vpip": vpip, "pfr": pfr} and 0 < pfr <= vpip < 80
     got = {e["ending"]: e for e in st["endings"]}
     assert list(got) == list(session_dir.ENDINGS)
     assert {k: e["hands"] for k, e in got.items()} == ends and sum(ends.values()) == 80
@@ -258,7 +258,7 @@ def test_the_boards_on_hands_made_by_hand():
     assert {p["position"]: p["hands"] for p in out["positions"]}["BB"] == 1
     # What moved in the pot played together (A, split: nothing) and what came from blinds and folds (B's, C's).
     assert (opp["A"]["together_net"], opp["B"]["together_net"], opp["C"]["together_net"]) == (0.0, 0.0, 0.0)
-    assert out["you"] == {"hands": 2, "vpip": 1, "pfr": 1}
+    assert {k: out["you"][k] for k in ("hands", "vpip", "pfr")} == {"hands": 2, "vpip": 1, "pfr": 1}
     ends = {e["ending"]: (e["hands"], e["net_bb"]) for e in out["endings"]}
     assert ends["showdown"] == (1, 1.0) and ends["fold_flop"] == (1, -1.0) and ends["uncontested"] == (0, 0.0)
 
@@ -275,3 +275,77 @@ def test_a_pot_played_together_and_lost_counts_against_you_in_those_pots():
     assert opp["A"]["together"] == 1 and opp["A"]["together_net"] == opp["A"]["challenger_net"] == -3.0
     assert (opp["B"]["together_net"], opp["C"]["together_net"]) == (0.0, 0.0)
     assert {e["ending"]: e["hands"] for e in out["endings"]}["fold_flop"] == 1
+
+
+def _cbets_by_rule(events):
+    """The continuation-bet counts of a hand by their definitions, chair by
+    chair (the board's own code walks the flop once instead)."""
+    out = {k: set() for k in session_dir.CBETS}
+    raises = [e["seat"] for e in events if e["round"] == 0 and e["kind"] in ("raise", "bet")]
+    flop = [e for e in events if e["round"] == 1]
+    if not raises:
+        return out
+    agg = raises[-1]
+    first = next((i for i, e in enumerate(flop) if e["seat"] == agg), None)
+    if first is None or any(e["kind"] in ("bet", "raise") for e in flop[:first]):
+        return out
+    out["cbet_chances"].add(agg)
+    if flop[first]["kind"] == "bet":
+        out["cbet"].add(agg)
+        for chair in {e["seat"] for e in flop} - {agg}:
+            j = next(j for j, e in enumerate(flop) if e["seat"] == chair and j > first) if any(
+                e["seat"] == chair for e in flop[first + 1:]) else None
+            if j is not None and not any(e["kind"] == "raise" for e in flop[first + 1:j]):
+                out["fcb_chances"].add(chair)
+                if flop[j]["kind"] == "fold":
+                    out["fcb"].add(chair)
+    return out
+
+
+def test_continuation_bets_counted_from_the_hand_lines():
+    """Each opponent's and your continuation bets on the fixture, recounted
+    hand by hand from their definitions."""
+    st, chal = SessionDir(FIXTURE).stats("fixture-1"), _challengers()
+    want = {}
+    you = dict.fromkeys(session_dir.CBETS, 0)
+    for h in hands():
+        got = _cbets_by_rule(h["events"])
+        me = next(s for s in h["seats"] if s["entry"] in chal[h["table"]])
+        for s in h["seats"]:
+            row = you if s is me else want.setdefault(s["name"], dict.fromkeys(session_dir.CBETS, 0))
+            for k in session_dir.CBETS:
+                row[k] += s["chair"] in got[k]
+    assert {k: st["you"][k] for k in session_dir.CBETS} == you
+    assert {o["name"]: {k: o[k] for k in session_dir.CBETS} for o in st["opponents"]} == want
+    total = {k: sum(r[k] for r in [you, *want.values()]) for k in session_dir.CBETS}
+    assert 0 < total["cbet"] < total["cbet_chances"] and 0 < total["fcb"] < total["fcb_chances"], total
+    for o in st["opponents"]:
+        assert o["cbet"] <= o["cbet_chances"] <= o["pfr"] and o["fcb"] <= o["fcb_chances"]
+
+
+@pytest.mark.parametrize("events,want", [
+    # A (chair 1) raises, B (2) calls; A bets the flop, B folds: a continuation bet folded to.
+    ([(1, "raise", 0), (2, "call", 0), (1, "bet", 1), (2, "fold", 1)],
+     {"cbet_chances": {1}, "cbet": {1}, "fcb_chances": {2}, "fcb": {2}}),
+    # A checks the flop: a chance not taken; nobody faced a continuation bet.
+    ([(1, "raise", 0), (2, "call", 0), (2, "check", 1), (1, "check", 1)],
+     {"cbet_chances": {1}, "cbet": set(), "fcb_chances": set(), "fcb": set()}),
+    # B bets into A first: A had no chance.
+    ([(1, "raise", 0), (2, "call", 0), (2, "bet", 1), (1, "call", 1)],
+     {"cbet_chances": set(), "cbet": set(), "fcb_chances": set(), "fcb": set()}),
+    # A bets, B raises, C folds to the raise: B faced the bet, C faced the raise.
+    ([(1, "raise", 0), (2, "call", 0), (3, "call", 0), (1, "bet", 1), (2, "raise", 1), (3, "fold", 1), (1, "fold", 1)],
+     {"cbet_chances": {1}, "cbet": {1}, "fcb_chances": {2}, "fcb": set()}),
+    # The last raiser counts: A raises, B re-raises, A calls; B bets the flop, A calls.
+    ([(1, "raise", 0), (2, "raise", 0), (1, "call", 0), (1, "check", 1), (2, "bet", 1), (1, "call", 1)],
+     {"cbet_chances": {2}, "cbet": {2}, "fcb_chances": {1}, "fcb": set()}),
+    # No raise before the flop (a limped pot): no continuation bet.
+    ([(1, "call", 0), (2, "check", 0), (1, "bet", 1), (2, "fold", 1)],
+     {"cbet_chances": set(), "cbet": set(), "fcb_chances": set(), "fcb": set()}),
+    # A is all in before the flop and never acts on it: no chance.
+    ([(1, "raise", 0), (2, "call", 0)],
+     {"cbet_chances": set(), "cbet": set(), "fcb_chances": set(), "fcb": set()}),
+])
+def test_continuation_bets_by_hand(events, want):
+    ev = [{"seat": s, "kind": k, "round": r} for s, k, r in events]
+    assert session_dir._cbets(ev) == want == _cbets_by_rule(ev)

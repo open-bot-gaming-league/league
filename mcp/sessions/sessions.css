@@ -50,6 +50,7 @@ a.live { color: var(--win); }
 .log .ts { color: var(--dim); display: inline-block; width: 62px; }
 tr.pinned td { background: #12261c; }
 table.board tr.you td { color: var(--accent); }
+.boards > .wide { grid-column: 1 / -1; overflow-x: auto; }  /* the opponents board: its columns need the width */
 
 .empty { color: var(--dim); padding: 30px 0; }
 table.board { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
