@@ -39,7 +39,8 @@ def find(db, account):
             if db.collection(c).document(account).get().exists]
     for collection, field in (("table-sessions", "owner"), ("access", "subject"), ("refresh", "subject"), ("codes", "subject"),
                               ("program-tokens", "account"), ("program-usage", "account"), ("bot-submissions", "account"),
-                              ("ranked-tables", "account"), ("sessions", "owner"), ("session-secrets", "owner")):
+                              ("ranked-tables", "account"), ("sessions", "owner"), ("session-secrets", "owner"),
+                              ("feedback", "account")):
         for doc in db.collection(f"oauth_{collection}").stream():
             record = json.loads(doc.get("record"))
             if record.get(field) != account:
@@ -47,6 +48,9 @@ def find(db, account):
             refs.append((f"oauth_{collection}", doc.id))
             if collection == "table-sessions" and "watch" in record:  # an old watch token: keyed by its sha256
                 refs.append(("oauth_watch-tokens", hashlib.sha256(record["watch"].encode()).hexdigest()))
+    # Its feedback rate for this hour (feedback.py), if it sent any lately.
+    if db.collection("oauth_feedback-rate").document("account:" + account).get().exists:
+        refs.append(("oauth_feedback-rate", "account:" + account))
     # The balance goes last, after the sessions: a session marked failed
     # while this runs is refunded only into a balance that is still there.
     if db.collection("oauth_credits").document(account).get().exists:

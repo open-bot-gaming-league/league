@@ -132,10 +132,10 @@ def run_server():
 class Site:
     """Our server with a fake GitHub; `browser(user)` and `agent(user)`
     sign in as that GitHub user. wiring: what the test's bots maker gave
-    the server (a Wiring), if any."""
+    the server (a Wiring), if any; store: the server's record store."""
 
-    def __init__(self, base, fake, wiring=None):
-        self.base, self.fake, self.wiring = base, fake, wiring
+    def __init__(self, base, fake, wiring=None, store=None):
+        self.base, self.fake, self.wiring, self.store = base, fake, wiring, store
 
     @asynccontextmanager
     async def browser(self, user):
@@ -210,7 +210,7 @@ def _site(serve_asgi, port, store, bots=None, table_url=None):
         base = f"http://127.0.0.1:{port}"
         with serve_asgi(league_app(base, idp_base, store, kept if bots else None, table_url), port):
             wiring = made[0] if made and isinstance(made[0], Wiring) else Wiring(made[0]) if made else None
-            yield Site(base, fake, wiring)
+            yield Site(base, fake, wiring, store)
 
 
 @pytest.fixture(params=["memory", "firestore"])

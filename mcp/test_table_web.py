@@ -523,6 +523,59 @@ async def test_the_league_header_is_served_to_every_page_and_says_who_is_signed_
 
 
 @pytest.mark.asyncio
+async def test_feedback_is_sent_from_any_page_signed_in_or_not(site_on, info_table):
+    """POST /table/site/api/feedback (feedback.py): from a page of this site
+    only, as JSON; it names the signed-in account, or none."""
+    import secrets
+
+    import feedback as fb
+    tag = secrets.token_hex(4)  # this run's feedback and address, in a store an earlier run may have written to
+    addr = "10.%d.%d.%d" % tuple(secrets.token_bytes(3))
+
+    async def sent():
+        return {fid: r for fid, r in [(k, await site.store.get(fb.KIND, k)) for k in await _feedback_ids(site.store)]}
+
+    with site_on(info_table) as site:
+        async with httpx2.AsyncClient(base_url=site.base) as http:
+            r = await http.post("/table/site/api/feedback", json={"text": "hi " + tag, "page": site.base + "/docs/"},
+                                headers={"x-forwarded-for": "6.6.6.6, " + addr})
+            assert r.status_code == 204, r.text
+            assert (await http.post("/table/site/api/feedback", json={"text": "x"},
+                                    headers={"Origin": "https://elsewhere.example"})).status_code == 403
+            assert (await http.post("/table/site/api/feedback", content=b'{"text": "x"}',
+                                    headers={"Content-Type": "text/plain"})).status_code == 415
+            assert (await http.post("/table/site/api/feedback", json={"text": " "})).json()["error"] == "write something first"
+            # A body is measured before it is parsed: past BODY_MAX it is refused, with a length or chunked.
+            # (A short text and a long other field: past the cap, the body is not parsed at all.)
+            big = json.dumps({"text": "big " + tag, "pad": "y" * table_web.BODY_MAX}).encode()
+            assert (await http.post("/table/site/api/feedback", content=big,
+                                    headers={"Content-Type": "application/json"})).status_code == 413
+
+            async def chunks():
+                for i in range(0, len(big), 4096):
+                    yield big[i:i + 4096]
+            assert (await http.post("/table/site/api/feedback", content=chunks(),
+                                    headers={"Content-Type": "application/json"})).status_code == 413
+            for _ in range(fb.ADDRESS_RATE - 1):
+                assert (await http.post("/table/site/api/feedback", json={"text": "x " + tag},
+                                        headers={"x-forwarded-for": addr})).status_code == 204
+            r = await http.post("/table/site/api/feedback", json={"text": "x"}, headers={"x-forwarded-for": addr})
+            assert r.status_code == 429 and int(r.headers["retry-after"]) > 0
+        async with site.browser(USER_A) as browser:
+            assert (await browser.post("/table/site/api/feedback", json={"text": "the dock " + tag, "page": "p"})).status_code == 204
+        got = sorted((r["text"], r["account"], r["page"]) for r in (await sent()).values() if r["text"].endswith(tag))
+        assert got[0] == ("hi " + tag, None, site.base + "/docs/") and ("the dock " + tag, "github:1001", "p") in got
+        assert len(got) == 1 + (fb.ADDRESS_RATE - 1) + 1
+
+
+async def _feedback_ids(store):
+    """The ids of the feedback filed in a test's store (memory, or Firestore's emulator)."""
+    if hasattr(store, "_data"):
+        return list(store._data["feedback"])
+    return [d.id async for d in store._db().collection("oauth_feedback").stream()]
+
+
+@pytest.mark.asyncio
 async def test_where_sessions_are_queued_the_header_has_the_accounts_credits(bot_site, info_table, monkeypatch):
     """Sessions cost credits (credits.py): where they are queued here, the
     header shows the signed-in account's balance, read as the queue's

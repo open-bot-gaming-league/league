@@ -9,6 +9,7 @@ or their program with a program token (programs.py).
     GET  /table/results/<id>         a ranked table's results (no sign-in: anyone with the link)
     GET  /table/<asset>              the page's files (table.js, table.css, cardmotion.js, sizing.js)
     GET  /table/site/<file>          the league's header (league.js, league.css), on every page of the site
+    POST /table/site/api/feedback    {text, page}: the Feedback box (feedback.py), signed in or not: 204
     GET  /table/site/api/header      for the header: {account: {name}, signOut, nav: {sessions, ring}[, credits]}:
                                      credits, the account's balance, where sessions are queued here (credits.py)
     GET  /table/signin?next=<path>   sign in (GitHub or Google), then back to <path>
@@ -52,7 +53,9 @@ TableWeb.json_body: a POST with a JSON body, refused if the browser says it
 comes from another origin. With SameSite=Lax cookies that keeps other
 sites from acting for a signed-in user. A program's token is sent by the
 program itself, never by a browser on its own, so it needs no such check;
-a request carrying one is judged by it alone.
+a request carrying one is judged by it alone. Its body is at most BODY_MAX bytes
+(413), counted before it is parsed: the feedback route takes one from
+anyone, signed in or not.
 """
 
 from __future__ import annotations
@@ -76,6 +79,8 @@ from starlette.responses import FileResponse, HTMLResponse, JSONResponse, Redire
 import programs
 from credits import Credits
 from oauth.provider import LeagueOAuthProvider, pkce_pair
+import feedback
+from feedback import Feedback
 from league_header import SITE_FILES, SITE_PATH, with_league_header
 from oauth.web import SITE_CLIENT_ID, league_page
 from pages import render
@@ -112,6 +117,11 @@ _PAGE_HEADERS = {
         "frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
     ),
 }
+
+
+# The most a JSON request body may be (json_body): every one is a few
+# fields; read whole before it is parsed, so it is bounded first.
+BODY_MAX = 64 << 10
 
 
 class ApiError(Exception):
@@ -203,6 +213,7 @@ class TableWeb:
         self.nav = {"sessions": False, "ring": False}
         # The account's compute credits, for the header: set where sessions are queued (server.py).
         self.credits: Credits | None = None
+        self.feedback = Feedback(provider.store)
 
     # ---- sign-in ----------------------------------------------------------------
 
@@ -388,9 +399,18 @@ class TableWeb:
         self.check_origin(request)
         if not request.headers.get("content-type", "").startswith("application/json"):
             raise ApiError(415, "send JSON")
+        # Measured before it is parsed, and as it arrives (a chunked body has no length).
+        length = request.headers.get("content-length")
+        if length is not None and length.isdigit() and int(length) > BODY_MAX:
+            raise ApiError(413, f"a request body is at most {BODY_MAX} bytes")
+        raw = bytearray()
+        async for chunk in request.stream():
+            raw += chunk
+            if len(raw) > BODY_MAX:
+                raise ApiError(413, f"a request body is at most {BODY_MAX} bytes")
         try:
-            body = await request.json()
-        except json.JSONDecodeError:
+            body = json.loads(raw)
+        except (json.JSONDecodeError, UnicodeDecodeError):
             raise ApiError(400, "bad JSON") from None
         if not isinstance(body, dict):
             raise ApiError(400, "send a JSON object")
@@ -479,6 +499,26 @@ class TableWeb:
         if self.credits is not None:
             body["credits"] = await self.credits.balance(account)
         return self._finish(JSONResponse(body, headers={"Cache-Control": "no-store"}), fresh)
+
+    async def send_feedback(self, request: Request) -> Response:
+        """/table/site/api/feedback {text, page}: a Feedback send
+        (feedback.py), from a page of this site; signed in or not. 204, or
+        400/413/429 (Retry-After) with why."""
+        headers = {"Cache-Control": "no-store"}
+        try:
+            body = await self.json_body(request)
+        except ApiError as e:
+            return JSONResponse(e.body, status_code=e.status, headers=headers)
+        # A refresh rotates the sign-in cookies: every answer from here sets them.
+        account, fresh = await self.signed_in(request)
+        address = feedback.client_address(request.headers, request.client.host if request.client else None)
+        try:
+            await self.feedback.send(body.get("text"), body.get("page"), account, address)
+        except feedback.Refused as e:
+            if e.retry_after is not None:
+                headers["Retry-After"] = str(e.retry_after)
+            return self._finish(JSONResponse({"error": str(e)}, status_code=e.status, headers=headers), fresh)
+        return self._finish(Response(status_code=204, headers=headers), fresh)
 
     async def who(self, account: str | None) -> dict | None:
         """The signed-in player as the pages show them in their header:
@@ -620,6 +660,7 @@ def register_table_routes(server: MCPServer, web: TableWeb) -> None:
         return FileResponse(SITE_FILES[name], headers={"Cache-Control": "no-cache"})
 
     server.custom_route(SITE_PATH + "/api/header", methods=["GET"])(web.header)
+    server.custom_route(SITE_PATH + "/api/feedback", methods=["POST"])(web.send_feedback)
     server.custom_route(SITE_PATH + "/{name}", methods=["GET"])(site_file)
     api = {
         ("GET", "info"): web.api(web.info, auth=False),

@@ -79,6 +79,7 @@ KINDS = (
     "signin-allowlist",
     "session-secrets", "sessions", "account-sessions", "session-sweep",
     "credits",
+    "feedback", "feedback-rate",
 )
 
 Record = dict[str, Any]

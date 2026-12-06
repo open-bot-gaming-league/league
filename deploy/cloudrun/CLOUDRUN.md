@@ -267,7 +267,7 @@ Create, in `PROJECT`:
    expire:
 
    ```sh
-   for c in oauth_pending oauth_codes oauth_access oauth_refresh; do
+   for c in oauth_pending oauth_codes oauth_access oauth_refresh oauth_feedback-rate; do
      gcloud firestore fields ttls update expires_at --project PROJECT \
        --collection-group=$c --enable-ttl
    done
@@ -391,6 +391,32 @@ account; a restart of the service clears it. If `/state` is ever moved to
 a Cloud Storage volume, hands then outlive restarts, which changes
 what we keep: check that docs/PRIVACY.md still holds before doing it.
 Cloud Run's request logs are Google's, kept for its default retention.
+
+### Feedback
+
+What someone sends as feedback from a page of the site, with the page's
+address and the signed-in account (or none), goes to
+`POST /table/site/api/feedback` (`mcp/feedback.py`). It lands in `oauth_feedback`, one document each;
+nothing is emailed or posted anywhere. Rates per hour live in
+`oauth_feedback-rate` and expire with their hour (the TTL policy above):
+an account 10, an address without an account 3 (kept only as its
+sha256), everyone without an account together 30. So about ten
+addresses sending 3 each stop anonymous feedback for the rest of that
+hour; signed-in feedback goes on. A rate record stops counting at its
+hour's end and Firestore's TTL deletes it later (usually within a day),
+once the policy above is on: an existing deployment must add it. The
+sender's address is the last `X-Forwarded-For` entry, the one Cloud
+Run's front end adds; behind another proxy every anonymous sender would
+share that proxy's address. Every JSON request body is refused past
+64 KiB (413) before it is parsed (`BODY_MAX`, `mcp/table_web.py`).
+
+To see what came in, with ADC for `PROJECT`:
+
+    python3 deploy/cloudrun/feedback.py --project PROJECT            # how many in the last day, per day: no text
+    python3 deploy/cloudrun/feedback.py --project PROJECT --days 7 --text   # and what each says
+
+`delete_account.py` lists and deletes an account's feedback with the rest
+of its records; anonymous feedback names no one and stays.
 
 ### Check
 
