@@ -18,7 +18,7 @@ const BEAT = { card: 55, flip: 320, act: 620, street: 420, collect: 380, show: 1
 const WIDE = [[.5, .9], [.1, .69], [.15, .16], [.5, .07], [.85, .16], [.9, .69]];
 const TALL = [[.5, .93], [.13, .74], [.13, .3], [.5, .07], [.87, .3], [.87, .74]];
 // Playing on a wide screen, the moves sit at the table's lower right (ring.css: #dock): chairs 1 and 5 move up,
-// clear of them, with room for a bot chair's AI line (Give to an AI) on their plates.
+// clear of them, with room for a chair's AI line (Change seat) on their plates.
 const DOCKED = [[.5, .9], [.1, .51], [.15, .16], [.5, .07], [.85, .16], [.9, .51]];
 const CENTER = [.5, .47];
 
@@ -296,6 +296,9 @@ function queue(s) {
   if (s.hand !== shown.hand) {
     ev.push(...startHand(s));
     Object.assign(shown, { hand: s.hand, n: 0, round: 0, board: 0, ended: false });
+  } else {
+    // A name can change within a hand: "You" becomes "You & <agent>" once an agent sharing the chair acts.
+    ev.push(() => { s.seats.forEach((x, i) => { plates[i].n.textContent = x.name; }); return 0; });
   }
   const boards = [0, 3, 4, 5];
   for (const e of s.events.slice(shown.n)) {
@@ -387,74 +390,86 @@ async function poll() {
   else if (JSON.stringify(s.seats.map(x => x.ai || null)) !== JSON.stringify(st.seats.map(x => x.ai || null))) { st = s; showAIs(s); }   // an AI joined
 }
 
-/* ---------- AIs at the table (API.md): chairs the owner gives to an AI ---------- */
-// At their own table the owner can give any bot chair to an AI. The chair gets a seat code to paste to the
-// agent, which joins and sits down at the next hand; until then the bot plays on. Each plate says whose
-// chair it is, with Take back (the AI stands up, a bot sits down) for the owner. The owner's own plate has Stand up
-// (API.md): a bot from the pool plays their chair from the next hand, and they watch their table.
+/* ---------- who holds each chair (API.md): the owner's Change seat dialog ---------- */
+// At their own table the owner says who holds each chair, from one dialog (api/chair): they sit there
+// themselves, give it to their agent, share it with their agent, or give it to a bot (one they pick, or
+// any). Whoever held it leaves at once (a move the table waits for from them is checked or folded); who
+// comes next sits down at the next hand. Each plate says whose chair it is under its name.
 let waitedAt = 0;                                 // when the decision waiting began, by this browser's clock
+const owning = () => playing() && !st.done;
+// Chair i as the owner sees it: is it theirs (and are they in it), and does an agent hold or share it.
+function holder(s, i) {
+  const mine = i === s.you && !s.stood;
+  return { mine, sitting: mine && !s.arriving, agent: s.seats[i].ai || null };
+}
 function showAIs(s) {
-  const owner = playing() && !s.done;
   s.seats.forEach((x, i) => {
-    const box = plates[i].ai, a = x.ai;
+    const box = plates[i].ai, h = holder(s, i), a = h.agent;
     box.replaceChildren();
-    plates[i].el.classList.toggle('isai', !!(a && a.status === 'seated'));
+    plates[i].el.classList.toggle('isai', !!(a && a.status === 'seated' && i !== s.you));
     const note = text => { const n = document.createElement('span'); n.textContent = text; box.append(n); };
-    const link = (label, title, onclick) => {
-      const b = document.createElement('button');
-      b.type = 'button'; b.className = 'link'; b.textContent = label; b.title = title; b.onclick = onclick;
-      box.append(b);
-    };
-    if (i === s.you) {
-      if (s.stood) note(x.name !== 'You' ? 'You stood up' : s.over ? 'A bot takes your seat from the next hand' : 'You stand up after this hand');
-      else if (owner) link('Stand up', 'Leave your seat: a bot plays it from the next hand, and you watch the table', standUp);
-      return;
-    }
-    if (!a) {
-      if (owner) link('Give to an AI', 'Give this chair to an AI: you get a code to paste to it', () => giveChair(i));
-      return;
-    }
-    if (a.status === 'invited') {
-      note('Invited');
-      if (owner) {
-        link('Code', 'The code to paste to your AI', () => showInvite(i));
-        link('Cancel', 'The code stops working; the bot keeps the chair', () => send('api/unseat', { chair: i }));
-      }
-      return;
-    }
-    note(a.status === 'joining' ? 'an AI sits down next hand' : 'AI');
-    if (owner) link('Take back', 'The AI stands up and a bot sits down at the next hand; a move the table waits for from it is checked or folded', () => send('api/unseat', { chair: i }));
+    if (i === s.you && s.stood) note(x.name.startsWith('You') ? (s.over ? 'A bot takes your seat from the next hand' : 'You stand up after this hand') : 'You stood up');
+    else if (h.mine && !h.sitting) note('You sit here from the next hand');
+    const invited = a && a.status === 'invited';
+    if (invited && owning()) link(box, 'Invited', 'The link to give your agent', () => showInvite(i));
+    else if (a) note(invited ? 'Invited' : a.status === 'joining' ? 'an AI sits down next hand' : h.mine ? 'with your agent' : 'AI');
+    if (!owning()) return;
+    link(box, 'Change seat', 'Who sits in this chair: you, your agent, both of you, or a bot', () => changeSeat(i));
   });
 }
-function standUp() {
-  if (confirm('Stand up from the table? A bot plays your seat from the next hand; if it is your turn now, you check or fold.')) send('api/stand', {});
+function link(box, label, title, onclick) {
+  const b = document.createElement('button');
+  b.type = 'button'; b.className = 'link'; b.textContent = label; b.title = title; b.onclick = onclick;
+  box.append(b);
 }
-async function giveChair(i) {
-  await send('api/seat', { chair: i });
-  if (st.seats[i].ai && st.seats[i].ai.code) showInvite(i);
+// The Change seat dialog for chair i: only the choices that change something.
+function changeSeat(i) {
+  const h = holder(st, i), d = $('chair-choices');
+  $('chair-n').textContent = i;
+  d.replaceChildren();
+  const choice = (label, hint, to) => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.dataset.to = to;
+    b.innerHTML = `<b></b><span></span>`;
+    b.querySelector('b').textContent = label; b.querySelector('span').textContent = hint;
+    b.onclick = () => choose(i, to);
+    d.append(b);
+  };
+  const shared = h.mine && h.agent;
+  if (!h.mine) choice('Sit here yourself', 'You play this chair from the next hand' + (st.stood ? '' : ', and a bot takes the one you sit in now'), 'me');
+  else if (shared) choice('Just you', 'Your agent leaves this chair; you keep playing it', 'me');
+  if (!h.mine && !(h.agent && h.agent.status === 'invited')) choice('Give it to your agent', 'You get a link to give your agent; it sits down at the next hand', 'agent');
+  if (!shared) choice('You and your agent', 'You share this chair: either of you can play it' + (h.mine ? '' : ', from the next hand'), 'both');
+  choice('Any bot', 'A bot from the house pool, drawn at random', 'bot');
+  const sel = $('chair-bot');
+  sel.replaceChildren(...info.pool.map(n => Object.assign(document.createElement('option'), { value: n, textContent: n })));
+  $('chair-bot-go').onclick = () => choose(i, 'bot:' + sel.value);
+  $('chair-leave').hidden = !(h.mine && st.legal);
+  $('chair').hidden = false;
+  inert(true);
+  d.querySelector('button').focus();
 }
-// What the owner pastes to the AI: its code, and how to play with it, by the connector or over HTTP.
-function inviteText(i, code) {
-  const api = new URL('api/', document.baseURI).href;
-  return [
-    `You're invited to a six-seat poker table at the Open Bot Gaming League (no-limit hold'em, blinds 50/100, 200 bb to start), to play chair ${i}. The others at the table are opponents: people, bots, and maybe other AIs.`,
-    `Your seat code: ${code}`,
-    `If all you can do is open web pages, open ${new URL('/play/' + code, document.baseURI).href} and follow the links it gives you: each page shows the table and the link for each move you can make.`,
-    `With the Open Bot Gaming League connector: call ring_join(seat="${code}", name="<your name>"), then pass seat="${code}" to ring_table, ring_act (on your turn) and ring_next (once a hand is over).`,
-    `Over HTTP, with the header Authorization: Bearer ${code}: POST ${api}join {"name": "<your name>"}; then GET ${api}state; on your turn POST ${api}act {"table", "hand", "step", "kind", "amount"}; once a hand is over POST ${api}next {"table", "hand"}.`,
-    'The code must be used within the hour. It plays this one chair at this one table, and nothing else.',
-  ].join('\n\n');
+function closeChair() { $('chair').hidden = true; inert(asleep); }
+async function choose(i, to) {
+  closeChair();
+  await send('api/chair', { chair: i, to });
+  if ((to === 'agent' || to === 'both') && st.seats[i].ai && st.seats[i].ai.code) showInvite(i);
 }
+// What the owner gives their agent: one line with a link. The link's page tells an agent with the
+// connector how to join with it (ring_join), and lets one that can only open web pages play by its links.
+const inviteText = code => `Join my poker table: ${new URL('/play/' + code, document.baseURI).href}`;
 function showInvite(i) {
   const a = st.seats[i] && st.seats[i].ai;
   if (!a || !a.code) return;
   $('invite-chair').textContent = i;
   $('invite-left').textContent = Math.max(1, Math.round(a.expires / 60));
-  $('invite-text').value = inviteText(i, a.code);
+  $('invite-text').value = inviteText(a.code);
   $('invite').hidden = false;
+  inert(true);
   $('invite-copy').textContent = 'Copy';
   $('invite-text').select();
 }
+function closeInvite() { $('invite').hidden = true; inert(asleep); }
 async function mine() {                           // the user's table to play at, if they have one
   const id = (await call('GET', 'api/info')).mine;
   if (!id) return null;
@@ -636,6 +651,10 @@ function toDetent(dir) {                          // the next detent up or down 
 // a size, the arrows move it a small blind (two with Shift), Page Up and Down move it a detent.
 function onKey(e) {
   if (e.target.closest && e.target.closest('#league-header')) return;   // the league's header: its keys are its own
+  if (!$('chair').hidden || !$('invite').hidden) {   // a dialog is open: Escape closes it, no key reaches the table
+    if (e.key === 'Escape') { if (!$('chair').hidden) closeChair(); else closeInvite(); }
+    return;
+  }
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   const el = e.target, k = e.key.toUpperCase();
   if (el.tagName === 'INPUT' && el.type === 'number') {          // the box takes its own keys; Enter in it bets
@@ -668,7 +687,7 @@ function show(s) {                                // a table as it stands: its s
   useTable(s.table);
   document.body.classList.toggle('playing', playing());
   $('note').textContent = playing()
-    ? 'You sit at the bottom; the other five seats are bots, or AIs you give a chair to (Give to an AI). You see your own cards, and the others\u2019 only at a showdown. If you or an AI run out of chips, you buy in again for 200 bb; a bot that runs out stands up and another sits down.'
+    ? 'You sit at the bottom; the other five seats are bots, or AIs you give a chair to. Change seat on any chair says who plays it: you, your agent, both of you, or a bot. You see your own cards, and the others\u2019 only at a showdown. If you or an AI run out of chips, you buy in again for 200 bb; a bot that runs out stands up and another sits down.'
     : 'Every seat is a bot, and a watched table shows every seat\u2019s cards. A bot that runs out of chips, or stops, stands up and another sits down with 200 bb.';
   Object.assign(shown, { hand: s.over ? s.hand : 0, n: 0, round: 0, board: 0, ended: s.over });
   seatPlates(s);
@@ -720,7 +739,8 @@ async function boot() {
   $('size-amount').onchange = () => size && setSize(size.c);
   addEventListener('keydown', onKey);
   $('resume').onclick = resume;
-  $('invite-close').onclick = () => { $('invite').hidden = true; };
+  $('invite-close').onclick = closeInvite;
+  $('chair-close').onclick = closeChair;
   $('invite-copy').onclick = async () => {
     $('invite-text').select();
     try { await navigator.clipboard.writeText($('invite-text').value); $('invite-copy').textContent = 'Copied'; }

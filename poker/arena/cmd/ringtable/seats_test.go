@@ -55,7 +55,7 @@ func seatServer(t *testing.T, hands int) (*server, *httptest.Server, *time.Time)
 func invite(t *testing.T, ts *httptest.Server, st state, owner string, chair int) string {
 	t.Helper()
 	var got state
-	if c := call(t, ts, "POST", "/api/seat", map[string]any{"table": st.Table, "owner": owner, "chair": chair}, fresh(&got)); c != 200 {
+	if c := call(t, ts, "POST", "/api/chair", map[string]any{"table": st.Table, "owner": owner, "chair": chair, "to": "agent"}, fresh(&got)); c != 200 {
 		t.Fatalf("seat chair %d: %d", chair, c)
 	}
 	a := got.Seats[chair].AI
@@ -216,36 +216,60 @@ func TestSeatCodes(t *testing.T) {
 // What only the owner may do, and what giving a chair refuses: a chair
 // already given, the owner's own chair, a chair out of range, a table only
 // watched, and anyone but the owner (a seat code cannot give chairs).
-func TestSeatRefusals(t *testing.T) {
-	_, ts, _ := seatServer(t, 30)
+func TestChairRefusals(t *testing.T) {
+	_, ts, _ := seatServer(t, 2)
 	owner := "github:1"
 	st := openPlay(t, ts, owner)
 	code := invite(t, ts, st, owner, 3)
+	call(t, ts, "POST", "/api/join", map[string]any{"seat": code, "name": "AI"}, nil)
+	var watched state
+	call(t, ts, "POST", "/api/new", map[string]any{}, &watched)
+	ask := func(m map[string]any) map[string]any {
+		return with(map[string]any{"table": st.Table, "owner": owner}, m)
+	}
 	for _, tc := range []struct {
+		why  string
 		body map[string]any
 		want int
 	}{
-		{map[string]any{"table": st.Table, "owner": owner, "chair": 3}, http.StatusConflict},
-		{map[string]any{"table": st.Table, "owner": owner, "chair": 0}, http.StatusBadRequest},
-		{map[string]any{"table": st.Table, "owner": owner, "chair": 6}, http.StatusBadRequest},
-		{map[string]any{"table": st.Table, "owner": "github:2", "chair": 1}, http.StatusNotFound},
-		{map[string]any{"table": st.Table, "chair": 1}, http.StatusBadRequest},
-		{map[string]any{"table": st.Table, "seat": code, "chair": 1}, http.StatusBadRequest},
-		{map[string]any{"table": open(t, ts, 9).Table, "owner": owner, "chair": 1}, http.StatusConflict},
+		{"agent for a chair already given", ask(map[string]any{"chair": 3, "to": "agent"}), http.StatusConflict},
+		{"me where the owner sits", ask(map[string]any{"chair": 0, "to": "me"}), http.StatusConflict},
+		{"no chair 6", ask(map[string]any{"chair": 6, "to": "bot"}), http.StatusBadRequest},
+		{"no chair -1", ask(map[string]any{"chair": -1, "to": "me"}), http.StatusBadRequest},
+		{"no to", ask(map[string]any{"chair": 1}), http.StatusBadRequest},
+		{"an unknown to", ask(map[string]any{"chair": 1, "to": "AI"}), http.StatusBadRequest},
+		{"a name on me", ask(map[string]any{"chair": 1, "to": "me:You"}), http.StatusBadRequest},
+		{"a bot not in the pool", ask(map[string]any{"chair": 1, "to": "bot:Shark"}), http.StatusBadRequest},
+		{"another account", map[string]any{"table": st.Table, "owner": "github:2", "chair": 1, "to": "bot"}, http.StatusNotFound},
+		{"no owner", map[string]any{"table": st.Table, "chair": 1, "to": "bot"}, http.StatusBadRequest},
+		{"a seat code", map[string]any{"table": st.Table, "seat": code, "chair": 3, "to": "bot"}, http.StatusBadRequest},
+		{"a table only watched", map[string]any{"table": watched.Table, "owner": owner, "chair": 1, "to": "bot"}, http.StatusConflict},
 	} {
-		if c := call(t, ts, "POST", "/api/seat", tc.body, nil); c != tc.want {
-			t.Errorf("seat %v: %d, want %d", tc.body, c, tc.want)
+		if c := call(t, ts, "POST", "/api/chair", tc.body, nil); c != tc.want {
+			t.Errorf("%s: %d, want %d", tc.why, c, tc.want)
 		}
-	}
-	if c := call(t, ts, "POST", "/api/unseat", map[string]any{"table": st.Table, "owner": owner, "chair": 1}, nil); c != http.StatusConflict {
-		t.Errorf("unseat a bot's chair: %d", c)
-	}
-	if c := call(t, ts, "POST", "/api/unseat", map[string]any{"table": st.Table, "seat": code, "chair": 3}, nil); c != http.StatusBadRequest {
-		t.Errorf("a code unseating: %d", c)
 	}
 	if c := call(t, ts, "POST", "/api/join", map[string]any{"seat": code, "name": "x", "owner": owner}, nil); c != http.StatusBadRequest {
 		t.Errorf("join with an owner: %d", c)
 	}
+	other := "github:9" // a table played to its 2-hand cap
+	st = openPlay(t, ts, other)
+	for !st.Done {
+		st = playHand(t, ts, st, other)
+	}
+	for _, to := range []string{"bot", "me", "agent", "both"} {
+		if c := call(t, ts, "POST", "/api/chair", map[string]any{"table": st.Table, "owner": other, "chair": 2, "to": to}, nil); c != http.StatusConflict {
+			t.Errorf("%s at a table that has ended: %d", to, c)
+		}
+	}
+}
+
+// with is m with more's keys added.
+func with(m, more map[string]any) map[string]any {
+	for k, v := range more {
+		m[k] = v
+	}
+	return m
 }
 
 // An AI's name is cleaned and capped; one already at the table gets a
@@ -298,7 +322,7 @@ func TestSeatRemovedTwiceBeforeTheNextHand(t *testing.T) {
 	}
 	unseat := func() {
 		t.Helper()
-		if c := call(t, ts, "POST", "/api/unseat", map[string]any{"table": st.Table, "owner": owner, "chair": 3}, fresh(&st)); c != 200 {
+		if c := call(t, ts, "POST", "/api/chair", map[string]any{"table": st.Table, "owner": owner, "chair": 3, "to": "bot"}, fresh(&st)); c != 200 {
 			t.Fatalf("unseat: %d", c)
 		}
 	}
@@ -350,7 +374,7 @@ func TestSeatExpiryAndRemoval(t *testing.T) {
 	early := invite(t, ts, st, owner, 2)
 	bot := st.Seats[2].Name
 	call(t, ts, "POST", "/api/join", map[string]any{"seat": early, "name": "Early"}, nil)
-	if c := call(t, ts, "POST", "/api/unseat", map[string]any{"table": st.Table, "owner": owner, "chair": 2}, fresh(&st)); c != 200 {
+	if c := call(t, ts, "POST", "/api/chair", map[string]any{"table": st.Table, "owner": owner, "chair": 2, "to": "bot"}, fresh(&st)); c != 200 {
 		t.Fatalf("unseat: %d", c)
 	}
 	if _, c := (as{code: early}).state(t, ts, st.Table); c != http.StatusNotFound {
@@ -378,7 +402,7 @@ func TestSeatExpiryAndRemoval(t *testing.T) {
 					t.Fatalf("waiting on chair 3: waited %d, name %q", v.Waited, v.Seats[3].Name)
 				}
 				hand := st.Hand
-				if c := call(t, ts, "POST", "/api/unseat", map[string]any{"table": st.Table, "owner": owner, "chair": 3}, fresh(&st)); c != 200 {
+				if c := call(t, ts, "POST", "/api/chair", map[string]any{"table": st.Table, "owner": owner, "chair": 3, "to": "bot"}, fresh(&st)); c != 200 {
 					t.Fatalf("unseat while waiting: %d", c)
 				}
 				if st.Hand != hand || !st.Over && st.ToAct == 3 {

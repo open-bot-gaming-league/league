@@ -60,12 +60,13 @@ func (s *server) act(r *http.Request) (any, error) {
 	if err := tb.t.Submit(you, q.Hand, q.Step, a); err != nil { // the decision is the one waiting: only an illegal move
 		return nil, refuse(http.StatusBadRequest, "%v", err)
 	}
+	tb.acted(q.Seat)
 	if !h.Over() {
 		if err := tb.advance(); err != nil {
 			return nil, err
 		}
 	}
-	return tb.view(you), nil
+	return tb.view(you, q.Seat == ""), nil
 }
 
 // move reads an act request's kind and amount as the person's move. bet

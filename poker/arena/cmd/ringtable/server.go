@@ -38,7 +38,8 @@ type entrant struct {
 // player is a seated bot with the name the page shows for it.
 type player struct {
 	sdk.Bot
-	name string
+	name  string
+	owner bool // the owner's seat: "Host" to anyone else
 }
 
 // Fault passes on the bot's fault, so that the table stands up a bot that
@@ -96,11 +97,12 @@ type table struct {
 	id      string
 	owner   string // at a table with a person, who opened it: only they may see it or move it on
 	seed    uint64
-	you     int         // the owner's chair, or -1 at a table only watched
-	me      *player     // the owner, while they sit in their chair (stand.go); nil at a table only watched
-	stood   bool        // the owner has stood up (stand.go)
-	ais     map[int]*ai // the chairs the owner has given to AIs, by chair (seats.go)
-	since   time.Time   // when the decision waiting for a person began
+	you     int             // the owner's chair, or -1 at a table only watched
+	me      *player         // the owner's seat, in chair you; nil at a table only watched
+	stood   bool            // the owner sits in no chair (seats.go): a bot holds chair you
+	ais     map[int]*ai     // the chairs the owner has given to AIs, by chair (seats.go)
+	next    map[int]*player // who sits down in each chair at the next hand (queue)
+	since   time.Time       // when the decision waiting for a person began
 	now     func() time.Time
 	pool    []entrant // to seat a bot where an AI was
 	swapped int       // the bots seated so far where an AI was
@@ -126,14 +128,12 @@ func (s *server) handler(page fs.FS) http.Handler {
 			return nil, err
 		}
 		defer tb.mu.Unlock()
-		return tb.view(you), nil
+		return tb.view(you, q.Get("seat") == ""), nil
 	}))
 	m.HandleFunc("POST /api/next", s.api(s.next))
 	m.HandleFunc("POST /api/act", s.api(s.act))
-	m.HandleFunc("POST /api/seat", s.api(s.invite))
+	m.HandleFunc("POST /api/chair", s.api(s.chair))
 	m.HandleFunc("POST /api/join", s.api(s.join))
-	m.HandleFunc("POST /api/unseat", s.api(s.unseat))
-	m.HandleFunc("POST /api/stand", s.api(s.stand))
 	return m
 }
 
@@ -283,7 +283,7 @@ func (s *server) newTable(r *http.Request) (any, error) {
 	var id [8]byte
 	rand.Read(id[:])
 	tb := &table{id: hex.EncodeToString(id[:]), seed: q.Seed, you: -1, names: map[string]bool{}, log: s.log, logged: map[int]bool{},
-		ais: map[int]*ai{}, now: s.now, pool: s.pool}
+		ais: map[int]*ai{}, next: map[int]*player{}, now: s.now, pool: s.pool}
 	if q.Play {
 		tb.owner = q.Owner
 	}
@@ -294,6 +294,7 @@ func (s *server) newTable(r *http.Request) (any, error) {
 	for i := range ps {
 		if q.Play && i == 0 {
 			tb.me = tb.sit(&person{}, "You")
+			tb.me.owner = true
 			ps[i], tb.you = tb.me, 0
 			tb.names[host] = true // so no AI joins under the name the others see the owner by
 			continue
@@ -331,7 +332,7 @@ func (s *server) newTable(r *http.Request) (any, error) {
 	}
 	tb.t = t
 	s.add(tb)
-	return tb.view(tb.you), nil
+	return tb.view(tb.you, true), nil
 }
 
 // shuffle is 0..n-1 in an order that depends only on seed.
@@ -362,14 +363,20 @@ func (tb *table) seat(e entrant) (*player, error) {
 // sit seats b under its name, or the first of "name 2", "name 3" and so
 // on not yet used at the table.
 func (tb *table) sit(b sdk.Bot, name string) *player {
+	p := &player{Bot: b, name: tb.claim(name)}
+	tb.players = append(tb.players, p)
+	return p
+}
+
+// claim is name, or the first of "name 2", "name 3" and so on not yet used
+// at the table, now taken.
+func (tb *table) claim(name string) string {
 	n := name
 	for k := 2; tb.names[n]; k++ {
 		n = fmt.Sprintf("%s %d", name, k)
 	}
 	tb.names[n] = true
-	p := &player{Bot: b, name: n}
-	tb.players = append(tb.players, p)
-	return p
+	return n
 }
 
 // close closes every bot that sat at the table. The caller holds tb.mu,
@@ -511,7 +518,8 @@ func (s *server) next(r *http.Request) (any, error) {
 	if err := tb.advance(); err != nil {
 		return nil, err
 	}
-	return tb.view(you), nil
+	tb.acted(q.Seat)
+	return tb.view(you, q.Seat == ""), nil
 }
 
 // open finds the table and locks it, refusing one that has closed, and

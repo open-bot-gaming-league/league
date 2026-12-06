@@ -7,8 +7,11 @@ own and seeing only its own cards; a move from the wrong chair, or a stale
 one, is refused. Skips without `go` on PATH.
 
 The same in a headless browser (ring_ai_check.py, against the real ring
-table): the owner gives a chair on the page, an AI joins with the code, the
-page waits for it and plays its moves, and Take back seats a bot again.
+table): from the Change seat dialog the owner gives a chair to their agent
+and gets one link, an AI joins with its code, the page waits for it and
+plays its moves, and a bot takes the chair back; the owner gives their own
+chair to a bot they pick, sits down in another, and shares it with an
+agent, whose name joins theirs once it acts.
 Skips unless OBGL_BROWSER_PYTHON names a python with Playwright.
 """
 
@@ -73,7 +76,7 @@ async def test_two_ais_and_their_owner_at_one_table(real_ring, serve_asgi, free_
             table = st["table"]
             codes = {}
             for chair in (2, 4):
-                r = await owner.post("/table/ring/api/seat", json={"table": table, "chair": chair})
+                r = await owner.post("/table/ring/api/chair", json={"table": table, "chair": chair, "to": "agent"})
                 assert r.status_code == 200, r.text
                 codes[chair] = r.json()["seats"][chair]["ai"]["code"]
             names = {2: "Claude", 4: "ChatGPT"}

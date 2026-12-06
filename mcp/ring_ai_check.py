@@ -1,10 +1,12 @@
-"""A headless-browser check of AIs at the ring table page, against the real
-ring table server (poker/arena/cmd/ringtable): the owner gives chair 2 to an
-AI on the page and gets the code to paste; an AI joins with that code over
-the API and plays its chair; the page shows the AI by the name it gave, says
-the table is waiting for it, plays out the AI's moves as they come, and Take
-back gives the chair to a bot again. Run by mcp/test_ring_browser.py; not
-shipped.
+"""A headless-browser check of the ring table page's Change seat dialog,
+against the real ring table server (poker/arena/cmd/ringtable): the owner
+gives chair 2 to their agent on the page and gets one link to give it; an
+AI joins with that link's code over the API and plays its chair; the page
+shows the AI by the name it gave, says the table is waiting for it, plays
+out the AI's moves as they come, and a bot takes the chair back. Then the
+owner gives their own chair to a bot they pick, sits down in another chair,
+and shares it with an agent, whose name joins theirs once it acts. Run by
+mcp/test_ring_browser.py; not shipped.
 
     <python with playwright> ring_ai_check.py RING_URL
 
@@ -130,7 +132,22 @@ def main():
                 return fn
             return add
 
-        @step("GIVE: Give to an AI on chair 2 shows the code to paste, with how to join")
+        def change(i, to):
+            """Chair i's Change seat dialog, and the choice to."""
+            plate(i).locator(".ai button", has_text="Change seat").click()
+            wait(lambda: page.locator("#chair").is_visible(), 10, f"no Change seat dialog for chair {i}")
+            page.locator(f'#chair-choices button[data-to="{to}"]').click()
+
+        def link_code(i):
+            """The code in the link the page gives for chair i's agent; the dialog closed."""
+            wait(lambda: page.locator("#invite").is_visible(), 10, f"no link for chair {i}'s agent")
+            text = page.locator("#invite-text").input_value()
+            m = re.fullmatch(r"Join my poker table: https?://[^ ]+/play/(seat_[0-9a-f]{32})", text)
+            assert m, text
+            page.locator("#invite-close").click()
+            return m.group(1)
+
+        @step("GIVE: Change seat on chair 2, Give it to your agent: one line with a link to give the agent")
         def _():
             page.goto(base)
             page.evaluate("() => localStorage.clear()")
@@ -138,14 +155,9 @@ def main():
             page.locator("#speed").fill("4")
             page.locator("#play").click()
             wait(lambda: page.locator("body.playing").count() == 1, 10, "no table to play at")
-            plate(2).locator(".ai button", has_text="Give to an AI").click()
-            wait(lambda: page.locator("#invite").is_visible(), 10, "no invite dialog")
-            text = page.locator("#invite-text").input_value()
-            m = re.search(r"seat_[0-9a-f]{32}", text)
-            assert m and "ring_join(seat=" in text and "chair 2" in text and "Authorization: Bearer" in text, text
-            code["c"] = m.group(0)
-            assert f"/play/{m.group(0)} and follow the links" in text, text  # for an agent with only web pages (play_web.py)
-            page.locator("#invite-close").click()
+            change(2, "agent")
+            code["c"] = link_code(2)
+            assert not page.locator("#chair").is_visible(), "the Change seat dialog stayed open"
             assert "Invited" in plate(2).locator(".ai").inner_text()
 
         @step("JOIN: the AI joins over the API; it sits down at a later hand under its name")
@@ -162,9 +174,8 @@ def main():
         @step("FITS: on the owner's turn, with Claude seated in chair 2 and chair 5 waiting for an AI, the moves at "
               "1100x600 and 1280x720 are in view and clear of every seat, and every seat is in view, below the header, its AI line inside it")
         def _():
-            plate(5).locator(".ai button", has_text="Give to an AI").click()
-            wait(lambda: page.locator("#invite").is_visible(), 10, "no invite dialog for chair 5")
-            page.locator("#invite-close").click()
+            change(5, "agent")
+            link_code(5)
 
             def owners_turn():
                 s = ai_state()
@@ -193,8 +204,10 @@ def main():
                 if not got["dock"] or got["seats"] or not got["ai"][0].startswith("AI") or "Invited" not in got["ai"][1] or got["out"] or got["spills"]:
                     missed.append((w, h, got))
             page.set_viewport_size({"width": 1280, "height": 800})
-            plate(5).locator(".ai button", has_text="Cancel").click()
-            wait(lambda: "Give to an AI" in plate(5).locator(".ai").inner_text(), 10, "chair 5's invitation not cancelled")
+            bot5 = plate(5).locator(".n").inner_text()
+            change(5, "bot")  # the agent never came: the bot there keeps the chair
+            wait(lambda: "Invited" not in plate(5).locator(".ai").inner_text(), 10, "chair 5's invitation not cancelled")
+            assert plate(5).locator(".n").inner_text() == bot5
             assert not missed, missed
 
         @step("WAIT: at the AI's turn the page says it waits for Claude, and plays the AI's move when it comes")
@@ -212,47 +225,89 @@ def main():
             wait(lambda: said in plate(2).locator(".said").inner_text() or not turn().startswith("Waiting for Claude"), 10,
                  "the page did not play out the AI's move")
 
-        @step("TAKE BACK: at the AI's turn, Take back moves the table on and a bot sits down at the next hand")
+        @step("TO A BOT: at the AI's turn, Any bot for chair 2 moves the table on and a bot sits down at the next hand")
         def _():
             def ais_turn():
                 owner_moves()
                 return ai_state().get("legal") is not None
             wait(ais_turn, 60, "chair 2 never came to act again")
             wait(lambda: turn().startswith("Waiting for Claude"), 10, "not waiting for Claude: " + turn())
-            plate(2).locator(".ai button", has_text="Take back").click()
+            change(2, "bot")
             # The click's request is in flight when click() returns: wait
             # for the server to drop the AI's seat, don't read it once.
             last = []
             try:
                 wait(lambda: last.append(ai(ring, code["c"], "state")[0]) or last[-1] == 404, 10, "")
             except AssertionError:
-                raise AssertionError("the AI's seat still answers after Take back: %s" % last[-1]) from None
+                raise AssertionError("the AI's seat still answers after it went to a bot: %s" % last[-1]) from None
 
             def bot_back():
                 owner_moves()
                 return plate(2).locator(".n").inner_text() not in ("Claude", "")
             wait(bot_back, 60, "no bot sat down in chair 2")
-            assert "Give to an AI" in plate(2).locator(".ai").inner_text()
+            assert plate(2).locator(".ai").inner_text() == "Change seat", plate(2).locator(".ai").inner_text()
 
-        @step("STAND UP: at the owner's turn, Stand up (confirmed) checks or folds for them, and a bot plays their chair next hand")
+        def my_turn():
+            return page.locator("#actions button").count() > 0
+
+        @step("STAND UP: at the owner's turn, Change seat on their chair warns of the check or fold and keeps the "
+              "table's keys; Cancel changes nothing; a house bot picked by name checks or folds for them and plays "
+              "their chair next hand")
         def _():
-            def my_turn():
-                return page.locator("#actions button").count() > 0
             wait(my_turn, 60, "the owner never came to act")
-            asked = []
-            page.once("dialog", lambda d: (asked.append(d.message), d.dismiss()))
-            plate(0).locator(".ai button", has_text="Stand up").click()
-            wait(lambda: asked, 5, "Stand up asked no confirmation")
-            assert my_turn() and "Stand up" in plate(0).locator(".ai").inner_text(), "a dismissed Stand up stood up"
-            page.once("dialog", lambda d: d.accept())
-            plate(0).locator(".ai button", has_text="Stand up").click()
+            plate(0).locator(".ai button", has_text="Change seat").click()
+            wait(lambda: page.locator("#chair").is_visible(), 10, "no Change seat dialog")
+            assert page.locator("#chair-leave").is_visible(), "no warning that leaving checks or folds"
+            assert page.locator('#chair-choices button[data-to="me"]').count() == 0, "Sit here yourself, where the owner sits"
+            page.keyboard.press("f")
+            page.wait_for_timeout(500)
+            assert my_turn(), "a key under the dialog played a move"
+            page.keyboard.press("Escape")
+            wait(lambda: not page.locator("#chair").is_visible(), 5, "Escape did not close the dialog")
+            plate(0).locator(".ai button", has_text="Change seat").click()
+            page.locator("#chair-close").click()
+            assert my_turn() and plate(0).locator(".n").inner_text() == "You", "Cancel changed the chair"
+            plate(0).locator(".ai button", has_text="Change seat").click()
+            pick = page.locator("#chair-bot option").first.inner_text()
+            page.locator("#chair-bot").select_option(pick)
+            page.locator("#chair-bot-go").click()
             wait(lambda: not my_turn() and "You st" in plate(0).locator(".ai").inner_text(), 10,
-                 "Stand up did not move the table on: " + plate(0).locator(".ai").inner_text())
+                 "the bot did not move the table on: " + plate(0).locator(".ai").inner_text())
             wait(lambda: plate(0).locator(".n").inner_text() not in ("You", ""), 60, "no bot sat down in the owner's chair")
+            assert plate(0).locator(".n").inner_text().split()[0] == pick, (pick, plate(0).locator(".n").inner_text())
             assert "You stood up" in plate(0).locator(".ai").inner_text()
             assert page.locator("#seats .seat.you").count() == 0, "the owner's old chair still looks like theirs"
             hand = page.locator("#hand-number").inner_text()
             wait(lambda: page.locator("#hand-number").inner_text() != hand, 30, "the table stopped dealing after the owner stood up")
+
+        @step("SIT: Sit here yourself on chair 3: from the next hand the owner plays chair 3")
+        def _():
+            change(3, "me")
+            wait(lambda: "from the next hand" in plate(3).locator(".ai").inner_text() or plate(3).locator(".n").inner_text() == "You",
+                 10, "chair 3 does not say the owner sits there next: " + plate(3).locator(".ai").inner_text())
+            wait(lambda: plate(3).locator(".n").inner_text() == "You" and my_turn(), 60, "the owner never came to act in chair 3")
+
+        @step("BOTH: You and your agent on chair 3: a link; the agent joins at once and plays the owner's turn, "
+              "and the chair reads You & its name")
+        def _():
+            change(3, "both")
+            c = link_code(3)
+            status, s = ai(ring, c, "join", {"name": "GPT"})
+            assert status == 200 and s["you"] == 3 and s["seats"][3]["ai"] == {"status": "seated"}, s
+
+            def agent_moves():
+                status, s = ai(ring, c, "state")
+                assert status == 200, s
+                if s.get("legal") is None:
+                    owner_moves()
+                    return False
+                kind = "check" if s["legal"].get("check") else "call"
+                status, _ = ai(ring, c, "act", {"table": s["table"], "hand": s["hand"], "step": s["step"], "kind": kind})
+                return status == 200
+            wait(agent_moves, 60, "the shared chair never came to act")
+            wait(lambda: plate(3).locator(".n").inner_text() == "You & GPT", 30,
+                 "the shared chair reads " + plate(3).locator(".n").inner_text())
+            assert "with your agent" in plate(3).locator(".ai").inner_text(), plate(3).locator(".ai").inner_text()
 
         for name, fn in steps:
             try:

@@ -132,10 +132,15 @@ body.with-league-header #top .brand{display:none}
 .seat .ai button.link{all:unset;cursor:pointer;font-size:11px;line-height:15px;color:var(--accent);text-decoration:underline;text-underline-offset:2px}
 .seat .ai button.link:focus-visible{outline:2px solid var(--accent);outline-offset:1px;border-radius:2px}
 .seat.isai{border-color:#7fb3ffaa}
-#invite{position:fixed;inset:0;z-index:99999;display:flex;align-items:center;justify-content:center;background:#090b0fcc}
-#invite[hidden]{display:none}
-#invite>div{background:var(--plate);border:1px solid var(--line);border-radius:10px;padding:18px 20px;max-width:640px;width:calc(100% - 24px)}
-#invite h2{margin:0 0 .5rem;font-size:1.2rem}#invite p{margin:.4rem 0}#invite .dim{color:var(--muted);font-size:12px}
-#invite textarea{width:100%;font:12px/1.45 ui-monospace,monospace;color:var(--text);background:#0f1214;border:1px solid var(--line);border-radius:6px;padding:8px;resize:vertical}
-#invite .row{display:flex;gap:8px;justify-content:flex-end;margin-top:10px}
+#invite,#chair{position:fixed;inset:0;z-index:99999;display:flex;align-items:center;justify-content:center;background:#090b0fcc}
+#invite[hidden],#chair[hidden]{display:none}
+#invite>div,#chair>div{background:var(--plate);border:1px solid var(--line);border-radius:10px;padding:18px 20px;max-width:640px;width:calc(100% - 24px);max-height:calc(100% - 24px);overflow:auto}
+#invite h2,#chair h2{margin:0 0 .5rem;font-size:1.2rem}#invite p,#chair p{margin:.4rem 0}#invite .dim,#chair .dim{color:var(--muted);font-size:12px}
+#invite input{box-sizing:border-box;width:100%;font:13px/1.45 ui-monospace,monospace;color:var(--text);background:#0f1214;border:1px solid var(--line);border-radius:6px;padding:8px}
+#invite .row,#chair .row{display:flex;gap:8px;justify-content:flex-end;margin-top:10px}
 #invite-copy{border-color:var(--accent)}
+#chair-choices{display:grid;gap:6px;margin:10px 0}
+#chair-choices button{display:flex;flex-direction:column;align-items:flex-start;gap:2px;text-align:left;padding:8px 10px}
+#chair-choices button span{color:var(--muted);font-size:12px}
+#chair .pick{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+#chair .pick select{min-width:8em}

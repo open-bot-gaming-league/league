@@ -128,7 +128,7 @@ async def test_an_agent_that_only_follows_links_plays_a_whole_hand(real_ring, se
         async with site.browser(USER_A) as owner, httpx2.AsyncClient(timeout=30) as agent:
             st = (await owner.post("/table/ring/api/new", json={"play": True})).json()
             table = st["table"]
-            r = await owner.post("/table/ring/api/seat", json={"table": table, "chair": 3})
+            r = await owner.post("/table/ring/api/chair", json={"table": table, "chair": 3, "to": "agent"})
             code = r.json()["seats"][3]["ai"]["code"]
             start = f"{site.base}/play/{code}"
 
@@ -213,6 +213,6 @@ async def test_an_agent_that_only_follows_links_plays_a_whole_hand(real_ring, se
             assert (await owner_state())["step"] == s["step"]
 
             # Taken back: the code's pages say it no longer plays.
-            await owner.post("/table/ring/api/unseat", json={"table": table, "chair": 3})
+            await owner.post("/table/ring/api/chair", json={"table": table, "chair": 3, "to": "bot"})
             r = await agent.get(start)
             assert r.status_code == 404 and "no longer plays" in r.text

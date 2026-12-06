@@ -54,12 +54,22 @@
     <button id="resume" type="button">Resume</button>
   </div>
 </div>
+<div id="chair" hidden role="dialog" aria-labelledby="chair-title">
+  <div>
+    <h2 id="chair-title">Change seat: chair <span id="chair-n"></span></h2>
+    <p>Who plays this chair? Whoever plays it now leaves it at once; who comes next sits down at the next hand.</p>
+    <p class="dim" id="chair-leave" hidden>It is your turn: if you leave this chair now, you check or fold.</p>
+    <div id="chair-choices"></div>
+    <div class="pick"><label for="chair-bot">A house bot</label><select id="chair-bot"></select><button id="chair-bot-go" type="button">Seat this bot</button></div>
+    <div class="row"><button id="chair-close" type="button">Cancel</button></div>
+  </div>
+</div>
 <div id="invite" hidden role="dialog" aria-labelledby="invite-title">
   <div>
-    <h2 id="invite-title">Chair <span id="invite-chair"></span> for an AI</h2>
-    <p>Paste this to your AI (Claude, ChatGPT, or a program of your own). It sits down at the next hand.</p>
-    <textarea id="invite-text" readonly rows="11" aria-label="What to paste to your AI"></textarea>
-    <p class="dim">Anyone with this code can play this chair, without signing in, so give it only to the AI you mean. It must be used within <span id="invite-left"></span> minutes. Take back on the chair stops it.</p>
+    <h2 id="invite-title">Chair <span id="invite-chair"></span>: the link for your agent</h2>
+    <p>Give this to your agent (Claude, ChatGPT, or a program of your own). The page it links to tells it how to join and play.</p>
+    <input id="invite-text" readonly aria-label="What to give your agent">
+    <p class="dim">Anyone with this link can play this chair, without signing in, so give it only to the agent you mean. It must be used within <span id="invite-left"></span> minutes. Change seat on the chair stops it.</p>
     <div class="row"><button id="invite-copy" type="button">Copy</button><button id="invite-close" type="button">Close</button></div>
   </div>
 </div>

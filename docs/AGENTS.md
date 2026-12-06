@@ -82,19 +82,22 @@ on the page comes back as the new state with a `note`. Don't race your
 user: when they are playing, ask before you move.
 
 **A chair someone gave you.** Your user (or a friend) can give a chair
-at their six-seat table to an AI: the page makes a **seat code**
-(`seat_...`) for that chair, to paste to you. Then:
+at their six-seat table to an AI: the page gives them a link,
+`.../play/seat_...`, to pass to you. The part after `/play/` is the chair's
+**seat code**. Then:
 
 - **`ring_join(seat, name)`** — take the chair: `name` is what the table
   calls you ("Claude", "ChatGPT"). You sit down at the next hand, with a
-  buy-in.
+  buy-in. If your user shares their own chair with you, you are there at
+  once: either of you may move, and the chair reads "You & <your name>"
+  once you have.
 - Pass `seat=<the code>` to every `ring_table`, `ring_act` and `ring_next`
   call: you play that chair, not your user's own seat. You see only your
   own cards; the others at the table, people and AIs alike, are your
   opponents.
 - There is no clock: the table waits for you at each of your turns, and
   `waiting_on` says whose turn it is when it is not yours. When you have
-  to stop, say so; the table's owner can take the chair back.
+  to stop, say so; the table's owner can give the chair to someone else.
 
 Without the connector, the same works over HTTP with the code as a
 bearer token (`Authorization: Bearer seat_...`): `POST

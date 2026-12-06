@@ -18,14 +18,15 @@ type state struct {
 	Hand     int             `json:"hand"`                  // the hand, from 1; 0 before the first
 	Over     bool            `json:"over"`                  // no hand is in play: before the first, or this one is finished
 	Done     bool            `json:"done"`
-	Stopped  string          `json:"stopped,omitempty"` // once done: "cap", or "error"
-	You      *int            `json:"you,omitempty"`     // the caller's chair; absent at a table only watched
-	Stood    bool            `json:"stood,omitempty"`   // the owner has stood up from their chair (api/stand): a bot plays it from the next hand
-	Round    int             `json:"round"`             // 0 before the flop, then 1, 2, 3
-	ToAct    int             `json:"toAct"`             // the chair to act; -1 when the hand is over
-	Step     int             `json:"step"`              // the actions in the hand so far: act's step
-	Legal    *legal          `json:"legal,omitempty"`   // the caller's moves, on their turn only
-	Waited   int             `json:"waited,omitempty"`  // seconds the table has waited for toAct's move, while it waits for a person's
+	Stopped  string          `json:"stopped,omitempty"`  // once done: "cap", or "error"
+	You      *int            `json:"you,omitempty"`      // the caller's chair; absent at a table only watched
+	Stood    bool            `json:"stood,omitempty"`    // the owner sits in no chair (api/chair): a bot plays chair you from the next hand
+	Arriving bool            `json:"arriving,omitempty"` // the owner sits down in chair you at the next hand: someone else plays it until then
+	Round    int             `json:"round"`              // 0 before the flop, then 1, 2, 3
+	ToAct    int             `json:"toAct"`              // the chair to act; -1 when the hand is over
+	Step     int             `json:"step"`               // the actions in the hand so far: act's step
+	Legal    *legal          `json:"legal,omitempty"`    // the caller's moves, on their turn only
+	Waited   int             `json:"waited,omitempty"`   // seconds the table has waited for toAct's move, while it waits for a person's
 	Button   int             `json:"button"`
 	Blinds   []session.Blind `json:"blinds"`
 	Board    []string        `json:"board"` // what was dealt: 0, 3, 4 or 5 cards
@@ -59,13 +60,17 @@ type seat struct {
 
 // view is the table as the person in chair you sees it: their own cards,
 // and their moves on their turn. you is -1 at a table only watched, where
-// every seat's cards show.
-func (tb *table) view(you int) state {
+// every seat's cards show. owner says the viewer is the table's owner, not
+// an AI with a seat code: only the owner sees seat codes, and whether they
+// stood up or are moving chairs. An agent sharing the owner's chair has
+// the same chair, so the chair alone can't say which of them is asking.
+func (tb *table) view(you int, owner bool) state {
 	st := state{Table: tb.id, Seed: tb.seed, Done: tb.t.Done(), Over: true, ToAct: -1,
 		Board: []string{}, Seats: []seat{}, Events: []session.Event{}, Pots: []session.Pot{}, Blinds: []session.Blind{}}
 	if tb.you >= 0 {
 		st.Seed, st.You = 0, &you
-		st.Stood = you == tb.you && tb.stood
+		st.Stood = owner && tb.stood
+		st.Arriving = owner && !tb.stood && tb.t.Seated(tb.you).Player != tb.me
 	}
 	if st.Done {
 		st.Stopped = tb.t.Result().Stopped
@@ -74,7 +79,7 @@ func (tb *table) view(you int) state {
 	st.Hand = n
 	if h == nil {
 		for c := range seats {
-			st.Seats = append(st.Seats, tb.chair(c, nil, you))
+			st.Seats = append(st.Seats, tb.chair(c, nil, you, owner))
 		}
 		return st
 	}
@@ -88,7 +93,7 @@ func (tb *table) view(you int) state {
 	}
 	st.Board = session.Cards(h.Board())
 	for c := range h.Seats {
-		st.Seats = append(st.Seats, tb.chair(c, h, you))
+		st.Seats = append(st.Seats, tb.chair(c, h, you, owner))
 	}
 	st.Blinds = session.Blinds(h)
 	st.Events = session.Events(h)
@@ -99,11 +104,11 @@ func (tb *table) view(you int) state {
 }
 
 // chair is the seat in chair c, with the hand h's part if there is one,
-// as the person in chair you sees it.
-func (tb *table) chair(c int, h *engine.RingHand, you int) seat {
+// as the person in chair you sees it (the owner, or an AI: view).
+func (tb *table) chair(c int, h *engine.RingHand, you int, owner bool) seat {
 	e := tb.t.Seated(c)
 	s := seat{Chair: c, Name: tb.name(c, you), Stack: e.Stack, Start: e.Stack, Cards: []string{},
-		Hands: max(0, e.To-e.From+1), Net: e.Net, Rebuys: e.Rebuys, AI: tb.aiSeat(c, you)}
+		Hands: max(0, e.To-e.From+1), Net: e.Net, Rebuys: e.Rebuys, AI: tb.aiSeat(c, owner)}
 	if e.Fault != nil {
 		s.Fault = e.Fault.String()
 	}

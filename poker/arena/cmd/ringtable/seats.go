@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -11,16 +12,18 @@ import (
 	"github.com/open-bot-gaming-league/league/poker/arena/session"
 )
 
-// An owner can give the bot chairs of their play table to AIs: each gets a
-// seat code, which the owner passes to an agent. The code is the agent's
-// whole authority, standing in for the owner in state, next and act (as
-// `seat`), and for its own chair only: it moves only for that chair, sees
-// only that chair's cards, and reaches nothing but this table. An agent
-// joins with it (api/join) and sits down at the next hand with a buy-in;
-// the bot there plays out the hand in progress. A code not joined within
-// joinWithin dies; a joined one lasts as long as its table, or until the
-// owner removes the AI (api/unseat), when a bot from the pool takes the
-// chair at the next hand.
+// The owner of a play table says who holds each chair (api/chair): they
+// themselves (one chair at a time), their agent, both of them at once, or
+// a bot. A chair given to an agent gets a seat code, which the owner passes
+// to the agent. The code is the agent's whole authority, standing in for
+// the owner in state, next and act (as `seat`), and for its own chair
+// only: it moves only for that chair, sees only that chair's cards, and
+// reaches nothing but this table. An agent joins with it (api/join) and
+// sits down at the next hand with a buy-in; the bot there plays out the
+// hand in progress. A code given for the owner's own chair ("both") shares
+// that chair: owner and agent may each move for it. A code not joined
+// within joinWithin dies; a joined one lasts as long as its table, or
+// until the owner gives the chair to someone else.
 
 // joinWithin is how long a seat code waits to be joined.
 const joinWithin = time.Hour
@@ -33,7 +36,9 @@ type ai struct {
 	code   string
 	made   time.Time
 	p      *person // nil until it joins
-	seated *player // its seat at the table, once it joins
+	seated *player // its seat at the table, once it joins: the owner's, for a chair they share
+	name   string  // what it called itself as it joined
+	acted  bool    // it has dealt or moved: a shared chair then shows its name
 }
 
 // aiSeat is an AI's chair as state shows it: "invited" (a code not yet
@@ -84,25 +89,26 @@ func (tb *table) byCode(code string) (int, *ai) {
 }
 
 // sitting says whether the person who holds chair c is sitting in it: the
-// owner in theirs, until a bot sits down there after they stand up; an AI
-// once its hand has come.
+// owner (and an agent sharing their chair) once their hand has come, until
+// they leave it; another chair's AI once its hand has come.
 func (tb *table) sitting(c int) bool {
-	if a := tb.ais[c]; a != nil {
+	if a := tb.ais[c]; a != nil && c != tb.you {
 		return a.seated != nil && tb.t.Seated(c).Player == a.seated
 	}
 	return c == tb.you && tb.t.Seated(c).Player == tb.me
 }
 
-// aiSeat is chair c's AI as the person in chair you sees it: the code
-// only for the owner, and only while it waits to be joined.
-func (tb *table) aiSeat(c, you int) *aiSeat {
+// aiSeat is chair c's AI as a viewer sees it: the code only for the
+// owner, never an AI (one sharing the owner's chair included), and only
+// while it waits to be joined.
+func (tb *table) aiSeat(c int, owner bool) *aiSeat {
 	a := tb.ais[c]
 	switch {
 	case a == nil || tb.expired(a):
 		return nil
 	case a.p == nil:
 		v := &aiSeat{Status: "invited"}
-		if you == tb.you {
+		if owner {
 			v.Code, v.Expires = a.code, int((joinWithin-tb.now().Sub(a.made))/time.Second)
 		}
 		return v
@@ -113,77 +119,232 @@ func (tb *table) aiSeat(c, you int) *aiSeat {
 }
 
 // name is chair c's name as the person in chair you sees it. The owner
-// sits as "You"; to anyone else, an AI holding a seat code or a watcher,
-// that chair is "Host": the table never shows the owner's account. Once
-// the owner has stood up, the bot in their chair goes by its own name.
+// sits as "You", or "You & <agent>" once an agent sharing their chair has
+// acted; to anyone else, an AI holding another chair's code or a watcher,
+// that is "Host", in a chair they are leaving too, to the end of the hand:
+// the table never shows the owner's account. Until the owner sits down in
+// a chair, and after they leave it, the bot there goes by its own name.
 func (tb *table) name(c, you int) string {
-	if c == tb.you && you != tb.you && tb.sitting(c) {
+	p := tb.t.Seated(c).Player.(*player)
+	switch {
+	case p.owner && you != tb.you: // in their chair, or still in the one they are leaving
 		return host
+	case p == tb.me:
+		if a := tb.ais[c]; a != nil && a.acted {
+			return "You & " + a.name
+		}
 	}
-	return tb.t.Seated(c).Player.(*player).name
+	return p.name
 }
 
 // host is the owner's chair's name to everyone but the owner.
 const host = "Host"
 
-// owned opens the owner's play table for a change only they may make,
-// and checks chair is one of its bot chairs. The caller unlocks it.
-func (s *server) owned(id, owner string, chair int) (*table, error) {
-	if owner == "" {
-		return nil, refuse(http.StatusBadRequest, "only the table's owner can do this")
-	}
-	tb, you, err := s.open(id, owner, "")
-	if err != nil {
-		return nil, err
-	}
-	switch {
-	case you < 0:
-		err = refuse(http.StatusConflict, "no one plays at this table: it is only watched")
-	case tb.t.Done():
-		err = refuse(http.StatusConflict, "the table has ended")
-	case chair < 0 || chair >= seats || chair == you:
-		err = refuse(http.StatusBadRequest, "chair %d is not one of the table's bot chairs", chair)
-	}
-	if err != nil {
-		tb.mu.Unlock()
-		return nil, err
-	}
-	return tb, nil
-}
-
-// invite gives a bot chair of the owner's play table to an AI:
-// {table, owner, chair}. The answer is the owner's state, where the chair's
-// ai has the code. A chair already given is refused (409): remove it first.
-func (s *server) invite(r *http.Request) (any, error) {
+// chair says who holds a chair of the owner's play table, from the next
+// hand: {table, owner, chair, to}. to is "me" (the owner sits there,
+// leaving any other chair they sat in to a bot), "agent" (a seat code for
+// an agent), "both" (the owner sits there, and a seat code lets an agent
+// share the chair), "bot" (a bot from the pool, drawn at random) or
+// "bot:<name>" (that bot from the pool). Whoever held the chair before
+// leaves it at once: an agent's code dies; a move the table waits for from
+// them is checked, or folded, and the table plays on; they sit, and see
+// their cards, to the end of the hand. The answer is the owner's state.
+func (s *server) chair(r *http.Request) (any, error) {
 	var q struct {
 		Table string `json:"table"`
 		Owner string `json:"owner"`
 		Chair int    `json:"chair"`
+		To    string `json:"to"`
 	}
 	if err := body(r, &q); err != nil {
 		return nil, err
 	}
-	tb, err := s.owned(q.Table, q.Owner, q.Chair)
+	if q.Owner == "" {
+		return nil, refuse(http.StatusBadRequest, "only the table's owner can say who holds a chair")
+	}
+	kind, name, named := strings.Cut(q.To, ":")
+	if kind != "me" && kind != "agent" && kind != "both" && kind != "bot" || named && kind != "bot" {
+		return nil, refuse(http.StatusBadRequest, "to must be me, agent, both, bot or bot:<name>, not %q", q.To)
+	}
+	tb, you, err := s.open(q.Table, q.Owner, "")
 	if err != nil {
 		return nil, err
 	}
 	defer tb.mu.Unlock()
-	if a := tb.ais[q.Chair]; a != nil && !tb.expired(a) {
-		return nil, refuse(http.StatusConflict, "chair %d is already given to an AI: remove it first", q.Chair)
+	switch c := q.Chair; {
+	case you < 0:
+		return nil, refuse(http.StatusConflict, "no one plays at this table: it is only watched")
+	case tb.t.Done():
+		return nil, refuse(http.StatusConflict, "the table has ended")
+	case c < 0 || c >= seats:
+		return nil, refuse(http.StatusBadRequest, "no chair %d: chairs are 0 to %d", c, seats-1)
+	case kind == "bot":
+		err = s.toBot(tb, c, name, named)
+	case kind == "me":
+		err = s.toMe(tb, c)
+	case kind == "agent":
+		err = s.toAgent(tb, c)
+	default: // both
+		if a := tb.ais[c]; c == tb.you && !tb.stood && a != nil && !tb.expired(a) {
+			return nil, refuse(http.StatusConflict, "you already share chair %d with an agent", c)
+		}
+		if c != tb.you || tb.stood {
+			err = s.toMe(tb, c)
+		}
+		if err == nil {
+			err = s.toAgent(tb, c)
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	if h, _ := tb.t.Hand(); h != nil && !h.Over() { // someone who left may be the one it waits for
+		if err := tb.advance(); err != nil {
+			return nil, err
+		}
+	}
+	return tb.view(tb.you, true), nil
+}
+
+// toBot gives chair c to a bot from the pool: the one named, or one drawn
+// at random. The bot is made first: if it can't start, nothing changes.
+// A chair given to someone who has not sat down yet, where a bot still
+// sits, is simply left to that bot when none is named.
+func (s *server) toBot(tb *table, c int, name string, named bool) error {
+	if _, person := tb.t.Seated(c).Player.(*player).Bot.(*person); !named && !person && (tb.ais[c] != nil || c == tb.you && !tb.stood) {
+		s.leave(tb, c)
+		return tb.queue(c, nil)
+	}
+	e := tb.pool[session.Draw(tb.seed^0x5ea7, tb.swapped, len(tb.pool))]
+	if named {
+		i := slices.IndexFunc(tb.pool, func(e entrant) bool { return e.Name == name })
+		if i < 0 {
+			names := make([]string, len(tb.pool))
+			for k, e := range tb.pool {
+				names[k] = e.Name
+			}
+			return refuse(http.StatusBadRequest, "no bot %q in the pool: %s", name, strings.Join(names, ", "))
+		}
+		e = tb.pool[i]
+	} else {
+		tb.swapped++
+	}
+	p, err := tb.seat(e)
+	if err != nil {
+		return err
+	}
+	s.leave(tb, c)
+	return tb.queue(c, p)
+}
+
+// toMe sits the owner in chair c from the next hand. Owner and an agent
+// sharing their chair: the agent leaves. The chair they sat in before, if
+// another, goes to a bot from the pool, which is made first: if it can't
+// start, nothing changes. Their own chair, left this hand: they sit back
+// down at once.
+func (s *server) toMe(tb *table, c int) error {
+	switch {
+	case c == tb.you && !tb.stood:
+		if a := tb.ais[c]; a != nil && !tb.expired(a) {
+			s.dropCode(tb, c)
+			return nil
+		}
+		return refuse(http.StatusConflict, "you already sit in chair %d", c)
+	case c == tb.you && tb.t.Seated(c).Player == tb.me: // stood up this hand: sit back down
+		tb.me.Bot.(*person).gone, tb.stood = false, false
+		return tb.queue(c, nil)
+	}
+	var back *player // a bot for the chair they leave
+	if !tb.stood {
+		var err error
+		if back, err = tb.seat(tb.pool[session.Draw(tb.seed^0x5ea7, tb.swapped, len(tb.pool))]); err != nil {
+			return err
+		}
+		tb.swapped++
+		s.leave(tb, tb.you)
+		if err := tb.queue(tb.you, back); err != nil {
+			return err
+		}
+	}
+	s.leave(tb, c)
+	tb.me = &player{Bot: &person{}, name: "You", owner: true}
+	tb.players = append(tb.players, tb.me)
+	tb.you, tb.stood = c, false
+	return tb.queue(c, tb.me)
+}
+
+// toAgent gives chair c to an agent: a new seat code, which the owner's
+// state shows. The owner's own chair, while they sit in it, the agent
+// shares with them ("both"). A chair whose code is still good is refused
+// (409): give it to someone else first.
+func (s *server) toAgent(tb *table, c int) error {
+	if a := tb.ais[c]; a != nil && !tb.expired(a) {
+		return refuse(http.StatusConflict, "chair %d is already given to an agent: give it to someone else first", c)
+	}
+	if c == tb.you && tb.stood {
+		return refuse(http.StatusConflict, "chair %d is your own: sit down in it first, then share it with your agent", c)
 	}
 	a := &ai{code: newCode(), made: tb.now()}
-	tb.ais[q.Chair] = a
+	tb.ais[c] = a
 	s.mu.Lock()
 	s.codes[a.code] = tb.id
 	s.mu.Unlock()
-	return tb.view(tb.you), nil
+	return nil
+}
+
+// leave has whoever holds chair c leave it now: an agent's code dies, and
+// one that has joined stops moving (its moves are checked, or folded,
+// for it to the end of the hand); the owner stands up from it. Who sits
+// there next is the caller's to queue.
+func (s *server) leave(tb *table, c int) {
+	if a := tb.ais[c]; a != nil {
+		s.dropCode(tb, c)
+		if a.p != nil {
+			a.p.gone = true
+		}
+	}
+	if c == tb.you && !tb.stood {
+		tb.me.Bot.(*person).gone = true
+		tb.stood = true
+	}
+}
+
+// dropCode takes chair c's seat code away: it dies at once.
+func (s *server) dropCode(tb *table, c int) {
+	a := tb.ais[c]
+	delete(tb.ais, c)
+	s.mu.Lock()
+	delete(s.codes, a.code)
+	s.mu.Unlock()
+}
+
+// queue seats p, new to the table, in chair c at the next hand, in place
+// of whoever was queued there before (a bot queued and never seated is
+// closed); nil keeps the chair's sitter as it is.
+func (tb *table) queue(c int, p *player) error {
+	if old := tb.next[c]; old != nil && old != p && tb.t.Seated(c).Player != old {
+		if _, person := old.Bot.(*person); !person {
+			old.close()
+		}
+		delete(tb.next, c)
+	}
+	if p == nil {
+		return tb.t.Swap(c, nil)
+	}
+	if err := tb.t.Swap(c, p); err != nil {
+		p.close() // its sandbox never sat down
+		return err
+	}
+	tb.next[c] = p
+	return nil
 }
 
 // join seats the AI that holds a seat code: {seat, name}. name is what
 // the table calls it (control characters dropped, at most maxName
 // characters, "AI" if none; a name already at the table gets a number). It
-// sits down at the next hand; until then the bot in its chair plays on. A
-// second join with the same code is the state, as the first left it.
+// sits down at the next hand; until then the bot in its chair plays on. An
+// agent sharing the owner's chair is there at once. A second join with the
+// same code is the state, as the first left it.
 func (s *server) join(r *http.Request) (any, error) {
 	var q struct {
 		Seat string `json:"seat"`
@@ -210,28 +371,26 @@ func (s *server) join(r *http.Request) (any, error) {
 		if tb.t.Done() {
 			return nil, refuse(http.StatusConflict, "the table has ended")
 		}
-		a.p = &person{}
-		a.seated = tb.sit(a.p, cleanName(q.Name))
-		if err := tb.t.Swap(c, a.seated); err != nil {
-			return nil, err
+		if c == tb.you { // the owner's chair, shared
+			a.name = tb.claim(cleanName(q.Name))
+			a.p, a.seated = tb.me.Bot.(*person), tb.me
+		} else {
+			p := tb.sit(&person{}, cleanName(q.Name))
+			if err := tb.queue(c, p); err != nil {
+				return nil, err
+			}
+			a.p, a.seated, a.name = p.Bot.(*person), p, p.name
 		}
 	}
-	return tb.view(c), nil
+	return tb.view(c, false), nil
 }
 
-// fromPool seats a bot from the pool in chair c from the next hand, in
-// place of an AI taken back.
-func (tb *table) fromPool(c int) error {
-	tb.swapped++
-	p, err := tb.seat(tb.pool[session.Draw(tb.seed^0x5ea7, tb.swapped, len(tb.pool))])
-	if err != nil {
-		return err
+// acted marks the agent holding code as having acted at its table: a
+// chair it shares with the owner shows its name from then on.
+func (tb *table) acted(code string) {
+	if _, a := tb.byCode(code); a != nil {
+		a.acted = true
 	}
-	if err := tb.t.Swap(c, p); err != nil {
-		p.close() // its sandbox never sat down
-		return err
-	}
-	return nil
 }
 
 // cleanName is the name an AI gave itself as the table shows it.
@@ -244,58 +403,4 @@ func cleanName(name string) string {
 		return "AI"
 	}
 	return name
-}
-
-// unseat takes a chair back from its AI: {table, owner, chair}. Its code
-// dies at once. An AI that has joined stands up at the next hand and a bot
-// from the pool sits down; a move the table waits for from it now is
-// checked, or folded, for it, and the table plays on.
-func (s *server) unseat(r *http.Request) (any, error) {
-	var q struct {
-		Table string `json:"table"`
-		Owner string `json:"owner"`
-		Chair int    `json:"chair"`
-	}
-	if err := body(r, &q); err != nil {
-		return nil, err
-	}
-	tb, err := s.owned(q.Table, q.Owner, q.Chair)
-	if err != nil {
-		return nil, err
-	}
-	defer tb.mu.Unlock()
-	a := tb.ais[q.Chair]
-	if a == nil {
-		return nil, refuse(http.StatusConflict, "chair %d is not given to an AI", q.Chair)
-	}
-	sitting := tb.sitting(q.Chair)
-	delete(tb.ais, q.Chair)
-	s.mu.Lock()
-	delete(s.codes, a.code)
-	s.mu.Unlock()
-	switch {
-	case a.p == nil: // invited only: nothing sat down
-	case !sitting:
-		// Joined, waiting for the next hand. A bot in the chair stays; an
-		// earlier AI taken back, still in the chair until then, does not:
-		// the pool bot queued for it when it was taken back sits down.
-		if _, earlier := tb.t.Seated(q.Chair).Player.(*player).Bot.(*person); earlier {
-			if err := tb.fromPool(q.Chair); err != nil {
-				return nil, err
-			}
-		} else if err := tb.t.Swap(q.Chair, nil); err != nil {
-			return nil, err
-		}
-	default:
-		a.p.gone = true
-		if err := tb.fromPool(q.Chair); err != nil {
-			return nil, err
-		}
-		if h, _ := tb.t.Hand(); h != nil && !h.Over() {
-			if err := tb.advance(); err != nil {
-				return nil, err
-			}
-		}
-	}
-	return tb.view(tb.you), nil
 }
