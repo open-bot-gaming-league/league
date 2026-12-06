@@ -66,6 +66,49 @@ def test_vpip_and_pfr_by_hand():
         assert 0 <= o["pfr"] <= o["vpip"] <= o["seat_hands"] and o["together"] <= o["hands"]
 
 
+def _challengers():
+    chal = {}
+    for t in (0, 1):
+        rec = json.loads((FIXTURE / "fixture-1" / "tables" / f"{t}.json").read_text())
+        chal[t] = {i for i, e in enumerate(rec["entries"]) if e.get("challenger")}
+    return chal
+
+
+def test_your_vpip_and_pfr_and_where_your_hands_ended_from_the_hand_lines():
+    """The challenger's own VPIP and PFR, and its hands by where each ended
+    for it, counted from the fixture's hand lines one by one; the endings
+    add up to its hands and its net."""
+    st, chal = SessionDir(FIXTURE).stats("fixture-1"), _challengers()
+    vpip = pfr = 0
+    ends = dict.fromkeys(session_dir.ENDINGS, 0)
+    nets = dict.fromkeys(session_dir.ENDINGS, 0)
+    for h in hands():
+        me = next(s for s in h["seats"] if s["entry"] in chal[h["table"]])
+        pre = [e for e in h["events"] if e["seat"] == me["chair"] and e["round"] == 0]
+        vpip += any(e["kind"] in ("call", "raise", "bet") for e in pre)
+        pfr += any(e["kind"] in ("raise", "bet") for e in pre)
+        fold = [e["round"] for e in h["events"] if e["seat"] == me["chair"] and e["kind"] == "fold"]
+        end = (("fold_preflop", "fold_flop", "fold_turn", "fold_river")[fold[0]] if fold
+               else "showdown" if h["showdown"] else "uncontested")
+        ends[end] += 1
+        nets[end] += me["won"] - me["put"]
+    assert st["you"] == {"hands": 80, "vpip": vpip, "pfr": pfr} and 0 < pfr <= vpip < 80
+    got = {e["ending"]: e for e in st["endings"]}
+    assert list(got) == list(session_dir.ENDINGS)
+    assert {k: e["hands"] for k, e in got.items()} == ends and sum(ends.values()) == 80
+    assert {k: e["net_bb"] for k, e in got.items()} == {k: round(v / 100, 2) for k, v in nets.items()}
+    assert sum(e["net_bb"] for e in st["endings"]) == pytest.approx(sum(p["net_bb"] for p in st["positions"]), abs=0.05)
+    assert ends["showdown"] and ends["fold_preflop"]  # the fixture has both
+
+
+def test_your_net_in_the_pots_you_played_together_is_part_of_your_net_against_it():
+    st = SessionDir(FIXTURE).stats("fixture-1")
+    for o in st["opponents"]:
+        assert (o["together_net"] != 0) <= (o["together"] > 0), o
+    # Where nothing was played together the whole of the net against it is blinds and folds.
+    assert any(o["together"] for o in st["opponents"]) and any(o["together_net"] != o["challenger_net"] for o in st["opponents"])
+
+
 def test_a_session_still_playing(tmp_path):
     src = FIXTURE / "fixture-1"
     d = tmp_path / "live"
@@ -185,9 +228,9 @@ def test_a_line_that_is_not_json_is_passed_over(tmp_path):
     assert SessionDir(tmp_path).stats("s")["hands"] == 80
 
 
-def _hand(button, seats, events):
+def _hand(button, seats, events, showdown=False):
     """A hand line: seats (chair, name, put, won), the challenger at entry 0."""
-    return {"v": 1, "table": 0, "hand": 1, "button": button, "events": events,
+    return {"v": 1, "table": 0, "hand": 1, "button": button, "events": events, "showdown": showdown,
             "seats": [{"chair": c, "entry": c, "name": n, "put": p, "won": w} for c, n, p, w in seats]}
 
 
@@ -198,7 +241,7 @@ def test_the_boards_on_hands_made_by_hand():
     # the pot is split between the challenger and A: the blinds' chips go to them in proportion.
     b.add(_hand(0, [(0, "Me", 300, 400), (1, "A", 300, 400), (2, "B", 100, 0), (3, "B", 100, 0),
                     (4, "C", 0, 0), (5, "C", 0, 0)],
-                [ev(0, "raise"), ev(1, "call"), ev(2, "fold"), ev(3, "fold"), ev(4, "fold"), ev(5, "fold")]))
+                [ev(0, "raise"), ev(1, "call"), ev(2, "fold"), ev(3, "fold"), ev(4, "fold"), ev(5, "fold")], showdown=True))
     # The challenger in the big blind (chair 0, button 4) checks it down and loses its blind to C, who bet.
     b.add(_hand(4, [(0, "Me", 100, 0), (1, "A", 0, 0), (2, "B", 0, 0), (3, "B", 0, 0),
                     (4, "C", 50, 150), (5, "C", 0, 0)],
@@ -213,3 +256,22 @@ def test_the_boards_on_hands_made_by_hand():
     assert sum(o["challenger_net"] for o in opp.values()) == out["chips"]["total"][-1][1] == 0.0
     assert {p["position"]: p["hands"] for p in out["positions"]}["BTN"] == 1
     assert {p["position"]: p["hands"] for p in out["positions"]}["BB"] == 1
+    # What moved in the pot played together (A, split: nothing) and what came from blinds and folds (B's, C's).
+    assert (opp["A"]["together_net"], opp["B"]["together_net"], opp["C"]["together_net"]) == (0.0, 0.0, 0.0)
+    assert out["you"] == {"hands": 2, "vpip": 1, "pfr": 1}
+    ends = {e["ending"]: (e["hands"], e["net_bb"]) for e in out["endings"]}
+    assert ends["showdown"] == (1, 1.0) and ends["fold_flop"] == (1, -1.0) and ends["uncontested"] == (0, 0.0)
+
+
+def test_a_pot_played_together_and_lost_counts_against_you_in_those_pots():
+    b = session_dir.Boards([{"table": 0, "entries": [{"challenger": True}] + [{}] * 5}])
+    ev = lambda seat, kind, rnd=0: {"seat": seat, "round": rnd, "kind": kind}  # noqa: E731
+    # The challenger (chair 0, button 3) calls A's raise and folds the flop to A's bet; B (big blind) folds its blind.
+    b.add(_hand(3, [(0, "Me", 300, 0), (1, "C", 0, 0), (2, "C", 0, 0), (3, "A", 600, 950), (4, "C", 50, 0), (5, "B", 100, 0)],
+                [ev(0, "call"), ev(1, "fold"), ev(2, "fold"), ev(3, "raise"), ev(4, "fold"), ev(5, "fold"), ev(0, "call"),
+                 ev(3, "bet", 1), ev(0, "fold", 1)]))
+    out = b.done(10)
+    opp = {o["name"]: o for o in out["opponents"]}
+    assert opp["A"]["together"] == 1 and opp["A"]["together_net"] == opp["A"]["challenger_net"] == -3.0
+    assert (opp["B"]["together_net"], opp["C"]["together_net"]) == (0.0, 0.0)
+    assert {e["ending"]: e["hands"] for e in out["endings"]}["fold_flop"] == 1

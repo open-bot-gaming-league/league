@@ -33,6 +33,8 @@ BIG_BLIND = 100  # chips: the arena's session.BigBlind
 SEATS = 6
 # A seat's position by its distance from the button, round the table.
 POSITIONS = ("BTN", "SB", "BB", "UTG", "HJ", "CO")
+# Where a hand ended for the challenger (Boards' endings): the round it folded in, else how it was won or lost.
+ENDINGS = ("fold_preflop", "fold_flop", "fold_turn", "fold_river", "uncontested", "showdown")
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 
 
@@ -261,7 +263,19 @@ class Boards:
                those who lost them to those who won them, a loser's loss
                shared among the winners as their winnings are, so these
                sum to the challenger's net;
-    positions  the challenger's hands and net by its seat from the button.
+    positions  the challenger's hands and net by its seat from the button;
+    you        the challenger's own VPIP and PFR, counted as the opponents'
+               are, to read beside theirs;
+    endings    the challenger's hands and net by where each hand ended for
+               it: folded before the flop, on the flop, turn or river; won
+               with no showdown (everyone else folded); or at a showdown.
+               They sum to its hands and its net.
+
+    Each opponent also has together_net: the challenger's net against it
+    over the pots they played together alone, so that with `together` it
+    gives a rate for the pots both chose to play; challenger_net less
+    together_net is what moved between them when one of them only posted
+    a blind or folded without putting chips in by choice.
 
     It knows a table's challenger from the table's records, given first and
     again as they change (a hand line names its seats' entries). A store
@@ -274,6 +288,8 @@ class Boards:
         self.nets: dict[int, list[int]] = {}
         self.opp: dict[str, dict[str, int]] = {}
         self.pos = {p: {"hands": 0, "net": 0} for p in POSITIONS}
+        self.you = {"hands": 0, "vpip": 0, "pfr": 0}
+        self.ends = {e: {"hands": 0, "net": 0} for e in ENDINGS}
 
     def records(self, records: list[dict]) -> None:
         for r in records:
@@ -300,23 +316,33 @@ class Boards:
         chose = {e["seat"] for e in h["events"] if e["round"] == 0 and e["kind"] in ("call", "raise", "bet")}
         acted = {e["seat"] for e in h["events"] if e["kind"] in ("call", "raise", "bet")}  # chips in by choice
         raised = {e["seat"] for e in h["events"] if e["round"] == 0 and e["kind"] in ("raise", "bet")}
+        self.you["hands"] += 1
+        self.you["vpip"] += me["chair"] in chose
+        self.you["pfr"] += me["chair"] in raised
+        end = self.ends[_ending(h, me["chair"])]
+        end["hands"] += 1
+        end["net"] += net
         copies: dict[str, int] = {}
         together: set[str] = set()
         for s in h["seats"]:
             if s is me:
                 continue
             o = self.opp.setdefault(s["name"], {"hands": 0, "copies": 0, "seat_hands": 0, "vpip": 0, "pfr": 0,
-                                                "together": 0, "net": 0, "challenger_net": 0})
+                                                "together": 0, "net": 0, "challenger_net": 0, "together_net": 0})
             copies[s["name"]] = copies.get(s["name"], 0) + 1
             o["seat_hands"] += 1
             o["vpip"] += s["chair"] in chose
             o["pfr"] += s["chair"] in raised
             o["net"] += s["won"] - s["put"]
-            if s["chair"] in acted and me["chair"] in acted:
+            both = s["chair"] in acted and me["chair"] in acted
+            if both:
                 together.add(s["name"])
             theirs = s["won"] - s["put"]
             if net * theirs < 0:  # one lost what the other won: its share of the hand's flow
-                o["challenger_net"] += (net if net > 0 else -theirs) * abs(theirs if net > 0 else net) / gained
+                flow = (net if net > 0 else -theirs) * abs(theirs if net > 0 else net) / gained
+                o["challenger_net"] += flow
+                if both:
+                    o["together_net"] += flow
         for name, n in copies.items():
             o = self.opp[name]
             o["hands"] += 1
@@ -334,7 +360,18 @@ class Boards:
                 "hands": sum(len(run) for run in self.nets.values()),
                 "opponents": opponents,
                 "positions": [{"position": p, "hands": v["hands"], "net_bb": _bb(v["net"])}
-                              for p, v in self.pos.items()]}
+                              for p, v in self.pos.items()],
+                "you": dict(self.you),
+                "endings": [{"ending": e, "hands": v["hands"], "net_bb": _bb(v["net"])} for e, v in self.ends.items()]}
+
+
+def _ending(h: dict, chair: int) -> str:
+    """Where hand h ended for the seat in chair: the round it folded in, or,
+    if it never folded, at a showdown or with everyone else folded."""
+    for e in h["events"]:
+        if e["seat"] == chair and e["kind"] == "fold":
+            return ENDINGS[min(e["round"], 3)]
+    return "showdown" if h.get("showdown") else "uncontested"
 
 
 def _bb(chips: int) -> float:

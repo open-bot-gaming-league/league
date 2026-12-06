@@ -98,6 +98,65 @@ def main():
             got = header(page)
             assert got["first"] and got["who"] == "alice" and [n[0] for n in got["nav"]] == NAV and got["nav"][0][2], got
 
+        @step("BOARDS: the finished session's boards: your row on the opponents board, your bb/100 in the pots together, where your hands ended")
+        def _():
+            page.wait_for_selector("table.board tr.you", timeout=10000)
+            got = page.evaluate("""() => {
+  const panels = [...document.querySelectorAll('.panel')];
+  const find = t => panels.find(p => (p.querySelector('h2') || {}).textContent === t);
+  const opp = find('Opponents'), ends = find('Where your hands ended');
+  return {heads: [...opp.querySelectorAll('th')].map(e => e.textContent),
+          you: [...opp.querySelectorAll('tr.you td')].map(e => e.textContent),
+          rows: ends ? [...ends.querySelectorAll('tbody tr')].map(r => r.firstChild.textContent) : null};
+}""")
+            assert "Your bb/100 in those hands" in got["heads"] and got["you"][0] == "You" and got["you"][2].endswith("%"), got
+            assert got["rows"] == ["Folded before the flop", "Folded on the flop", "Folded on the turn", "Folded on the river",
+                                   "Won, everyone else folded", "Showdown"], got
+            if shots:
+                page.screenshot(path=os.path.join(shots, "session-boards-1280.png"), full_page=True)
+
+        def opponents_board(change):
+            """The opponents board drawn from the session's stats as change() leaves them."""
+            stats = "**/table/sessions/api/s/alices/stats"
+
+            def edit(route):
+                body = route.fetch().json()
+                change(body)
+                route.fulfill(json=body)
+            page.route(stats, edit)
+            try:
+                page.goto(base + "/table/sessions/alices")
+                page.wait_for_selector("table.board", timeout=10000)
+                return page.evaluate("""() => {
+  const panels = [...document.querySelectorAll('.panel')];
+  const opp = panels.find(p => (p.querySelector('h2') || {}).textContent === 'Opponents');
+  return {heads: [...opp.querySelectorAll('th')].map(e => e.textContent),
+          rows: [...opp.querySelectorAll('tbody tr')].map(r => [...r.children].map(c => c.textContent)),
+          note: opp.querySelector('p.note').textContent,
+          ends: panels.some(p => (p.querySelector('h2') || {}).textContent === 'Where your hands ended')};
+}""")
+            finally:
+                page.unroute(stats)
+
+        @step("OLDBOARDS: boards filed before you, endings and together_net read as before: no rate column, note, You row or endings panel")
+        def _():
+            def old(body):
+                body.pop("you"), body.pop("endings")
+                for o in body["opponents"]:
+                    o.pop("together_net")
+            got = opponents_board(old)
+            assert got["heads"] == ["Bot", "Hands", "VPIP", "PFR", "Pots with you", "Your net against it", "Its net"], got
+            assert got["rows"] and all(len(r) == 7 and r[0] != "You" for r in got["rows"]), got
+            assert "bb/100" not in got["note"] and not got["ends"], got
+
+        @step("NOTOGETHER: on new boards an opponent never played together shows a dash, and every row fills the columns")
+        def _():
+            def none_together(body):
+                body["opponents"][0].update(together=0, together_net=0)
+            got = opponents_board(none_together)
+            assert "Your bb/100 in those hands" in got["heads"] and len(got["heads"]) == 8, got
+            assert all(len(r) == 8 for r in got["rows"]) and got["rows"][0][0] == "You" and got["rows"][1][6] == "\u2014", got
+
         @step("PHONE: at 390 wide the header's nav and Sign out are wholly on screen")
         def _():
             page.set_viewport_size({"width": 390, "height": 844})

@@ -149,12 +149,31 @@
       '<div class="prog"><div style="width:' + 100 * done + '%"></div></div></div>';
   }
 
+  var ENDINGS = { fold_preflop: "Folded before the flop", fold_flop: "Folded on the flop", fold_turn: "Folded on the turn",
+                  fold_river: "Folded on the river", uncontested: "Won, everyone else folded", showdown: "Showdown" };
+
+  // Your bb/100 over the hands you and this bot both played: a dash when there were none.
+  function perHand(o) {
+    if (!o.together) return "<td>\u2014</td>";
+    var r = o.together_net / o.together * 100;
+    return '<td class="' + cls(r) + '">' + signed(r, 1) + "</td>";
+  }
+
   function boards(s, st) {
+    // Boards filed before together_net have no rate column at all: their page reads as it did.
+    var rate = st.opponents.some(function (o) { return o.together_net != null; });
     var opp = st.opponents.map(function (o) {
       return "<tr><td>" + esc(o.name) + (o.copies > 1 ? ' <span class="note">\u00D7' + o.copies + "</span>" : "") + "</td><td>" + num(o.hands) +
         "</td><td>" + pct(o.vpip, o.seat_hands) + "</td><td>" + pct(o.pfr, o.seat_hands) +
         "</td><td>" + num(o.together) + '</td><td class="' + cls(o.challenger_net) + '">' + signed(o.challenger_net, 1) +
-        '</td><td class="' + cls(o.net) + '">' + signed(o.net, 1) + "</td></tr>";
+        "</td>" + (rate ? perHand(o) : "") + '<td class="' + cls(o.net) + '">' + signed(o.net, 1) + "</td></tr>";
+    }).join("");
+    // Your own VPIP and PFR, to read beside theirs (boards filed before it have no `you`).
+    var you = st.you ? '<tr class="you"><td>You</td><td>' + num(st.you.hands) + "</td><td>" + pct(st.you.vpip, st.you.hands) +
+      "</td><td>" + pct(st.you.pfr, st.you.hands) + "</td><td></td><td></td>" + (rate ? "<td></td>" : "") + "<td></td></tr>" : "";
+    var ends = (st.endings || []).map(function (e) {
+      return "<tr><td>" + (ENDINGS[e.ending] || esc(e.ending)) + "</td><td>" + num(e.hands) + "</td><td>" + pct(e.hands, st.hands) +
+        '</td><td class="' + cls(e.net_bb) + '">' + signed(e.net_bb, 1) + "</td></tr>";
     }).join("");
     var pos = st.positions.map(function (p) {
       return "<tr><td>" + p.position + "</td><td>" + num(p.hands) + '</td><td class="' + cls(p.net_bb) + '">' + signed(p.net_bb, 1) +
@@ -168,10 +187,13 @@
     }).join("");
     return '<div class="boards">' +
       '<div class="panel"><h2>Opponents</h2><table class="board"><thead><tr><th>Bot</th><th>Hands</th><th>VPIP</th><th>PFR</th>' +
-      "<th>Pots with you</th><th>Your net against it</th><th>Its net</th></tr></thead><tbody>" + opp + "</tbody></table>" +
-      '<p class="note">\u00D7N: up to N copies of it at your table at once; hands count once however many sat in. VPIP and PFR: how often a copy put chips in, and raised, before the flop by choice. Pots with you: hands you both put chips in by choice (a call, bet or raise; a blind alone is not). Your net against it: each hand\u2019s chips go from those who lost them to those who won them, so these add up to your net.</p></div>' +
+      "<th>Pots with you</th><th>Your net against it</th>" + (rate ? "<th>Your bb/100 in those hands</th>" : "") + "<th>Its net</th></tr></thead><tbody>" + you + opp + "</tbody></table>" +
+      '<p class="note">\u00D7N: up to N copies of it at your table at once; hands count once however many sat in. VPIP and PFR: how often a copy put chips in, and raised, before the flop by choice. Pots with you: hands you both put chips in by choice (a call, bet or raise; a blind alone is not). Your net against it: each hand\u2019s chips go from those who lost them to those who won them, so these add up to your net.' + (rate ? " Your bb/100 in those hands: your net against it in the hands you both played, per 100 of those hands (each counted once, however many pots); the rest of your net against it is blinds and folds." : "") + '</p></div>' +
       '<div class="panel"><h2>Your positions</h2><table class="board"><thead><tr><th>Seat</th><th>Hands</th><th>Net bb</th><th>bb/100</th></tr></thead><tbody>' +
-      pos + "</tbody></table></div></div>" +
+      pos + "</tbody></table></div>" +
+      (ends ? '<div class="panel"><h2>Where your hands ended</h2><table class="board"><thead><tr><th></th><th>Hands</th><th>Share</th><th>Net bb</th></tr></thead><tbody>' +
+        ends + '</tbody></table><p class="note">Each hand once: the round you folded in, or, if you never folded, whether it went to a showdown or everyone else folded. These add up to your hands and your net.</p></div>' : "") +
+      "</div>" +
       '<div class="panel"><h2>Tables</h2><table class="board"><thead><tr><th>Table</th><th>Hands</th><th>Net bb</th><th>Hz</th><th>Load</th>' +
       "<th>Replacements</th><th>Stopped by</th></tr></thead><tbody>" + tabs + "</tbody></table></div>";
   }
