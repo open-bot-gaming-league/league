@@ -847,6 +847,27 @@ def test_the_sweep_endpoint_gives_up_a_session_through_fail():
     assert run(store.get(session_sweep.KIND, session_sweep.OPEN)) == {}
 
 
+def test_a_sweep_that_raises_answers_500_and_the_next_call_sweeps_again():
+    """A call gets a 500 when the sweep raises; nothing is held over, and
+    the next call runs a whole sweep."""
+    from starlette.testclient import TestClient
+
+    class Flaky:
+        calls = 0
+
+        async def run(self):
+            Flaky.calls += 1
+            if Flaky.calls == 1:
+                raise RuntimeError("the store is away")
+            return {"restarted": 1, "given_up": 0, "closed": 0}
+
+    client = TestClient(sw.create_app(World().v, Flaky()), raise_server_exceptions=False)
+    assert client.post("/sweep").status_code == 500
+    got = client.post("/sweep")
+    assert got.status_code == 200 and got.json() == {"restarted": 1, "given_up": 0, "closed": 0}
+    assert Flaky.calls == 2
+
+
 def test_the_sweep_needs_the_session_job_with_a_durable_store():
     v = World().v
     assert sw.sweep_from_env({}, v) is None  # a local run on the memory store
