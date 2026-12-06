@@ -159,7 +159,13 @@ func TestHostileBots(t *testing.T) {
 					t.Fatalf("stopped after %v", r.DecisionTime)
 				}
 			}},
-		"spin":    {guest: "spin", fault: FaultDecisionFuel, same: checkFolder{}, check: faultAt(1)},
+		// The bot spins on the clock, which is virtual (a nanosecond a unit of
+		// fuel): fuel, not the wall clock, stops it. Its time is nearly all
+		// host calls (a clock read for every thousand or so units of fuel), whose wall
+		// cost the race detector more than doubles: at the default 1e9 the
+		// decision took 2.2 s, and 5.6 s under -race, past the 5 s deadline.
+		// A tenth of the fuel makes the same point with room either way.
+		"spin":    {guest: "spin", limits: Limits{DecisionFuel: 1e8}, fault: FaultDecisionFuel, same: checkFolder{}, check: faultAt(1)},
 		"memcopy": {guest: "memcopy", fault: FaultDecisionFuel, same: checkFolder{}, check: faultAt(1)},
 		"illegal": {guest: "illegal", same: checkFolder{}, check: func(t *testing.T, r Report) {
 			if r.Illegal != r.Decisions || r.Played != 0 {
