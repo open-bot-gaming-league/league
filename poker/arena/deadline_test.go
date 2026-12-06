@@ -1,6 +1,7 @@
 package arena
 
 import (
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -32,6 +33,29 @@ func TestDeadlineNeverEarly(t *testing.T) {
 			if stop > from+d+tick+lag {
 				t.Fatalf("lag %v, from %v: stops %v after it, want about %v", lag, from, stop-from, d)
 			}
+		}
+	}
+}
+
+// The ticker raises the epoch to the whole ticks since epochStart, catching
+// up after a stall, and never past them: what TestDeadlineNeverEarly takes
+// as given.
+func TestCatchUpNeverRunsAhead(t *testing.T) {
+	var seen atomic.Uint64
+	var epoch uint64
+	inc := func() {
+		if epoch != seen.Load() {
+			t.Fatalf("epoch %d raised with %d seen", epoch, seen.Load())
+		}
+		epoch++
+	}
+	for _, c := range []struct {
+		since time.Duration
+		want  uint64
+	}{{0, 0}, {tick - 1, 0}, {tick, 1}, {3*tick - 1, 2}, {3 * tick, 3}, {2 * tick, 3}, {12*tick + tick/2, 12}} {
+		catchUp(&seen, c.since, inc)
+		if epoch != c.want || seen.Load() != c.want {
+			t.Fatalf("after %v: epoch %d, seen %d; want %d", c.since, epoch, seen.Load(), c.want)
 		}
 	}
 }

@@ -51,14 +51,20 @@ var shared = sync.OnceValues(func() (*runtime, error) {
 	}
 	go func() {
 		for range time.Tick(tick) {
-			for want := uint64(time.Since(epochStart) / tick); epochSeen.Load() < want; {
-				e.IncrementEpoch()
-				epochSeen.Add(1)
-			}
+			catchUp(&epochSeen, time.Since(epochStart), e.IncrementEpoch)
 		}
 	}()
 	return &runtime{engine: e, linker: l}, nil
 })
+
+// catchUp raises the epoch, through inc, to the whole ticks in since, and
+// never past them; seen counts the raises, each after its inc.
+func catchUp(seen *atomic.Uint64, since time.Duration, inc func()) {
+	for want := uint64(since / tick); seen.Load() < want; {
+		inc()
+		seen.Add(1)
+	}
+}
 
 // deadline is d after from (no later than now), as epoch ticks from the
 // engine's epoch, for Store.SetEpochDeadline: the engine reaches it no
