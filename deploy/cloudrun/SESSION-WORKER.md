@@ -39,6 +39,16 @@ restarts.
    - **A second push subscription** `sessions-plan-dead` on the plans' dead-letter topic (the session runner's plan subscription dead-letters a plan it gave up on): push endpoint `https://<worker url>/dead`, same push account. The worker marks that session failed and files what it played as partial boards.
 
 4. **The sweep** is called by hand, not on a schedule: `POST https://<worker url>/sweep`, no body, with an OIDC token for an account holding `roles/run.invoker` on this service. It answers 200 with `{"restarted": n, "given_up": n, "closed": n, "finished": n}`; a 500 may leave partial progress (sessions handled before the failure stay handled), and the next call sweeps the current state.
+
+   Look first: `POST https://<worker url>/sweep?dry_run=1` does nothing and answers what a sweep would do now, `{"dry_run": true, "sessions": [{"session", "action", "quiet_s", "restarts"}, ...]}`, action `close` (done, failed or gone), `restart` (nothing filed for 10 minutes) or `give_up` (still nothing after 3 restarts). For example:
+
+       curl -X POST -H "Authorization: Bearer $(gcloud auth print-identity-token)" "https://<worker url>/sweep?dry_run=1"
+
+   Only accounts holding `roles/run.invoker` on this service can call it: the service is private (step 1), and the worker has no check of its own (see "Why no OIDC check in the code"). The post-deploy smoke checks this on **every deploy of the worker**: a call with no token must be refused before it reaches the container,
+
+       curl -s -o /dev/null -w '%{http_code}' -X POST "https://<worker url>/sweep?dry_run=1"    # must print 401 or 403
+
+   A 2xx means the service is open to the public: roll back.
 5. **The web server** reads the sessions back (mcp/session_store.py):
    - env `OBGL_SESSION_HANDS_BUCKET=<the hand-log bucket>` on the server, which turns the session pages on, read from the store and that bucket (do not also set `OBGL_SESSIONS_DIR`: the server refuses both);
    - its service account gains `roles/storage.objectViewer` on the hand-log bucket only: the pages build a playing session's boards from its chunks, and the owner downloads its hand logs through the server.

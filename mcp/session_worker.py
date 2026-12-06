@@ -530,7 +530,14 @@ def create_app(validator: Validator, sweep: Any = None):
         """One sweep (session_sweep.py); the body, if any, is not read. Its
         counts are the answer; a sweep that raises answers 500 (sessions
         it handled before the failure stay handled), and the next call
-        sweeps the current state."""
+        sweeps the current state. With ?dry_run=1 it does nothing and
+        answers what it would do: {"dry_run": true, "sessions": [...]}
+        (Sweep.look)."""
+        dry = request.query_params.get("dry_run")
+        if dry not in (None, "1"):
+            return JSONResponse({"error": "dry_run is 1, or not given"}, status_code=400)
+        if dry:
+            return JSONResponse({"dry_run": True, "sessions": await sweep.look()})
         counts = await sweep.run()
         if any(counts.values()):
             log.info("session sweep: %s", counts)

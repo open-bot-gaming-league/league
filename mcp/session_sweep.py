@@ -24,6 +24,9 @@ first read is.
                                    the sessions not yet done or failed:
                                    added by SessionQueue.add, dropped here
 
+look() is the same reading with nothing done: what a sweep would do now
+(POST /sweep?dry_run=1).
+
 The env (sweep_from_env): OBGL_SESSION_JOB, the session job the sweep
 starts (projects/.../locations/.../jobs/...); required.
 """
@@ -58,40 +61,58 @@ class Sweep:
         self.store, self.starter, self.give_up = store, starter, give_up
         self.clock, self.stale, self.restarts = clock, stale, restarts
 
+    async def look(self) -> list[dict]:
+        """What a sweep would do now, doing none of it: for each open session
+        it would act on, {session, action, quiet_s, restarts}: action
+        "close" (done, failed or gone; quiet_s None), "restart" or "give_up". run() acts
+        on the same reading; between the two, a session can move on."""
+        now = self.clock()
+        return [{"session": sid, "action": action, "quiet_s": int(now - last) if last is not None else None,
+                 "restarts": entry.get("restarts", 0)}
+                for sid, entry, action, last in await self._decide(now)]
+
+    async def _decide(self, now: float) -> list[tuple[str, dict, str, float | None]]:
+        """(session id, its open entry, action, when it was last heard of)
+        for each open session to act on, in id order (None for one to
+        close). Reads only."""
+        out = []
+        for sid, entry in sorted(((await self.store.get(KIND, OPEN)) or {}).items()):
+            index = await self.store.get(SESSIONS, sid)
+            if index is None or index.get("state") in ("done", "failed"):
+                out.append((sid, entry, "close", None))
+                continue
+            last = max(index.get("queued_at", 0), index.get("updated", 0), entry.get("at", 0))
+            if now - last < self.stale:
+                continue
+            out.append((sid, entry, "give_up" if entry.get("restarts", 0) >= self.restarts else "restart", last))
+        return out
+
     async def run(self) -> dict[str, int]:
         """One sweep: how many sessions it restarted, gave up, found done,
         failed or gone (closed) and found finished as it gave up (each of
         the last three dropped from the open record)."""
         counts = {"restarted": 0, "given_up": 0, "closed": 0, "finished": 0}
         now = self.clock()
-        for sid, entry in sorted(((await self.store.get(KIND, OPEN)) or {}).items()):
-            index = await self.store.get(SESSIONS, sid)
-            if index is None or index.get("state") in ("done", "failed"):
+        for sid, entry, action, last in await self._decide(now):
+            if action == "close":
                 await self._drop(sid)
                 counts["closed"] += 1
-                continue
-            last = max(index.get("queued_at", 0), index.get("updated", 0), entry.get("at", 0))
-            if now - last < self.stale:
-                continue
-            if entry.get("restarts", 0) >= self.restarts:
+            elif action == "give_up":
                 gone = await self.give_up(sid, last)
                 if gone is None:  # the index kept moving: it is filing after all; look again next sweep
                     continue
                 await self._drop(sid)
                 if gone is False:  # the session went meanwhile: closed, as one gone at the first read is
                     counts["closed"] += 1
-                    continue
-                if gone == "finished":  # its result was filed meanwhile: nothing was given up
+                elif gone == "finished":  # its result was filed meanwhile: nothing was given up
                     counts["finished"] += 1
-                    continue
-                log.warning("session %s given up after %d restarts with nothing filed", sid, entry.get("restarts", 0))
-                counts["given_up"] += 1
-                continue
-            if not await self._claim(sid, entry, now):
-                continue  # another sweep took it
-            counts["restarted"] += 1
-            await jobs.start(self.starter, log, f"session {sid} restarted ({entry.get('restarts', 0) + 1} of {self.restarts}), "
-                                                f"nothing filed for {int(now - last)} s")
+                else:
+                    log.warning("session %s given up after %d restarts with nothing filed", sid, entry.get("restarts", 0))
+                    counts["given_up"] += 1
+            elif await self._claim(sid, entry, now):  # else another sweep took it
+                counts["restarted"] += 1
+                await jobs.start(self.starter, log, f"session {sid} restarted ({entry.get('restarts', 0) + 1} of {self.restarts}), "
+                                                    f"nothing filed for {int(now - last)} s")
         return counts
 
     async def _claim(self, sid: str, entry: dict, now: float) -> bool:

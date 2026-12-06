@@ -181,6 +181,31 @@ async def test_two_sweeps_restart_once():
     assert (await store.get(KIND, OPEN))["s-1"] == {"restarts": 1, "at": clock.t}
 
 
+@pytest.mark.asyncio
+async def test_a_dry_run_says_what_a_sweep_would_do_and_does_none_of_it():
+    """look(): each session a sweep would close, restart or give up, with
+    how long it has been quiet; nothing is started, claimed, dropped or
+    given up, so the sweep after it does all of it."""
+    store, clock = MemoryStore(), Clock()
+    s, job, gave = sweep(store, clock)
+    await queued(store, "s-done", clock.t, state="done")
+    await queued(store, "s-fresh", clock.t)
+    await queued(store, "s-quiet", clock.t)
+    await queued(store, "s-spent", clock.t)
+    await store.update(KIND, OPEN, lambda r: {**r, "s-spent": {"restarts": RESTARTS, "at": clock.t}})
+    await store.put("sessions", "s-fresh", {**await store.get("sessions", "s-fresh"), "updated": clock.t + STALE})
+    clock.t += STALE + 5
+    before = (await store.get(KIND, OPEN), {sid: await store.get("sessions", sid) for sid in ("s-done", "s-quiet", "s-spent")})
+    assert await s.look() == [
+        {"session": "s-done", "action": "close", "quiet_s": None, "restarts": 0},
+        {"session": "s-quiet", "action": "restart", "quiet_s": STALE + 5, "restarts": 0},
+        {"session": "s-spent", "action": "give_up", "quiet_s": STALE + 5, "restarts": RESTARTS},
+    ]
+    after = (await store.get(KIND, OPEN), {sid: await store.get("sessions", sid) for sid in ("s-done", "s-quiet", "s-spent")})
+    assert after == before and job.n == 0 and gave == []
+    assert await s.run() == {"restarted": 1, "given_up": 1, "closed": 1, "finished": 0}
+
+
 def test_env():
     store = MemoryStore()
 

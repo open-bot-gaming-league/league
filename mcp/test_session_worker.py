@@ -840,7 +840,13 @@ def test_the_sweep_endpoint_gives_up_a_session_through_fail():
     run(store.put(session_sweep.KIND, session_sweep.OPEN, {SID: {"restarts": session_sweep.RESTARTS, "at": 0.0}}))
     assert TestClient(sw.create_app(v)).post("/sweep").status_code in (404, 405)
     sweep = session_sweep.Sweep(store, Started(), v.fail, clock=lambda: 10_000.0)
-    got = TestClient(sw.create_app(v, sweep)).post("/sweep")
+    client = TestClient(sw.create_app(v, sweep))
+    dry = client.post("/sweep?dry_run=1")  # says what it would do, and does none of it
+    assert dry.status_code == 200 and dry.json() == {"dry_run": True, "sessions": [
+        {"session": SID, "action": "give_up", "quiet_s": 10_000, "restarts": session_sweep.RESTARTS}]}, dry.text
+    assert w.index()["state"] != "failed" and SID in run(store.get(session_sweep.KIND, session_sweep.OPEN))
+    assert client.post("/sweep?dry_run=yes").status_code == 400
+    got = client.post("/sweep")
     assert got.status_code == 200 and got.json() == {"restarted": 0, "given_up": 1, "closed": 0, "finished": 0}, got.text
     ix = w.index()
     assert ix["state"] == "failed" and "stats" not in ix and ix["updated"] == 1000.0 and Started.n == 0  # no run began
