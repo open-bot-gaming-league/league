@@ -478,3 +478,65 @@ func TestPageServed(t *testing.T) {
 		}
 	}
 }
+
+// closingShover is a shover that counts its closes.
+type closingShover struct {
+	shover
+	closed *atomic.Int32
+}
+
+func (c closingShover) Close() error { c.closed.Add(1); return nil }
+
+// shover goes all in whenever it can, so that seats go bust often.
+type shover struct{}
+
+func (shover) Act(s sdk.State) sdk.Action {
+	if s.Legal.CanRaise() {
+		return sdk.Action{Kind: sdk.Raise, To: s.Legal.MaxTo}
+	}
+	return s.CheckOrCall()
+}
+
+// At a watch table a bot that goes bust stands up and a fresh bot from the
+// pool, under a name not yet used, takes its chair with a buy-in: no bot
+// rebuys, in any chair.
+func TestBustedBotsAreReplaced(t *testing.T) {
+	var closed atomic.Int32
+	ts := serve(t, newServer([]entrant{native("Shove", closingShover{closed: &closed}), native("Caller", session.Caller{})}, 60, 4, time.Hour))
+	st := open(t, ts, 9)
+	names := map[string]bool{}
+	for _, s := range st.Seats {
+		names[s.Name] = true
+	}
+	replaced, shoves, chairs := 0, 0, map[int]bool{}
+	for !st.Done {
+		var next state
+		if c := call(t, ts, "POST", "/api/next", map[string]any{"table": st.Table, "hand": st.Hand}, &next); c != 200 {
+			t.Fatalf("next at hand %d: %d", st.Hand, c)
+		}
+		for c, s := range next.Seats {
+			if s.Rebuys != 0 {
+				t.Fatalf("hand %d: %s in chair %d rebought", next.Hand, s.Name, c)
+			}
+			if s.Name == st.Seats[c].Name {
+				continue
+			}
+			if st.Seats[c].Stack != 0 || names[s.Name] || s.Hands != 1 || s.Start != session.BuyIn {
+				t.Fatalf("hand %d chair %d: %s (left with %d) became %s, %d hands from %d chips",
+					next.Hand, c, st.Seats[c].Name, st.Seats[c].Stack, s.Name, s.Hands, s.Start)
+			}
+			names[s.Name], chairs[c] = true, true
+			replaced++
+			if strings.HasPrefix(st.Seats[c].Name, "Shove") {
+				shoves++
+				if int(closed.Load()) < shoves { // closed when it stood up, not when the table goes
+					t.Fatalf("hand %d: %s stood up but %d of %d busted Shoves were closed", next.Hand, st.Seats[c].Name, closed.Load(), shoves)
+				}
+			}
+		}
+		st = next
+	}
+	if replaced < 3 || !chairs[0] {
+		t.Fatalf("%d bots replaced, in chairs %v: the test covers too little (chair 0 included)", replaced, chairs)
+	}
+}

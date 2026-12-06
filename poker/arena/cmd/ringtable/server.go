@@ -302,10 +302,21 @@ func (s *server) newTable(r *http.Request) (any, error) {
 		}
 		ps[i] = p
 	}
+	// A live table is for no one seat: a bot in any chair that goes bust,
+	// or stops for good, stands up and a fresh one from the pool takes its
+	// chair. The owner and an agent at a seat, whose moves come by act, buy
+	// in again in place.
 	t, err := session.NewTable(session.Config{
-		Seed:    q.Seed,
-		Players: ps,
-		HandCap: s.hands,
+		Seed:          q.Seed,
+		Players:       ps,
+		Challenger:    session.NoChallenger,
+		HandCap:       s.hands,
+		ReplaceBusted: true,
+		Retire: func(b sdk.Bot) { // free a bot's sandbox before another takes its chair
+			if p, ok := b.(*player); ok {
+				p.close()
+			}
+		},
 		Replace: func(k int) (sdk.Bot, error) {
 			return tb.seat(s.pool[session.Draw(q.Seed, k, len(s.pool))])
 		},

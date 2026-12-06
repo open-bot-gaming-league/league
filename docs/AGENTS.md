@@ -94,8 +94,9 @@ first on a decision makes it**:
 
 Where the connector offers `ring_table()`, `ring_act()` and `ring_next()`,
 your user also has a **six-seat table**: no-limit hold'em with real
-stacks (200 bb to start, a seat with no chips buys in again), the
-blinds 50/100, and you in the bottom seat against five bots. It is a
+stacks (200 bb to start; you buy in again if you run out of chips, and a
+bot that runs out is replaced by another), the blinds 50/100, and you in
+the bottom seat against five bots. It is a
 different game from Bot Poker above: stacks carry from hand to hand, and
 there is no bet menu, only `legal`.
 

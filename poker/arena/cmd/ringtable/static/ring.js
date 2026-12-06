@@ -660,8 +660,8 @@ function show(s) {                                // a table as it stands: its s
   useTable(s.table);
   document.body.classList.toggle('playing', playing());
   $('note').textContent = playing()
-    ? 'You sit at the bottom; the other five seats are bots, or AIs you give a chair to (Give to an AI). You see your own cards, and the others\u2019 only at a showdown. A seat with no chips buys in again for 200 bb.'
-    : 'Every seat is a bot, and a watched table shows every seat\u2019s cards. A seat with no chips buys in again for 200 bb; a bot that stops stands up and another sits down.';
+    ? 'You sit at the bottom; the other five seats are bots, or AIs you give a chair to (Give to an AI). You see your own cards, and the others\u2019 only at a showdown. If you or an AI run out of chips, you buy in again for 200 bb; a bot that runs out stands up and another sits down.'
+    : 'Every seat is a bot, and a watched table shows every seat\u2019s cards. A bot that runs out of chips, or stops, stands up and another sits down with 200 bb.';
   Object.assign(shown, { hand: s.over ? s.hand : 0, n: 0, round: 0, board: 0, ended: s.over });
   seatPlates(s);
   s.seats.forEach((x, i) => { V.stack[i] = x.stack; showStack(i); });

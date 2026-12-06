@@ -75,12 +75,18 @@ func TestPlayTable(t *testing.T) {
 	}
 	r := rand.New(rand.NewPCG(3, 4))
 	decisions, showdowns := 0, 0
+	left, prev := 0, []seat(nil) // the nets of bots that went bust and stood up
 	for !st.Done {
 		var next state
 		if c := call(t, ts, "POST", "/api/next", map[string]any{"table": st.Table, "owner": "ann", "hand": st.Hand}, &next); c != 200 {
 			t.Fatalf("next after hand %d: %d", st.Hand, c)
 		}
 		st = next
+		for c := range prev {
+			if st.Seats[c].Name != prev[c].Name {
+				left += prev[c].Net
+			}
+		}
 		for !st.Over {
 			checkSight(t, st)
 			if st.ToAct != 0 || st.Legal == nil || st.Step != len(st.Events) {
@@ -109,11 +115,12 @@ func TestPlayTable(t *testing.T) {
 			st.Seats[i].Cards = []string{"", ""}
 		}
 		checkHand(t, st)
+		prev = st.Seats
 	}
 	if st.Hand != 60 || st.Stopped != "cap" || decisions < 60 || showdowns == 0 {
 		t.Fatalf("the table ended at hand %d (%q) after %d decisions and %d showdowns", st.Hand, st.Stopped, decisions, showdowns)
 	}
-	sum := 0
+	sum := left
 	for _, s := range st.Seats {
 		sum += s.Net
 	}
