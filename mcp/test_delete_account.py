@@ -51,6 +51,7 @@ async def _populate(store, account, sessions, old_sessions=0):
     await store.put("ranked-tables", f"{account}-table", {"account": account, "state": "done"})
     await store.put("account-badges", account, {"badges": [{"badge": "win", "table": f"{account}-table"}]})
     await store.put("account-sessions", account, {"ids": [f"{account}-run"]})
+    await store.put("credits", account, {"balance": 700, "day": "2026-12-06"})
     await store.put("sessions", f"{account}-run", {"owner": account, "state": "queued", "plan": {}, "plan_sha": "0" * 64})
     await store.put("session-secrets", f"{account}-run", {"owner": account, "secret": "s", "plan_sha": "0" * 64})
     programs = ProgramTokens(store)
@@ -74,9 +75,10 @@ async def test_dry_run_lists_then_delete_removes_only_that_account():
     listed = dry.stdout.splitlines()
     # account + its list + its program list, each session (+ an old one's watch token),
     # access + refresh, the program token + its usage record, its bot list + a submission,
-    # its ranked tables' list + a table, its badges, its sessions' list + a session's index and secret
-    assert len(listed) == 3 + (new + old) + old + 2 + 1 + 1 + 2 + 2 + 1 + 3, listed
+    # its ranked tables' list + a table, its badges, its sessions' list + a session's index and secret, its credits
+    assert len(listed) == 3 + (new + old) + old + 2 + 1 + 1 + 2 + 2 + 1 + 3 + 1, listed
     assert all(line.startswith("would delete oauth_") for line in listed) and not any("github:2" in line for line in listed)
+    assert listed[-1] == f"would delete oauth_credits/{ME}"  # last: after the sessions (a refund needs the balance there)
     assert await store.get("accounts", ME) is not None  # a dry run deletes nothing
 
     assert "gs://BOTS_BUCKET/bots/github:1/" in dry.stderr and "gs://HANDS_BUCKET/sessions/github:1-run/" in dry.stderr  # no bucket named: the command says where it goes
@@ -91,7 +93,7 @@ async def test_dry_run_lists_then_delete_removes_only_that_account():
     assert await store.get("ranked-tables", f"{ME}-table") is None and await store.get("account-ranked", ME) is None
     assert await store.get("account-badges", ME) is None
     assert f"gs://the-hands/sessions/{ME}-run/" in done.stderr and f"{OTHER}-run" not in done.stderr
-    for kind, key in (("account-sessions", ME), ("sessions", f"{ME}-run"), ("session-secrets", f"{ME}-run")):
+    for kind, key in (("account-sessions", ME), ("sessions", f"{ME}-run"), ("session-secrets", f"{ME}-run"), ("credits", ME)):
         assert await store.get(kind, key) is None, kind
     assert await store.get("table-sessions", f"{ME}-s0") is None
     assert await store.get("table-sessions", f"{ME}-s{new + old - 1}") is None
@@ -109,6 +111,7 @@ async def test_dry_run_lists_then_delete_removes_only_that_account():
     assert await store.get("ranked-tables", f"{OTHER}-table") is not None
     assert await store.get("account-badges", OTHER) is not None
     assert await store.get("sessions", f"{OTHER}-run") is not None and await store.get("session-secrets", f"{OTHER}-run") is not None
+    assert await store.get("credits", OTHER) is not None
 
     again = _run(project, ME)
     assert again.returncode == 1 and "no account record" in again.stderr

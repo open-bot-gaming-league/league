@@ -16,6 +16,7 @@ import json
 import os
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -26,6 +27,7 @@ import pytest
 
 import oauth_testing as ot
 from conftest import USER_A, USER_B
+import credits
 import league_header
 import table_web
 from table_client import TableClient
@@ -460,6 +462,33 @@ async def test_the_league_header_is_served_to_every_page_and_says_who_is_signed_
             header = (await browser.get("/table/site/api/header")).json()
             assert header == {"account": {"name": "alice"}, "signOut": "/table/signout",
                               "nav": {"sessions": False, "ring": False}}  # neither page is registered here
+
+
+@pytest.mark.asyncio
+async def test_where_sessions_are_queued_the_header_has_the_accounts_credits(bot_site, info_table):
+    """Sessions cost credits (credits.py): where they are queued here, the
+    header shows the signed-in account's balance, read as the queue's
+    charge reads it (topped up at midnight Pacific; nothing written)."""
+    from conftest import Wiring
+    from session_queue import SessionQueue
+
+    def nothing(*_):
+        raise AssertionError("no session is queued here")
+
+    stores = []
+
+    def wiring(base, store):
+        stores.append(store)
+        return Wiring(None, session_queue=SessionQueue(store, nothing, nothing))
+
+    with bot_site(wiring, info_table) as site:
+        async with site.browser(USER_A) as browser:
+            header = (await browser.get("/table/site/api/header")).json()
+            assert header["credits"] == 1000 and header["account"] == {"name": "alice"}  # a new account's top-up
+            me = f"github:{USER_A['id']}"
+            assert await stores[0].get("credits", me) is None  # read, not written
+            await stores[0].put("credits", me, {"balance": 300, "day": credits.day(time.time())})
+            assert (await browser.get("/table/site/api/header")).json()["credits"] == 300
 
 
 def test_a_table_page_gets_the_league_header_once_in_its_head():

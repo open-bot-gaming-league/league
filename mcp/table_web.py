@@ -9,7 +9,8 @@ or their program with a program token (programs.py).
     GET  /table/results/<id>         a ranked table's results (no sign-in: anyone with the link)
     GET  /table/<asset>              the page's files (table.js, table.css, cardmotion.js, sizing.js)
     GET  /table/site/<file>          the league's header (league.js, league.css), on every page of the site
-    GET  /table/site/api/header      for the header: {account: {name}, signOut, nav: {sessions, ring}}
+    GET  /table/site/api/header      for the header: {account: {name}, signOut, nav: {sessions, ring}[, credits]}:
+                                     credits, the account's balance, where sessions are queued here (credits.py)
     GET  /table/signin?next=<path>   sign in (GitHub or Google), then back to <path>
     GET  /table/signin/callback      where /login sends the browser back
     POST /table/signout
@@ -68,6 +69,7 @@ from starlette.requests import Request
 from starlette.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 
 import programs
+from credits import Credits
 from oauth.provider import LeagueOAuthProvider, pkce_pair
 from league_header import SITE_FILES, SITE_PATH, with_league_header
 from oauth.web import league_page
@@ -188,6 +190,8 @@ class TableWeb:
         self._client_info: OAuthClientInformationFull | None = None
         # What the league's header links to besides the heads-up table: set as those pages are registered.
         self.nav = {"sessions": False, "ring": False}
+        # The account's compute credits, for the header: set where sessions are queued (server.py).
+        self.credits: Credits | None = None
 
     # ---- sign-in ----------------------------------------------------------------
 
@@ -458,6 +462,8 @@ class TableWeb:
             return JSONResponse({"error": "sign in first", "signIn": self.signin_url(COOKIE_PATH + "/")},
                                 status_code=401, headers={"Cache-Control": "no-store"})
         body = {"account": await self.who(account), "signOut": COOKIE_PATH + "/signout", "nav": dict(self.nav)}
+        if self.credits is not None:
+            body["credits"] = await self.credits.balance(account)
         return self._finish(JSONResponse(body, headers={"Cache-Control": "no-store"}), fresh)
 
     async def who(self, account: str | None) -> dict | None:

@@ -11,6 +11,9 @@ It then files, in one store transaction,
                               plan, plan_sha, queued_at}
     store "account-sessions"  the owner's session ids, newest first
     store "session-sweep"     the sessions open, for the sweep (session_sweep.py)
+    store "credits"           the owner's balance, less the session's price
+                              (credits.py); a balance short of it files nothing
+                              and add() refuses with NotEnoughCredits
 
 publishes the plan message to the plans topic, and starts one execution
 of the session job (jobs.py). The plan message is one JSON object,
@@ -21,8 +24,9 @@ of the session job (jobs.py). The plan message is one JSON object,
 with the attributes session and plan_sha. The job pulls it, checks the
 plan's sha against plan_sha and each file it fetches against its sha,
 plays the session and publishes what it played (session_worker.py reads
-it). If Pub/Sub refuses the plan message, the session is marked failed
-(unless a run has already filed into it) and add() raises; if the publish
+it). If Pub/Sub refuses the plan message, the session is marked failed and
+its owner given its price back (unless a run has already filed into it) and
+add() raises; if the publish
 ends without an answer (a timeout, a lost connection, a 429, a 5xx),
 whether it was published is not known, so the session stays queued and the
 job is started: a run plays it, or the sweep gives it up. If the job cannot be
@@ -61,6 +65,7 @@ from typing import Any, Protocol
 
 import anyio.to_thread
 
+import credits
 import jobs
 import session_sweep
 from oauth.store import AuthStore
@@ -78,6 +83,12 @@ GS = re.compile(r"gs://[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]/\S*")
 
 class QueueError(ValueError):
     """A session add() refuses: the id is taken, or a seat is not one the job could fetch."""
+
+
+class NotEnoughCredits(QueueError):
+    """The owner's balance is short of a session's price: its text says so, for them."""
+
+    status = 402  # Payment Required: the routes answer a QueueError with its status, 400 by default
 
 
 class Refused(RuntimeError):
@@ -206,10 +217,12 @@ class SessionQueue:
         drawn from `pool`, at up to `tables` tables at once (as many as the
         job's memory holds, with each seat's memory reserved): its index
         record as filed.
+        The owner pays credits.PRICE for it, in the transaction that files it.
         Raises QueueError for a request it refuses (the id is taken, a seat
-        cannot be fetched, the plan refuses it), RuntimeError if Pub/Sub
-        refused the plan message (the session is then marked failed, unless
-        a run has filed into it). A publish whose outcome is unknown leaves
+        cannot be fetched, the plan refuses it; NotEnoughCredits, the
+        owner's balance is short of the price), RuntimeError if Pub/Sub
+        refused the plan message (the session is then marked failed and its
+        price given back, unless a run has filed into it). A publish whose outcome is unknown leaves
         the session queued, and add() returns."""
         sid = session_id or f"s-{secrets.token_hex(8)}"
         if not SESSION_ID.fullmatch(sid):
@@ -226,13 +239,18 @@ class SessionQueue:
             raise RuntimeError(f"sessionplan answered for session {plan.get('session')!r}, owner {plan.get('owner')!r}")
         secret = self.secret()
         index = {"owner": owner, "state": "queued", "plan": plan, "plan_sha": plan_sha, "queued_at": self.clock()}
-        keys = [(SECRETS, sid), (SESSIONS, sid), (ACCOUNTS, owner), (session_sweep.KIND, session_sweep.OPEN)]
+        keys = [(SECRETS, sid), (SESSIONS, sid), (ACCOUNTS, owner), (session_sweep.KIND, session_sweep.OPEN),
+                (credits.KIND, owner)]
 
         def file(got):
             if got[(SESSIONS, sid)] is not None or got[(SECRETS, sid)] is not None:
                 raise QueueError(f"session {sid} is already queued")
+            paid = credits.charged(got[(credits.KIND, owner)], index["queued_at"])
+            if paid is None:
+                raise NotEnoughCredits(credits.short(got[(credits.KIND, owner)], index["queued_at"]))
             ids = (got[(ACCOUNTS, owner)] or {}).get("ids", [])
-            return {(SECRETS, sid): {"secret": secret, "plan_sha": plan_sha, "owner": owner},
+            return {(credits.KIND, owner): paid,
+                    (SECRETS, sid): {"secret": secret, "plan_sha": plan_sha, "owner": owner},
                     (SESSIONS, sid): index, (ACCOUNTS, owner): {"ids": [sid, *ids]},
                     (session_sweep.KIND, session_sweep.OPEN): session_sweep.opened(got[(session_sweep.KIND, session_sweep.OPEN)],
                                                                                   sid, index["queued_at"])}
@@ -245,9 +263,21 @@ class SessionQueue:
         except Refused as e:
             log.exception("session %s queued, but its plan was not published", sid)
             # As the session worker gives a session up: failed, with no
-            # result; only if no run has filed into it since.
-            await self.store.update(SESSIONS, sid, lambda ix: {**ix, "state": "failed", "updated": self.clock()}
-                                    if ix is not None and ix.get("state") == "queued" and "attempt" not in ix else None)
+            # result; only if no run has filed into it since. It never
+            # ran, so its owner has its price back, in the same transaction.
+            at = self.clock()
+
+            def unqueue(got):
+                ix = got[(SESSIONS, sid)]
+                if ix is None or ix.get("state") != "queued" or "attempt" in ix:
+                    return None
+                back = credits.refunded(got[(credits.KIND, owner)])
+                if back is None:  # the balance was deleted (the account is going): no refund
+                    return {(SESSIONS, sid): {**ix, "state": "failed", "updated": at}}
+                return {(SESSIONS, sid): {**ix, "state": "failed", "updated": at, "refunded": credits.PRICE},
+                        (credits.KIND, owner): back}
+
+            await self.store.transact([(SESSIONS, sid), (credits.KIND, owner)], unqueue)
             raise RuntimeError(f"session {sid}: the plan was not published: {e}") from e
         except Exception:
             # Pub/Sub may have taken it: if it did, a run plays it; if not,

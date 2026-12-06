@@ -170,10 +170,24 @@ def main():
             assert "C-bet" not in got["heads"] and len(got["heads"]) == 8 and all(len(r) == 8 for r in got["rows"]), got
             assert got["rows"][0][0] == "You" and "C-bet:" not in got["note"], got
 
-        @step("PHONE: at 390 wide the header's nav and Sign out are wholly on screen")
+        @step("CREDITS: where sessions cost credits the header shows the balance (its header API answer given here)")
+        def _():
+            def with_credits(route):
+                body = route.fetch().json()
+                route.fulfill(json={**body, "credits": 1900})
+            page.route("**/table/site/api/header", with_credits)
+            page.reload()
+            page.wait_for_selector("#league-credits", timeout=10000)
+            got = page.evaluate("() => [document.querySelector('#league-credits').innerText, document.querySelector('.lg-credits .lg-k').innerText]")
+            assert got == ["1,900", "CREDITS"], got
+            if shots:
+                page.screenshot(path=os.path.join(shots, "header-credits-1280.png"), clip={"x": 0, "y": 0, "width": 1280, "height": 60})
+
+        @step("PHONE: at 390 wide the header's nav and Sign out are wholly on screen; the balance goes, as the stats do")
         def _():
             page.set_viewport_size({"width": 390, "height": 844})
             page.wait_for_timeout(300)
+            assert not page.locator("#league-credits").is_visible()
             inside = page.evaluate("""() => [...document.querySelectorAll('header.league-header nav a, #league-signout')].every(e => {
   const r = e.getBoundingClientRect(); return r.width > 0 && r.left >= 0 && r.right <= innerWidth && r.top >= 0; })""")
             assert inside, ("the header's nav or Sign out is off a phone's screen", page.evaluate("""() => [...document.querySelectorAll('header.league-header nav a, #league-signout')].map(e => { const r = e.getBoundingClientRect(); return [e.textContent, Math.round(r.left), Math.round(r.right), Math.round(r.top)]; }).concat([[innerWidth, document.querySelector('header.league-header').scrollWidth]])"""))

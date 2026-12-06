@@ -95,6 +95,7 @@ from badges import settings_from_env as badge_settings_from_env  # noqa: E402
 from finalize import Finalizer  # noqa: E402
 from jobs import starter_from_env, with_runner  # noqa: E402
 from ranked import RankedTables, runner_from_env  # noqa: E402
+from credits import Credits  # noqa: E402
 from session_queue import SessionQueue, queue_from_env  # noqa: E402
 from programs import ProgramTokens  # noqa: E402
 from tables import Tables  # noqa: E402
@@ -342,6 +343,8 @@ def build_server(base_url: str | None = None, oauth: OAuthConfig | None = None, 
             raise SystemExit("OBGL_SESSIONS_DIR and OBGL_SESSION_HANDS_BUCKET: set one, the session pages read one")
         if sessions_dir or cloud_sessions:
             register_session_routes(server, SessionWeb(web, cloud_sessions or SessionDir(sessions_dir)))
+        if session_queue is not None:  # sessions cost credits: the header shows the balance
+            web.credits = Credits(session_queue.store)
         # Submitted bots (bots.py) and their ranked tables (ranked.py) on
         # the table's API: the same program token; answered 503 when no bot
         # store is configured.

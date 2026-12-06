@@ -91,8 +91,9 @@ COPY mcp/bots.py mcp/bot_web.py mcp/bot_files.py mcp/bot_files_gcs.py ./mcp/
 COPY mcp/session_dir.py mcp/session_web.py mcp/session_store.py ./mcp/
 # Queuing sessions for the session job (mcp/session_queue.py): off unless
 # OBGL_SESSION_PLANS_TOPIC is set; the server imports it either way. It
-# imports session_sweep.py for the open-sessions record the sweep reads.
-COPY mcp/session_queue.py mcp/session_sweep.py ./mcp/
+# imports session_sweep.py for the open-sessions record the sweep reads,
+# and credits.py for the balance a session is paid from.
+COPY mcp/session_queue.py mcp/session_sweep.py mcp/credits.py ./mcp/
 # The session worker, a service of its own run from this image with
 # `python ./mcp/session_worker.py` (SESSION-WORKER.md): the validating
 # subscriber of the session runner's records.

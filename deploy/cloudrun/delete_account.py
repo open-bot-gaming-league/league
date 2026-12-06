@@ -47,6 +47,10 @@ def find(db, account):
             refs.append((f"oauth_{collection}", doc.id))
             if collection == "table-sessions" and "watch" in record:  # an old watch token: keyed by its sha256
                 refs.append(("oauth_watch-tokens", hashlib.sha256(record["watch"].encode()).hexdigest()))
+    # The balance goes last, after the sessions: a session marked failed
+    # while this runs is refunded only into a balance that is still there.
+    if db.collection("oauth_credits").document(account).get().exists:
+        refs.append(("oauth_credits", account))
     return refs
 
 

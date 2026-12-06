@@ -348,6 +348,7 @@ document fields `record` and, on some, `expires_at`):
 | `oauth_bot-submissions` | the submission id | scan for `record.account` equal to the account id |
 | `oauth_access`, `oauth_refresh`, `oauth_codes` | sha256 of the token (not reversible) | scan each for `record.subject` equal to the account id |
 | `oauth_account-sessions` | the account id | by id |
+| `oauth_credits` | the account id | by id: its compute credits' balance. Delete it last, after the sessions |
 | `oauth_sessions`, `oauth_session-secrets` | the session id | scan each for `record.owner` equal to the account id |
 
 `oauth_clients`, `oauth_pending` and `oauth_finalize-queue` hold no account id and are left alone.

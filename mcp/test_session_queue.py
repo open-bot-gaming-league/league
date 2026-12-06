@@ -13,6 +13,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -20,7 +21,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import pytest
 
 from oauth.store import FirestoreStore, MemoryStore
-from session_queue import GoPlanner, PubSubTopic, QueueError, Refused, Seat, SessionQueue, queue_from_env
+import credits
+from session_queue import GoPlanner, NotEnoughCredits, PubSubTopic, QueueError, Refused, Seat, SessionQueue, queue_from_env
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ARENA = os.path.join(REPO, "poker", "arena")
@@ -106,8 +108,75 @@ async def test_add_files_publishes_and_starts(sessionplan):
     assert go_sha(sessionplan, json.dumps(m["plan"]).encode()) == sha
     assert hashlib.sha256(json.dumps(m["plan"]).encode()).hexdigest() != sha  # the bytes differ; the sha is Go's
     assert job.n == 1
+    assert await store.get("credits", ME) == {"balance": 900, "day": "2001-09-08"}  # 1.0e9 is that day, Pacific
     await q.add(ME, MINE, POOL, tables=1, session_id="s-2")
     assert (await store.get("account-sessions", ME))["ids"] == ["s-2", "s-1"] and job.n == 2
+    assert (await store.get("credits", ME))["balance"] == 800
+
+
+@pytest.mark.asyncio
+async def test_a_balance_short_of_the_price_files_nothing(sessionplan):
+    store, pub, job = MemoryStore(), Published(), Started()
+    await store.put("credits", ME, {"balance": 40, "day": "2001-09-08"})
+    q = queue(sessionplan, store, pub, job)
+    with pytest.raises(NotEnoughCredits) as e:
+        await q.add(ME, MINE, POOL, tables=1, session_id="s-1")
+    assert str(e.value) == ("A session costs 100 credits and you have 40. "
+                            "Your balance tops up to 1,000 credits at midnight Pacific time.")
+    assert isinstance(e.value, QueueError)
+    for kind, key in (("sessions", "s-1"), ("session-secrets", "s-1"), ("account-sessions", ME), ("session-sweep", "open")):
+        assert await store.get(kind, key) is None, kind
+    assert await store.get("credits", ME) == {"balance": 40, "day": "2001-09-08"}
+    assert pub.messages == [] and job.n == 0
+    # Exactly the price is enough, and leaves nothing.
+    await store.put("credits", ME, {"balance": 100, "day": "2001-09-08"})
+    await q.add(ME, MINE, POOL, tables=1, session_id="s-1")
+    assert await store.get("credits", ME) == {"balance": 0, "day": "2001-09-08"}
+
+
+@pytest.mark.asyncio
+async def test_a_spent_balance_is_topped_up_after_midnight_pacific(sessionplan):
+    store = MemoryStore()
+    await store.put("credits", ME, {"balance": 0, "day": "2001-09-07"})
+    await queue(sessionplan, store).add(ME, MINE, POOL, tables=1, session_id="s-1")
+    assert await store.get("credits", ME) == {"balance": 900, "day": "2001-09-08"}
+
+
+@pytest.mark.asyncio
+async def test_a_session_refused_costs_nothing(sessionplan):
+    store = MemoryStore()
+    q = queue(sessionplan, store)
+    await q.add(ME, MINE, POOL, tables=1, session_id="s-1")
+    with pytest.raises(QueueError, match="already queued"):
+        await q.add(ME, MINE, POOL, tables=1, session_id="s-1")
+    with pytest.raises(QueueError):
+        await q.add(ME, Seat("Mine", A, "https://x/a.wasm"), POOL, tables=1, session_id="s-2")
+    assert (await store.get("credits", ME))["balance"] == 900
+
+
+@pytest.mark.asyncio
+async def test_two_sessions_at_once_with_the_price_of_one(sessionplan):
+    """The charge is in the queue's transaction: of two adds that both read
+    a balance of one price, exactly one is filed."""
+    import anyio
+
+    store = MemoryStore()
+    await store.put("credits", ME, {"balance": 150, "day": "2001-09-08"})
+    q, out = queue(sessionplan, store), {}
+
+    async def add(sid):
+        try:
+            out[sid] = await q.add(ME, MINE, POOL, tables=1, session_id=sid)
+        except NotEnoughCredits as e:
+            out[sid] = e
+
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(add, "s-1")
+        tg.start_soon(add, "s-2")
+    assert sorted(type(v).__name__ for v in out.values()) == ["NotEnoughCredits", "dict"]
+    assert [v.status for v in out.values() if isinstance(v, NotEnoughCredits)] == [402]
+    assert await store.get("credits", ME) == {"balance": 50, "day": "2001-09-08"}
+    assert len((await store.get("account-sessions", ME))["ids"]) == 1
 
 
 @pytest.mark.asyncio
@@ -163,6 +232,46 @@ async def test_refused_is_failed(sessionplan):
         await queue(sessionplan, store, Published(fail=Refused("HTTP 404")), job).add(ME, MINE, POOL, tables=1, session_id="s-1")
     ix = await store.get("sessions", "s-1")
     assert ix["state"] == "failed" and ix["updated"] == 1.0e9 and job.n == 0
+    # It never ran: its price is back, filed with the failed mark.
+    assert ix["refunded"] == 100 and await store.get("credits", ME) == {"balance": 1000, "day": "2001-09-08"}
+
+
+@pytest.mark.asyncio
+async def test_a_refund_and_the_failed_mark_are_one_write(sessionplan):
+    """The refund is in the failed mark's transaction: a store that fails
+    that transaction leaves neither (the session queued, its price paid)."""
+
+    class Failing(MemoryStore):
+        n = 0
+
+        async def transact(self, keys, change):
+            Failing.n += 1
+            if Failing.n == 2:  # the first files the session; the second marks it failed
+                raise RuntimeError("the store went away")
+            return await super().transact(keys, change)
+
+    store = Failing()
+    with pytest.raises(RuntimeError, match="went away"):
+        await queue(sessionplan, store, Published(fail=Refused("HTTP 404"))).add(ME, MINE, POOL, tables=1, session_id="s-1")
+    assert (await store.get("sessions", "s-1"))["state"] == "queued" and (await store.get("credits", ME))["balance"] == 900
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_while_the_account_is_deleted_brings_no_balance_back(sessionplan):
+    """The account's balance is deleted between the charge and the refused
+    publish: the session is failed with no refund, and no balance comes back."""
+    store = MemoryStore()
+
+    def deleted(sid):
+        async def go():
+            await store.delete("credits", ME)
+        import anyio.from_thread
+        anyio.from_thread.run(go)
+
+    with pytest.raises(RuntimeError, match="not published"):
+        await queue(sessionplan, store, Published(fail=Refused("HTTP 404"), before=deleted)).add(ME, MINE, POOL, tables=1, session_id="s-1")
+    ix = await store.get("sessions", "s-1")
+    assert ix["state"] == "failed" and "refunded" not in ix and await store.get("credits", ME) is None
 
 
 @pytest.mark.asyncio
@@ -195,6 +304,7 @@ async def test_a_failed_publish_leaves_a_run_alone(sessionplan, fail):
         assert isinstance(fail, Refused)
     ix = await store.get("sessions", "s-1")
     assert ix["state"] == "done" and ix["result"] == {"hands": 10} and "updated" not in ix
+    assert "refunded" not in ix and (await store.get("credits", ME))["balance"] == 900  # it ran: no refund
 
 
 class Answer:
@@ -281,6 +391,12 @@ async def test_on_the_emulators(sessionplan):
     assert m["secret"] == secret["secret"] and go_sha(sessionplan, json.dumps(m["plan"]).encode()) == ix["plan_sha"]
     with pytest.raises(QueueError, match="already queued"):
         await q.add(ME, MINE, POOL, tables=2, session_id="s-emu")
+    # The charge, on Firestore: in the transaction, and a short balance refused with nothing filed.
+    assert (await store.get("credits", ME))["balance"] == 900
+    await store.put("credits", ME, {"balance": 99, "day": credits.day(time.time())})
+    with pytest.raises(NotEnoughCredits):
+        await q.add(ME, MINE, POOL, tables=2, session_id="s-emu-2")
+    assert await store.get("sessions", "s-emu-2") is None and await store.get("credits", ME) == {"balance": 99, "day": credits.day(time.time())}
 
 
 @pytest.mark.asyncio

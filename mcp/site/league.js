@@ -55,7 +55,7 @@
   // The header is built once; each part is redrawn only when its text
   // changes, and a control that had the keyboard's focus has it again after
   // (a redraw replaces the part's nodes).
-  var PARTS = ["brand", "nav", "stats", "me"];
+  var PARTS = ["brand", "nav", "stats", "credits", "me"];
   function build() {
     head = document.createElement("header");
     head.className = "league-header";
@@ -86,6 +86,9 @@
       (nav.ring ? link("ring", "/table/ring/", 'Six-seat<span class="lg-long"> table</span>') : "") +
       link("hu", "/table/", 'Heads-up<span class="lg-long"> table</span>') + "</nav>");
     put("stats", list ? stats(list.sessions) : "");
+    // The account's compute credits, where sessions are queued here: what a session costs comes out of it.
+    put("credits", site && site.credits != null ? '<div class="lg-stat lg-credits" title="Your compute credits"><span class="lg-k">Credits</span>' +
+      '<span class="lg-v" id="league-credits">' + num(site.credits) + "</span></div>" : "");
     put("me", site ? '<span class="lg-who" title="' + esc(who) + '">' + esc(who) + "</span>" +
       '<button type="button" id="league-signout" data-key="signout" data-href="' + esc(site.signOut) + '">Sign out</button>' : "");
   }
@@ -98,6 +101,7 @@
   }
 
   function refresh() {
+    if (site && site.credits != null) get(SITE).then(function (s) { site = s; draw(); }, function () {});
     if (!site || !site.nav.sessions) return;
     get(LIST).then(function (l) { list = l; draw(); }, function () {});
   }
