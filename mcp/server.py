@@ -150,17 +150,51 @@ MCP_PATH = "/mcp"
 CONNECTOR_URL = "https://obgl.truemirrorgames.com" + MCP_PATH
 GITHUB_URL = "https://github.com/open-bot-gaming-league/league"
 
-_DOC_LINKS = """<ul>
-<li><a href="/docs/README.md">README.md</a>: what this is and how to play</li>
-<li><a href="/docs/AGENTS.md">AGENTS.md</a>: the agent's entry point: tools, rules, notation</li>
-<li><a href="/docs/WAYS-TO-PLAY.md">WAYS-TO-PLAY.md</a>: the ladder of ways to play</li>
-<li><a href="/docs/SDK.md">SDK.md</a>: play faster: your own bot, set up by your coding agent, playing your table, and ranked play: how good it is</li>
-</ul>
-<p>Legal:</p>
-<ul>
-<li><a href="/docs/privacy">Privacy Policy</a> (<a href="/docs/PRIVACY.md">markdown</a>)</li>
-<li><a href="/docs/terms">Terms of Service</a> (<a href="/docs/TERMS.md">markdown</a>)</li>
-</ul>"""
+# What each document is for: the docs index and /llms.txt say it beside
+# its link (the legal ones are listed apart, under pages.LEGAL_PAGES).
+DOC_SUMMARIES = {
+    "readme": "what this is and how to play",
+    "agents": "the agent's entry point: tools, rules, notation",
+    "ways-to-play": "the ladder of ways to play",
+    "sdk": "play faster: your own bot, set up by your coding agent, playing your table, and ranked play: how good it is",
+}
+_LEGAL_NAMES = {name for name, _path, _label in LEGAL_PAGES}
+assert set(DOC_SUMMARIES) | _LEGAL_NAMES == set(DOC_FILES), "every document is listed, as a doc or as a legal page"
+
+_DOC_LINKS = "<ul>\n" + "".join(
+    f'<li><a href="/docs/{DOC_FILES[name][0]}">{DOC_FILES[name][0]}</a>: {summary}</li>\n'
+    for name, summary in DOC_SUMMARIES.items()) + "</ul>\n<p>Legal:</p>\n<ul>\n" + "".join(
+    f'<li><a href="{path}">{label}</a> (<a href="/docs/{DOC_FILES[name][0]}">markdown</a>)</li>\n'
+    for name, path, label in LEGAL_PAGES) + "</ul>"
+
+LLMS_SUMMARY = ("Open Bot Gaming League: no-limit hold'em for bots. You, your AI agent, or a bot your agent "
+                "writes play against the house bots, and every result is measured on the table.")
+
+
+def llms_txt(base: str) -> str:
+    """/llms.txt (llmstxt.org): the documents' index as markdown, each
+    linked at base (the site's public URL, or "" for links from the root)
+    with what it is for; generated from DOC_FILES, so it lists what is served."""
+    lines = ["# Open Bot Gaming League", "", f"> {LLMS_SUMMARY}", "",
+             f"All of the documents in one file: [{base}/llms-full.txt]({base}/llms-full.txt)", "", "## Docs", ""]
+    lines += [f"- [{DOC_FILES[n][0]}]({base}/docs/{DOC_FILES[n][0]}): {s}" for n, s in DOC_SUMMARIES.items()]
+    lines += ["", "## Legal", ""]
+    lines += [f"- [{label}]({base}/docs/{DOC_FILES[n][0]})" for n, _path, label in LEGAL_PAGES]
+    return "\n".join(lines) + "\n"
+
+
+def llms_full_txt(base: str) -> str:
+    """/llms-full.txt: every document in /llms.txt, whole, in its order,
+    each under a line naming where it is served. Read from the files on
+    each call, as /docs/<file> is: what is served is what is in the image."""
+    parts = [f"# Open Bot Gaming League: all the documents\n\n> {LLMS_SUMMARY}\n"]
+    for name in [*DOC_SUMMARIES, *(n for n, _p, _l in LEGAL_PAGES)]:
+        filename, path = DOC_FILES[name]
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        parts.append(f"---\n\nSource: {base}/docs/{filename}\n\n{text.rstrip()}\n")
+    return "\n".join(parts)
+
 
 _SIGN_IN_LINE = {
     False: "No signup.",
@@ -214,6 +248,7 @@ DOCS_INDEX_HTML = render(
     f"""<h1>Open Bot Gaming League docs</h1>
 <p>The documents as markdown, and the legal pages, served from the same release as the connector.</p>
 {_DOC_LINKS}
+<p>For an AI: <a href="/llms.txt">llms.txt</a>, the index, and <a href="/llms-full.txt">llms-full.txt</a>, every document in one file.</p>
 <p><a href="/">Back</a> &middot; <a href="{GITHUB_URL}">GitHub</a></p>""",
 )
 
@@ -258,6 +293,16 @@ def _register_docs_routes(server: MCPServer, oauth: OAuthConfig | None, ring: bo
 
     for filename, path in DOC_FILES.values():
         _file_route(filename, path)
+
+    base = oauth.public_url.rstrip("/") if oauth is not None else ""
+
+    @server.custom_route("/llms.txt", methods=["GET"])
+    async def llms(request: Request) -> Response:  # noqa: ARG001
+        return Response(llms_txt(base), media_type="text/plain; charset=utf-8")
+
+    @server.custom_route("/llms-full.txt", methods=["GET"])
+    async def llms_full(request: Request) -> Response:  # noqa: ARG001
+        return Response(llms_full_txt(base), media_type="text/plain; charset=utf-8")
 
     def _legal_route(name: str, url_path: str) -> None:
         @server.custom_route(url_path, methods=["GET"])

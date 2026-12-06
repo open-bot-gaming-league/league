@@ -68,7 +68,7 @@ def test_doc_file_is_served_as_exact_bytes(base, path):
 def test_docs_index_links_each_doc(base):
     status, ctype, body = _get(base + "/docs/")
     assert status == 200 and ctype.startswith("text/html")
-    for path in [*FILES, *LEGAL]:
+    for path in [*FILES, *LEGAL, "/llms.txt", "/llms-full.txt"]:
         assert f'href="{path}"'.encode() in body
 
 
@@ -235,3 +235,52 @@ def test_landing_page_offers_only_the_play_this_server_has():
     off = server_module.landing_html(True)
     assert "six-seat" not in off and "/table/ring/" not in off and "play a hand" not in off
     assert 'href="/table/"' not in server_module.landing_html(False)
+
+
+def test_llms_txt_indexes_every_doc_and_each_link_resolves(base):
+    """/llms.txt (llmstxt.org): a title, a summary, and one line per
+    document with its link, generated from the documents served, so it
+    cannot leave one out; every link answers with that document."""
+    import re
+
+    status, ctype, body = _get(base + "/llms.txt")
+    assert status == 200 and ctype.startswith("text/plain")
+    text = body.decode()
+    assert text.startswith("# Open Bot Gaming League\n\n> ")
+    links = re.findall(r"^- \[[^\]]+\]\(([^)]+)\)", text, re.M)
+    assert sorted(links) == sorted(FILES), links  # every document, each once (links from the root: no public URL here)
+    for path in links:
+        status, _, served = _get(base + path)
+        with open(FILES[path], "rb") as f:
+            assert status == 200 and served == f.read(), path
+    assert "(/llms-full.txt)" in text and _get(base + "/llms-full.txt")[0] == 200
+
+
+def test_llms_full_txt_is_every_doc_whole(base):
+    """/llms-full.txt: every document in /llms.txt, its whole text, in that
+    order, under the line naming where it is served; nothing else but the
+    title. A new document in DOC_FILES is in both, or the server does not start."""
+    status, ctype, body = _get(base + "/llms-full.txt")
+    assert status == 200 and ctype.startswith("text/plain")
+    text = body.decode()
+    import re
+
+    order = [line.removeprefix("Source: ") for line in text.splitlines() if line.startswith("Source: ")]
+    index = _get(base + "/llms.txt")[2].decode()
+    assert order == re.findall(r"^- \[[^\]]+\]\(([^)]+)\)", index, re.M), (order, index)
+    at = 0
+    for path in order:
+        with open(FILES[path], encoding="utf-8") as f:
+            whole = f.read().rstrip()
+        title = whole.splitlines()[0]
+        assert title.startswith("# ")
+        found = text.find(f"Source: {path}\n\n{whole}\n", at)
+        assert found >= at, path
+        at = found + len(whole)
+
+
+def test_llms_links_use_the_public_url_when_there_is_one():
+    text = server_module.llms_txt("https://league.example")
+    assert "- [AGENTS.md](https://league.example/docs/AGENTS.md): " in text
+    assert "(https://league.example/llms-full.txt)" in text
+    assert "Source: https://league.example/docs/TERMS.md\n" in server_module.llms_full_txt("https://league.example")
