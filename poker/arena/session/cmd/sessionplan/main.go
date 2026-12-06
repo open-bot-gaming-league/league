@@ -13,9 +13,10 @@
 //	           "peak_bytes": 41943040}, ...]}
 //
 // tables is the most tables wanted; the plan has as many of them as fit in
-// memory_bytes, the job's memory (session.Tables), with the challenger's
-// seats at the whole seat limit and each defender's at its reservation
-// from its peak_bytes (session.Reserve; 0 or none: never measured). The
+// memory_bytes, the job's memory (session.Tables), with each seat at its
+// reservation from its peak_bytes (0 or none: never measured): the
+// challenger's from its peak at its check (session.ChallengerReserve), each
+// defender's from the most it was seen to use (session.Reserve). The
 // data, data_bytes for each data sha, counts against the memory too. seed
 // is a decimal string; "0" or none draws one. hands caps each table (0 or
 // none: the plan's own cap). It exits 1, saying why on stderr, on a
@@ -144,14 +145,14 @@ func plan(r request) (session.Plan, error) {
 		staged += b
 	}
 	challenger := session.Entrant{Name: r.Challenger.Name, Module: r.Challenger.Module, Data: r.Challenger.Data,
-		Memory: session.SeatMemory()}
+		Memory: session.ChallengerReserve(r.Challenger.Peak)}
 	var pool []session.Entrant
 	var reserved []uint64
 	for _, e := range r.Pool {
 		pool = append(pool, session.Entrant{Name: e.Name, Module: e.Module, Data: e.Data, Memory: session.Reserve(e.Peak)})
 		reserved = append(reserved, session.Reserve(e.Peak))
 	}
-	tables, err := session.Tables(r.Memory, staged, r.Tables, reserved)
+	tables, err := session.Tables(r.Memory, staged, r.Tables, challenger.Memory, reserved)
 	if err != nil {
 		return session.Plan{}, fmt.Errorf("sessionplan: %w", err)
 	}

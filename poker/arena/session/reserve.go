@@ -3,10 +3,12 @@ package session
 import "fmt"
 
 // A session's memory is reserved before it plays, so that no bot can run
-// the job out of memory: the challenger at each of its tables gets the
-// whole of a seat's limit, and each defender its own measured need with
-// room to spare, as its seats' hard limit (Entrant.Memory). The number of
-// tables is then as many as the job's memory holds, up to MaxTables.
+// the job out of memory: each bot gets its own measured need with room to
+// spare, as its seats' hard limit (Entrant.Memory): the challenger from its
+// peak when it was checked (Measure; ChallengerReserve), each defender
+// from the most it was seen to use (Reserve). A bot never measured gets
+// the whole of a seat's limit. The number of tables is then as many as the
+// job's memory holds, up to MaxTables.
 const (
 	// MaxTables is the most tables a session plays at once.
 	MaxTables = 8
@@ -17,6 +19,10 @@ const (
 	Overhead = 1 << 30
 	// DefenderFloor is the least a defender is reserved.
 	DefenderFloor = 64 << 20
+	// ChallengerFloor is the least a measured challenger is reserved: its
+	// peak was seen over one short table, and a bot's memory can grow
+	// over a session's longer ones.
+	ChallengerFloor = 256 << 20
 )
 
 // SeatMemory is a seat's wasm memory limit: the plan's, and the
@@ -35,13 +41,29 @@ func Reserve(peak uint64) uint64 {
 	return max(peak+peak/2, DefenderFloor)
 }
 
+// ChallengerReserve is a challenger's memory reservation from its peak
+// when it was checked (Measure; 0: not measured): twice its peak, at least
+// ChallengerFloor, at most SeatMemory; SeatMemory if it was not measured.
+// The margin is wide because the reservation is its seats' hard limit and
+// a bot that outgrows it faults: it holds until a table whose challenger
+// outgrows its reservation ends without blaming the bot, and the
+// session's plan is made again with the new peak; the margin can then
+// be close to the peak.
+func ChallengerReserve(peak uint64) uint64 {
+	limit := SeatMemory()
+	if peak == 0 || peak >= limit/2 {
+		return limit
+	}
+	return max(2*peak, ChallengerFloor)
+}
+
 // Tables is how many tables a session plays in memory bytes, data bytes of
-// which hold the bots' data (on the job's in-memory disk), with
-// defenders reserved as given: each table reserves SeatMemory for the
-// challenger and the largest reservation for each other chair (a faulted
-// defender's replacement is drawn from the whole pool). At most want and
-// MaxTables; an error if not even one table fits.
-func Tables(memory, data uint64, want int, defenders []uint64) (int, error) {
+// which hold the bots' data (on the job's in-memory disk), with the
+// challenger and the defenders reserved as given: each table reserves the
+// challenger's for its chair and the largest defender's for each other
+// chair (a faulted defender's replacement is drawn from the whole pool).
+// At most want and MaxTables; an error if not even one table fits.
+func Tables(memory, data uint64, want int, challenger uint64, defenders []uint64) (int, error) {
 	if want < 1 || len(defenders) == 0 {
 		return 0, fmt.Errorf("session: %d tables wanted, %d defenders", want, len(defenders))
 	}
@@ -49,7 +71,7 @@ func Tables(memory, data uint64, want int, defenders []uint64) (int, error) {
 	for _, r := range defenders {
 		most = max(most, r)
 	}
-	table := SeatMemory() + uint64(Seats-1)*most
+	table := challenger + uint64(Seats-1)*most
 	if memory < Overhead+data+table {
 		return 0, fmt.Errorf("session: one table needs %d MiB (%d MiB with the job's own and the data), the job has %d MiB",
 			table>>20, (Overhead+data+table)>>20, memory>>20)

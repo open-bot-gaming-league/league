@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"strconv"
 	"strings"
 	"testing"
@@ -13,6 +14,7 @@ import (
 const (
 	shaA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	shaB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	shaC = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
 )
 
 func ask(t *testing.T, req string) ([]byte, error) {
@@ -150,5 +152,33 @@ func TestTablesFitTheMemory(t *testing.T) {
 	unmeasured := `[{"name": "B", "module_sha": "` + shaB + `", "peak_bytes": 41943040}, {"name": "N", "module_sha": "` + shaA + `"}]`
 	if p, err := ask16(8, unmeasured); err != nil || p.Pool[1].Memory != 2*gib || p.Tables != int((16*gib-session.Overhead)/(12*gib)) {
 		t.Fatalf("%d tables, N reserved %d, %v", p.Tables, p.Pool[1].Memory, err)
+	}
+}
+
+// A challenger measured at its check is reserved from its peak, so a job
+// holds more of its tables; one never measured keeps the whole seat
+// limit (the day's 8 GiB job: 2 tables).
+func TestMeasuredChallengerPacksMoreTables(t *testing.T) {
+	plan := func(peak uint64) session.Plan {
+		t.Helper()
+		req := fmt.Sprintf(`{"session": "s-1", "tables": 8, "memory_bytes": %d, "seed": "5", `+
+			`"challenger": {"name": "M", "module_sha": "%s", "peak_bytes": %d}, `+
+			`"pool": [{"name": "Orca", "module_sha": "%s", "peak_bytes": 51904512}, {"name": "Badger", "module_sha": "%s", "peak_bytes": 10551296}]}`,
+			8<<30, shaA, peak, shaB, shaC)
+		got, err := ask(t, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var p session.Plan
+		if err := json.Unmarshal(got, &p); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	if p := plan(0); p.Tables != 2 || p.Challenger.Memory != session.SeatMemory() {
+		t.Errorf("never measured: %d tables, challenger reserved %d MiB", p.Tables, p.Challenger.Memory>>20)
+	}
+	if p := plan(44 << 20); p.Tables != session.MaxTables || p.Challenger.Memory != session.ChallengerFloor {
+		t.Errorf("measured at 44 MiB: %d tables, challenger reserved %d MiB", p.Tables, p.Challenger.Memory>>20)
 	}
 }
