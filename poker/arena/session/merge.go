@@ -43,19 +43,25 @@ type TableSummary struct {
 	Stop  string  `json:"stop_reason"`
 }
 
-// Merge merges a session's table records, one a table, the last of each.
-func Merge(rs []TableRecord) (SessionResult, error) {
-	if len(rs) == 0 {
-		return SessionResult{}, fmt.Errorf("session: nothing to merge")
+// Merge merges the table records of plan p's session, the last of each
+// table: one for every table the plan has, of its session and plan, or an
+// error. A table missing (its record lost, or not yet arrived) is never
+// merged as a smaller session.
+func Merge(p Plan, rs []TableRecord) (SessionResult, error) {
+	sha := p.SHA()
+	m := SessionResult{V: Version, Session: p.Session, PlanSHA: sha, Tables: p.Tables, Stops: map[string]int{}}
+	if len(rs) > 0 {
+		m.Runner = rs[0].Runner
 	}
-	m := SessionResult{V: Version, Session: rs[0].Session, PlanSHA: rs[0].PlanSHA, Runner: rs[0].Runner, Tables: len(rs),
-		Stops: map[string]int{}}
 	var sq big.Int
 	seen := map[int]bool{}
 	for _, r := range rs {
 		if r.Session != m.Session || r.PlanSHA != m.PlanSHA {
 			return SessionResult{}, fmt.Errorf("session: table %d is of session %s (plan %s), not %s (plan %s)",
 				r.Table, r.Session, r.PlanSHA, m.Session, m.PlanSHA)
+		}
+		if r.Table < 0 || r.Table >= p.Tables {
+			return SessionResult{}, fmt.Errorf("session: table %d, of a plan of %d tables", r.Table, p.Tables)
 		}
 		if seen[r.Table] {
 			return SessionResult{}, fmt.Errorf("session: table %d twice", r.Table)
@@ -72,6 +78,15 @@ func Merge(rs []TableRecord) (SessionResult, error) {
 		m.Rebuys += r.Chal.Rebuys
 		m.Stops[r.Stop]++
 		m.Table = append(m.Table, TableSummary{Table: r.Table, Hands: r.Chal.Hands, Net: r.Chal.Net, Hz: r.Wall.Hz, Stop: r.Stop})
+	}
+	if len(seen) != p.Tables {
+		var missing []int
+		for t := range p.Tables {
+			if !seen[t] {
+				missing = append(missing, t)
+			}
+		}
+		return SessionResult{}, fmt.Errorf("session: no record of table %v, of %d", missing, p.Tables)
 	}
 	sort.Slice(m.Table, func(i, j int) bool { return m.Table[i].Table < m.Table[j].Table })
 	for _, t := range m.Table { // in table order, so the float sum is the same whatever order came in

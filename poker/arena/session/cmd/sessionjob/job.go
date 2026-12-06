@@ -199,7 +199,7 @@ func play(ctx context.Context, c config, m pubsub.Received) error {
 		// so it is not published as if it were, but played again.
 		return fmt.Errorf("sessionjob: stopped before the session ended: %w", err)
 	}
-	res, err := session.Merge(recs)
+	res, err := session.Merge(p, recs)
 	if err != nil {
 		return err
 	}

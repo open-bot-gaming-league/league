@@ -127,7 +127,7 @@ func pubRun(t *testing.T, p Plan, pub *published, run Execution) (Dir, error) {
 	if err != nil {
 		return dir, err
 	}
-	m, err := Merge(recs)
+	m, err := Merge(p, recs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -271,7 +271,7 @@ func TestPubSubSplitsBigChunks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m, _ := Merge(recs)
+	m, _ := Merge(p, recs)
 	if err := dir.Result(m); err != nil {
 		t.Fatal(err)
 	}

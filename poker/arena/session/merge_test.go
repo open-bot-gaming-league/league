@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"math"
 	"math/rand/v2"
+	"strings"
 	"testing"
 	"time"
 )
@@ -19,7 +20,7 @@ func TestMergeIsExactAndOrderFree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m, err := Merge(recs)
+	m, err := Merge(p, recs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -28,7 +29,7 @@ func TestMergeIsExactAndOrderFree(t *testing.T) {
 	for range 20 {
 		sh := append([]TableRecord(nil), recs...)
 		r.Shuffle(len(sh), func(i, j int) { sh[i], sh[j] = sh[j], sh[i] })
-		got, _ := Merge(sh)
+		got, _ := Merge(p, sh)
 		if b, _ := json.Marshal(got); string(b) != string(want) {
 			t.Fatalf("order changed the merge:\n%s\n%s", b, want)
 		}
@@ -57,24 +58,35 @@ func TestMergeIsExactAndOrderFree(t *testing.T) {
 }
 
 // Sums past what an int64 squares to merge exactly; records from two
-// sessions, or one table twice, are refused.
+// sessions or plans, one table twice, a table the plan does not have, or a
+// plan's table with no record are refused.
 func TestMergeRefusesAndStaysExact(t *testing.T) {
-	big := TableRecord{Session: "s", PlanSHA: "p", Table: 0, Chal: Sums{Hands: 1, Net: 3e9, SumSq: "9000000000000000000"}}
+	p := plan(t, 2)
+	sha := p.SHA()
+	big := TableRecord{Session: p.Session, PlanSHA: sha, Table: 0, Chal: Sums{Hands: 1, Net: 3e9, SumSq: "9000000000000000000"}}
 	other := big
 	other.Table = 1
-	m, err := Merge([]TableRecord{big, other})
-	if err != nil || m.SumSq != "18000000000000000000" || m.Net != 6e9 {
+	m, err := Merge(p, []TableRecord{big, other})
+	if err != nil || m.SumSq != "18000000000000000000" || m.Net != 6e9 || m.Tables != 2 {
 		t.Fatalf("%v %+v", err, m)
 	}
+	third := big
+	third.Table = 2
 	for name, rs := range map[string][]TableRecord{
-		"twice":         {big, big},
-		"other session": {big, {Session: "t", PlanSHA: "p", Table: 1}},
-		"other plan":    {big, {Session: "s", PlanSHA: "q", Table: 1}},
-		"none":          {},
-		"bad sumsq":     {{Session: "s", PlanSHA: "p", Chal: Sums{Hands: 2, SumSq: "x"}}},
+		"twice":          {big, big},
+		"other session":  {big, {Session: "t", PlanSHA: sha, Table: 1}},
+		"other plan":     {big, {Session: p.Session, PlanSHA: "q", Table: 1}},
+		"none":           {},
+		"one missing":    {other},
+		"past the plan":  {big, third},
+		"below the plan": {other, {Session: p.Session, PlanSHA: sha, Table: -1}},
+		"bad sumsq":      {big, {Session: p.Session, PlanSHA: sha, Table: 1, Chal: Sums{Hands: 2, SumSq: "x"}}},
 	} {
-		if _, err := Merge(rs); err == nil {
+		if _, err := Merge(p, rs); err == nil {
 			t.Errorf("%s: merged", name)
 		}
+	}
+	if _, err := Merge(p, []TableRecord{other}); err == nil || !strings.Contains(err.Error(), "no record of table [0], of 2") {
+		t.Errorf("a missing table: %v", err)
 	}
 }

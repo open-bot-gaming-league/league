@@ -127,7 +127,7 @@ func run(x int, seed uint64, id, out, challenger, owner string, hands int, specs
 	if err != nil {
 		return err
 	}
-	m, err := session.Merge(recs)
+	m, err := session.Merge(p, recs)
 	if err != nil {
 		return err
 	}
