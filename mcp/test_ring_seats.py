@@ -7,7 +7,7 @@ own and seeing only its own cards; a move from the wrong chair, or a stale
 one, is refused. Skips without `go` on PATH.
 
 The same in a headless browser (ring_ai_check.py, against the real ring
-table): from the Change seat dialog the owner gives a chair to their agent
+table): from the Change Player dialog the owner gives a chair to their agent
 and gets one link, an AI joins with its code, the page waits for it and
 plays its moves, and a bot takes the chair back; the owner gives their own
 chair to a bot they pick, sits down in another, and shares it with an

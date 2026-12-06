@@ -1,4 +1,4 @@
-"""A headless-browser check of the ring table page's Change seat dialog,
+"""A headless-browser check of the ring table page's Change Player dialog,
 against the real ring table server (poker/arena/cmd/ringtable): the owner
 gives chair 2 to their agent on the page and gets one link to give it; an
 AI joins with that link's code over the API and plays its chair; the page
@@ -134,9 +134,9 @@ def main():
             return add
 
         def change(i, to):
-            """Chair i's Change seat dialog, and the choice to."""
-            plate(i).locator(".ai button", has_text="Change seat").click()
-            wait(lambda: page.locator("#chair").is_visible(), 10, f"no Change seat dialog for chair {i}")
+            """Chair i's Change Player dialog, and the choice to."""
+            plate(i).locator(".ai button", has_text="Change Player").click()
+            wait(lambda: page.locator("#chair").is_visible(), 10, f"no Change Player dialog for chair {i}")
             page.locator(f'#chair-choices button[data-to="{to}"]').click()
 
         def link_code(i):
@@ -148,7 +148,7 @@ def main():
             page.locator("#invite-close").click()
             return m.group(1)
 
-        @step("GIVE: Change seat on chair 2, Give it to your agent: one line with a link to give the agent")
+        @step("GIVE: Change Player on chair 2, Give it to your agent: one line with a link to give the agent")
         def _():
             page.goto(base)
             page.evaluate("() => localStorage.clear()")
@@ -158,7 +158,7 @@ def main():
             wait(lambda: page.locator("body.playing").count() == 1, 10, "no table to play at")
             change(2, "agent")
             code["c"] = link_code(2)
-            assert not page.locator("#chair").is_visible(), "the Change seat dialog stayed open"
+            assert not page.locator("#chair").is_visible(), "the Change Player dialog stayed open"
             assert "Invited" in plate(2).locator(".ai").inner_text()
 
         @step("HELP: Add AI help shares the owner's chair: the same link twice; the AI joins it at once as the "
@@ -265,18 +265,18 @@ def main():
                 owner_moves()
                 return plate(2).locator(".n").inner_text() not in ("Claude", "")
             wait(bot_back, 60, "no bot sat down in chair 2")
-            assert plate(2).locator(".ai").inner_text() == "Change seat", plate(2).locator(".ai").inner_text()
+            assert plate(2).locator(".ai").inner_text() == "Change Player", plate(2).locator(".ai").inner_text()
 
         def my_turn():
             return page.locator("#actions button").count() > 0
 
-        @step("STAND UP: at the owner's turn, Change seat on their chair warns of the check or fold and keeps the "
+        @step("STAND UP: at the owner's turn, Change Player on their chair warns of the check or fold and keeps the "
               "table's keys; Cancel changes nothing; a house bot picked by name checks or folds for them and plays "
               "their chair next hand")
         def _():
             wait(my_turn, 60, "the owner never came to act")
-            plate(0).locator(".ai button", has_text="Change seat").click()
-            wait(lambda: page.locator("#chair").is_visible(), 10, "no Change seat dialog")
+            plate(0).locator(".ai button", has_text="Change Player").click()
+            wait(lambda: page.locator("#chair").is_visible(), 10, "no Change Player dialog")
             assert page.locator("#chair-leave").is_visible(), "no warning that leaving checks or folds"
             assert page.locator('#chair-choices button[data-to="me"]').count() == 0, "Sit here yourself, where the owner sits"
             page.keyboard.press("f")
@@ -284,10 +284,10 @@ def main():
             assert my_turn(), "a key under the dialog played a move"
             page.keyboard.press("Escape")
             wait(lambda: not page.locator("#chair").is_visible(), 5, "Escape did not close the dialog")
-            plate(0).locator(".ai button", has_text="Change seat").click()
+            plate(0).locator(".ai button", has_text="Change Player").click()
             page.locator("#chair-close").click()
             assert my_turn() and plate(0).locator(".n").inner_text() == "You", "Cancel changed the chair"
-            plate(0).locator(".ai button", has_text="Change seat").click()
+            plate(0).locator(".ai button", has_text="Change Player").click()
             pick = page.locator("#chair-bot option").first.inner_text()
             page.locator("#chair-bot").select_option(pick)
             page.locator("#chair-bot-go").click()

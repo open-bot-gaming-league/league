@@ -426,6 +426,19 @@ def main():
             assert page.locator("#pause").text_content() == "Play", "Resume took the pause off"
             page.locator("#pause").click()
 
+        @step("PLAYER: at a table played, each chair's link, its dialog's title and the help beside the table say Change Player")
+        def _():
+            links = page.locator(".seat .ai button.link")
+            wait_nudged(lambda: links.count() == 6, 6, "no Change Player link on each chair")
+            assert set(links.all_inner_texts()) == {"Change Player"}, links.all_inner_texts()
+            links.nth(3).click()
+            wait(page.locator("#chair").is_visible, 3, "no dialog from Change Player")
+            assert page.locator("#chair-title").inner_text() == "Change Player: chair 3", page.locator("#chair-title").inner_text()
+            page.keyboard.press("Escape")
+            wait(page.locator("#chair").is_hidden, 3, "the dialog stayed open after Escape")
+            note = page.locator("#note").inner_text()
+            assert "Change Player on any chair says who plays it" in note and "Change seat" not in note, note
+
         @step("REPLACED: a page whose table is replaced elsewhere follows the user's new table and deals its first hand")
         def _():
             old = page.evaluate("() => localStorage.getItem('ringtable')")

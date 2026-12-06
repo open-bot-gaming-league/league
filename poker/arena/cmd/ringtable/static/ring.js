@@ -18,7 +18,7 @@ const BEAT = { card: 55, flip: 320, act: 620, street: 420, collect: 380, show: 1
 const WIDE = [[.5, .9], [.1, .69], [.15, .16], [.5, .07], [.85, .16], [.9, .69]];
 const TALL = [[.5, .93], [.13, .74], [.13, .3], [.5, .07], [.87, .3], [.87, .74]];
 // Playing on a wide screen, the moves sit at the table's lower right (ring.css: #dock): chairs 1 and 5 move up,
-// clear of them, with room for a chair's AI line (Change seat) on their plates.
+// clear of them, with room for a chair's AI line (Change Player) on their plates.
 const DOCKED = [[.5, .9], [.1, .51], [.15, .16], [.5, .07], [.85, .16], [.9, .51]];
 const CENTER = [.5, .47];
 
@@ -390,7 +390,7 @@ async function poll() {
   else if (JSON.stringify(s.seats.map(x => x.ai || null)) !== JSON.stringify(st.seats.map(x => x.ai || null))) { st = s; showAIs(s); showHelp(s); }   // an AI joined
 }
 
-/* ---------- who holds each chair (API.md): the owner's Change seat dialog ---------- */
+/* ---------- who holds each chair (API.md): the owner's Change Player dialog ---------- */
 // At their own table the owner says who holds each chair, from one dialog (api/chair): they sit there
 // themselves, give it to their agent, share it with their agent, or give it to a bot (one they pick, or
 // any). Whoever held it leaves at once (a move the table waits for from them is checked or folded); who
@@ -414,10 +414,10 @@ function showAIs(s) {
     if (invited && owning()) link(box, 'Invited', 'The link to give your agent', () => showInvite(i));
     else if (a) note(invited ? 'Invited' : a.status === 'joining' ? 'an AI sits down next hand' : h.mine ? 'with your agent' : 'AI');
     if (!owning()) return;
-    link(box, 'Change seat', 'Who sits in this chair: you, your agent, both of you, or a bot', () => changeSeat(i));
+    link(box, 'Change Player', 'Who sits in this chair: you, your agent, both of you, or a bot', () => changeSeat(i));
   });
 }
-// Add AI help: the owner shares their own chair with an agent (Change seat's "You and your agent") in one
+// Add AI help: the owner shares their own chair with an agent (Change Player's "You and your agent") in one
 // press, and gets the link to give it. Shown while the owner sits at the table with no agent in their chair;
 // once one is invited, the button shows its link again.
 function showHelp(s) {
@@ -434,7 +434,7 @@ function link(box, label, title, onclick) {
   b.type = 'button'; b.className = 'link'; b.textContent = label; b.title = title; b.onclick = onclick;
   box.append(b);
 }
-// The Change seat dialog for chair i: only the choices that change something.
+// The Change Player dialog for chair i: only the choices that change something.
 function changeSeat(i) {
   const h = holder(st, i), d = $('chair-choices');
   $('chair-n').textContent = i;
@@ -699,7 +699,7 @@ function show(s) {                                // a table as it stands: its s
   useTable(s.table);
   document.body.classList.toggle('playing', playing());
   $('note').textContent = playing()
-    ? 'You sit at the bottom; the other five seats are bots, or AIs you give a chair to. Change seat on any chair says who plays it: you, your agent, both of you, or a bot. You see your own cards, and the others\u2019 only at a showdown. If you or an AI run out of chips, you buy in again for 200 bb; a bot that runs out stands up and another sits down.'
+    ? 'You sit at the bottom; the other five seats are bots, or AIs you give a chair to. Change Player on any chair says who plays it: you, your agent, both of you, or a bot. You see your own cards, and the others\u2019 only at a showdown. If you or an AI run out of chips, you buy in again for 200 bb; a bot that runs out stands up and another sits down.'
     : 'Every seat is a bot, and a watched table shows every seat\u2019s cards. A bot that runs out of chips, or stops, stands up and another sits down with 200 bb.';
   Object.assign(shown, { hand: s.over ? s.hand : 0, n: 0, round: 0, board: 0, ended: s.over });
   seatPlates(s);
