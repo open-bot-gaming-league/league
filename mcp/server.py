@@ -412,7 +412,7 @@ def build_server(base_url: str | None = None, oauth: OAuthConfig | None = None, 
     # (table_web.py) on top of them.
     tables = Tables(oauth.store, client) if oauth else None
     web = TableWeb(provider, tables, ProgramTokens(oauth.store), client, oauth.public_url, oauth.resource_url,
-                   ranked=ranked is not None) if oauth else None
+                   ranked=ranked) if oauth else None
     if provider is not None:
         register_login_routes(server, provider)
         register_table_routes(server, web)

@@ -119,3 +119,39 @@ async def test_with_sign_in_the_tool_links_the_page_and_the_page_is_open(table_u
         with pytest.raises(urllib.error.HTTPError) as e:
             urllib.request.urlopen(f"{base}/table/results/nope", timeout=10)
         assert e.value.code == 404 and b"No such table" in e.value.read()
+
+
+@pytest.mark.asyncio
+async def test_the_page_of_a_table_not_yet_played_says_so(table_url, serve_asgi, free_port):
+    """A ranked table queued or playing has no results yet: its page says
+    it is playing or waiting to (and, waiting, how many play before it), not that
+    there is no such table. One that stopped says it did not finish; an
+    id no table has is still no such table."""
+    import anyio
+    from ranked import RankedTables
+
+    base = f"http://127.0.0.1:{free_port}"
+    config = _oauth(base)
+    ranked = RankedTables(config.store)
+    ids = []
+    for n in range(3):
+        ids.append((await ranked.enqueue("github:1", {"name": "mybot", "version": n + 1, "submission": f"sub-{n}"}))["id"])
+    await config.store.update("ranked-tables", ids[0], lambda t: {**t, "state": "running", "started_at": 1})
+    await config.store.update("ranked-tables", ids[2], lambda t: {**t, "state": "failed", "reason": "interrupted"})
+    await config.store.update("ranked-queue", "queue", lambda q: {"tables": ids[:2]})
+    server = server_module.build_server(table_url, config, None, ranked)
+
+    def get(path):
+        try:
+            with urllib.request.urlopen(f"{base}{path}", timeout=10) as r:
+                return r.status, r.read().decode()
+        except urllib.error.HTTPError as e:
+            return e.code, e.read().decode()
+
+    with serve_asgi(server.streamable_http_app(), free_port):
+        pages = await anyio.to_thread.run_sync(lambda: [get(f"/table/results/{t}") for t in ids] + [get("/table/results/nope")])
+    (s0, running), (s1, queued), (s2, failed), (s3, nope) = pages
+    assert s0 == 200 and "<h1>Playing now</h1>" in running and "No such table" not in running
+    assert s1 == 200 and "<h1>Waiting to play</h1>" in queued and "No such table" not in queued and "One table plays before it." in queued and "waiting its turn" in queued  # the playing one
+    assert "Did not finish" in failed and "interrupted" not in failed and s2 == 200  # the reason is the owner's to read
+    assert s3 == 404 and "No such table" in nope
