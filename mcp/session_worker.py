@@ -52,7 +52,7 @@ import re
 import time
 import zlib
 from collections.abc import Callable, Mapping
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple
 
 import anyio.to_thread
 
@@ -245,12 +245,14 @@ class Validator:
             return
         await self._file_boards(sid, index, partial=False)
 
-    async def fail(self, sid: str, quiet_since: float | None = None) -> bool | None:
+    async def fail(self, sid: str, quiet_since: float | None = None) -> bool | Literal["finished"] | None:
         """The session's run is given up (its plan dead-lettered, or the
         sweep found nothing filed): in one write, state failed and its
         boards: whole ones if its run is in fact complete, else from
         whatever each table's chunks hold without a gap, marked partial.
-        False if there is no such session; None if the index kept moving
+        True when given up; "finished" if a result is filed (before the
+        call, or while it ran: nothing was given up); False if there is no
+        such session; None if the index kept moving
         while the boards were read (the dead letter is then delivered
         again). With quiet_since (the sweep's), only a session with nothing
         filed after it (its queued_at and updated) is given up, checked in
@@ -263,7 +265,7 @@ class Validator:
             if index is None:
                 return False
             if index.get("result") is not None:
-                return True  # a result came after all: nothing to give up
+                return "finished"  # a result came after all: nothing given up
             if not quiet(index):
                 return None  # filed into since the sweep looked: not given up
             if _whole(index.get("stats")) or not index.get("attempt"):
@@ -484,8 +486,8 @@ def push_message(payload: Any) -> tuple[dict, bytes] | None:
 def create_app(validator: Validator, sweep: Any = None):
     """The worker's web app: POST /validate takes the validating
     subscription's pushes, POST /dead the plans' dead-letter subscription's,
-    and POST /sweep (if `sweep`, a session_sweep.Sweep) the scheduler's
-    call to sweep the sessions left with nothing filed. It is reached only through Cloud Run's own
+    and POST /sweep (if `sweep`, a session_sweep.Sweep) a call to sweep
+    the sessions left with nothing filed. It is reached only through Cloud Run's own
     check (a private service: the push subscription's account alone may
     invoke it, with an OIDC token Cloud Run verifies), and what it files
     is checked by each message's hmac, not by who delivered it."""

@@ -538,7 +538,7 @@ def test_a_dead_letter_after_a_complete_run_keeps_its_whole_boards():
     w = World()
     for m in everything():
         w.send(m)
-    run(w.v.fail(SID))
+    assert run(w.v.fail(SID)) == "finished"
     assert w.index()["state"] == "done"  # a result came: nothing to give up
 
 
@@ -720,7 +720,7 @@ def test_a_result_filed_while_a_dead_letter_reads_stays_done():
         return real_get(name)
 
     w.blobs.get = get
-    assert run(v.fail(SID)) is True
+    assert run(v.fail(SID)) == "finished"  # nothing given up: the sweep counts it closed
     assert store._data["sessions"][SID]["state"] == "done"
 
 
