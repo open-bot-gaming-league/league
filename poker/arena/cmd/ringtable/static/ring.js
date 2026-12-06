@@ -418,11 +418,17 @@ function showAIs(s) {
   });
 }
 // Add AI help: the owner shares their own chair with an agent (Change Player's "You and your agent") in one
-// press, and gets the link to give it. Shown while the owner sits at the table with no agent in their chair;
-// once one is invited, the button shows its link again.
+// press, and gets the link to give it. A small button beside the owner's name on their own seat card, shown
+// while they sit at the table with no agent in their chair; once one is invited, it shows its link again.
+const helpButton = Object.assign(document.createElement('button'), {
+  id: 'ai-help', type: 'button', hidden: true, ariaLabel: 'Add AI help',
+  title: 'A link for your coding agent or chat AI: it plays your chair with you',
+});
+helpButton.innerHTML = '<span class="wide">Add </span>AI help';   // a phone's seat card fits "AI help" beside the name
 function showHelp(s) {
   const h = owning() && s.you !== undefined ? holder(s, s.you) : null;
-  $('ai-help').hidden = !(h && h.mine && (!h.agent || h.agent.status === 'invited'));
+  helpButton.hidden = !(h && h.mine && (!h.agent || h.agent.status === 'invited'));
+  if (!helpButton.hidden && helpButton.previousSibling !== plates[s.you].n) plates[s.you].n.after(helpButton);
 }
 async function addHelp() {
   const i = st.you, a = st.seats[i].ai;
@@ -752,7 +758,7 @@ async function boot() {
   addEventListener('keydown', onKey);
   $('resume').onclick = resume;
   $('invite-close').onclick = closeInvite;
-  $('ai-help').onclick = addHelp;
+  helpButton.onclick = addHelp;
   $('chair-close').onclick = closeChair;
   $('invite-copy').onclick = async () => {
     $('invite-text').select();

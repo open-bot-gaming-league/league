@@ -439,6 +439,46 @@ def main():
             note = page.locator("#note").inner_text()
             assert "Change Player on any chair says who plays it" in note and "Change seat" not in note, note
 
+        @step("HELP-CARD: Add AI help is a small button, not growing the card, beside the person's name on their own seat card, wholly in it "
+              "and wholly visible at 1280, 1100, 640 and 390 wide, with a long name too (the name gives way, not the button); "
+              "not in the toolbar; nowhere at a table only watched")
+        def _():
+            measure = """name => {
+  const b = document.getElementById('ai-help'); if (!b || b.hidden) return null;
+  const seat = b.closest('.seat'), seats = [...document.querySelectorAll('#seats .seat')], nm = b.previousElementSibling;
+  const was = nm.textContent; if (name) nm.textContent = name;
+  const r = b.getBoundingClientRect(), s = seat.getBoundingClientRect(), n = b.closest('.name').getBoundingClientRect();
+  const got = {chair: seats.indexOf(seat), afterName: nm.classList.contains('n'),
+          inToolbar: !!b.closest('#top'), font: parseFloat(getComputedStyle(b).fontSize),
+          inside: r.left >= s.left && r.right <= s.right && r.top >= s.top && r.bottom <= s.bottom && r.right <= n.right + 0.5,
+          whole: b.scrollWidth <= b.clientWidth + 0.5, nameWhole: nm.scrollWidth <= nm.clientWidth + 0.5,
+          gap: r.left - nm.getBoundingClientRect().right,
+          grows: (() => { b.hidden = true; const t = seat.getBoundingClientRect(); b.hidden = false;
+                          return [s.width - t.width, s.height - t.height]; })()};
+  nm.textContent = was;
+  return got;
+}"""
+            missed = []
+            for w in (1280, 1100, 640, 390):
+                page.set_viewport_size({"width": w, "height": 800})
+                for name in (None, "Avery Quinn Longname"):
+                    got = page.evaluate(measure, name)
+                    ok = (got and got["chair"] == 0 and got["afterName"] and not got["inToolbar"] and got["font"] <= 12
+                          and got["inside"] and got["whole"] and 0 < got["gap"] <= 12 and max(got["grows"]) <= 0.5
+                          and (name or got["nameWhole"]))
+                    if not ok:
+                        missed.append((w, name, got))
+            page.set_viewport_size({"width": 1280, "height": 800})
+            assert not missed, ("Add AI help cut off, outside the card or growing it", missed)
+            if SHOTS:
+                page.screenshot(path=os.path.join(SHOTS, "ring-help-card.png"))
+            page.locator("#watch").click()
+            wait_nudged(lambda: page.evaluate("() => !document.getElementById('ai-help') || document.getElementById('ai-help').hidden"),
+                        6, "Add AI help shown at a table only watched")
+            page.locator("#play").click()
+            wait_nudged(lambda: page.evaluate("() => { const b = document.getElementById('ai-help'); return !!b && !b.hidden; }"),
+                        6, "no Add AI help back at a table played")
+
         @step("REPLACED: a page whose table is replaced elsewhere follows the user's new table and deals its first hand")
         def _():
             old = page.evaluate("() => localStorage.getItem('ringtable')")

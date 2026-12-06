@@ -26,6 +26,8 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:18px;padding:16p
 .seat.acting{border-color:var(--accent);box-shadow:0 6px 17px #000a,0 0 0 3px #e6ac7024}
 .seat.won{border-color:var(--warm)}.seat.won .said{color:var(--warm)}
 .seat .tag{font-weight:400;color:var(--muted);font-size:11px}
+.seat #ai-help{flex:none;margin-right:auto;padding:0 4px;font-size:10px;font-weight:600;line-height:14px;border-radius:4px;white-space:nowrap}
+.seat .name .n{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .dealer{position:absolute;z-index:15;left:0;top:0;width:22px;height:22px;border-radius:50%;background:var(--warm);color:#201912;font:700 11px system-ui,sans-serif;display:grid;place-items:center;box-shadow:0 2px 6px #0009;transition:transform .5s cubic-bezier(.3,1.3,.5,1)}
 .card{position:absolute;left:0;top:0;perspective:600px;will-change:transform}
 .card .flip{position:relative;width:100%;height:100%;transform-style:preserve-3d}
@@ -116,7 +118,7 @@ body.with-league-header #top .brand{display:none}
   #trackrow{gap:8px}#track,#size-range{height:26px}
   #size-amount{font-size:14px;width:64px;padding:4px 6px}
 }
-@media (max-width:640px){#top{padding:8px 10px}main{padding:8px}#table{aspect-ratio:3/4}.seat{min-width:92px;max-width:110px;padding:5px 7px}.seat .name{font-size:11px}.seat .stack,.seat .said{font-size:10px}.brand small{display:none}.tablemark{display:none}#felt{left:8%;right:8%;top:12%;bottom:14%}}
+@media (max-width:640px){#top{padding:8px 10px}main{padding:8px}#table{aspect-ratio:3/4}.seat{min-width:92px;max-width:110px;padding:5px 7px}.seat .name{font-size:11px}.seat #ai-help{padding:0 3px;line-height:12px}.seat #ai-help .wide{display:none}.seat .stack,.seat .said{font-size:10px}.brand small{display:none}.tablemark{display:none}#felt{left:8%;right:8%;top:12%;bottom:14%}}
 @media (max-width:640px){.ctl{gap:6px;flex-wrap:wrap;width:100%}.speed input{width:56px}#actions button{font-size:14px;padding:12px 4px}#actions button.bet{flex-direction:column;gap:0;line-height:1.15}kbd{display:none}.newt{font-size:0}.newt button{font-size:14px}}
 @media (pointer:coarse) and (hover:none){kbd{display:none}}
 @media (prefers-reduced-motion:reduce){.dealer,.seat{transition:none}}
