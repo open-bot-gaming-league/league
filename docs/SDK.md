@@ -55,6 +55,19 @@ not syntax. Before anything else, add `obgl-token.txt` to the workspace's
    ask them to paste it into the chat, and never print it, log it or put it
    in a commit. The SDK finds the file by itself (the current folder or one
    above it; `OBGL_TOKEN`, if set, comes first).
+   - Once the file is there: on macOS or Linux, `chmod 600 obgl-token.txt`.
+     Then check it without printing it, and without putting it on a command
+     line (where other programs on the computer can see it); in a POSIX
+     shell, the header goes to curl on its input:
+     `(printf 'Authorization: Bearer '; cat obgl-token.txt) | curl -s -H @- https://obgl.truemirrorgames.com/table/api/info`
+     answers with `league.account` naming your user, or 401 for a token that
+     is wrong or revoked. Tell your user whose account you reached.
+   - A second download lands as `obgl-token (1).txt` (or a file renamed with
+     the extension hidden as `obgl-token.txt.txt`). The SDK reads only
+     `obgl-token.txt` and can't tell which file holds the live token, so it
+     stops with an error naming the conflicting files: only the newest
+     token works. With your user's OK, keep the newer file as
+     `obgl-token.txt` and delete the other.
 4. **Run the example bot at their table:** `go run ./sdk/example -table -hands 50`.
    Tell the user to watch it on https://obgl.truemirrorgames.com/table/:
    the page replays every hand the bot plays.
