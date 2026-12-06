@@ -745,6 +745,11 @@ def main():
                     token = downloaded_token(dl.value)
                     page.wait_for_function("() => !document.getElementById('token-new').hidden", timeout=5000)
                     assert "workspace folder" in page.locator("#token-new").inner_text()
+                    page.locator("#token-where summary").click()  # where the file went, per system, and a second download's name
+                    where = page.locator("#token-where").inner_text()
+                    assert "Windows:" in where and "macOS:" in where and "obgl-token (1).txt" in where, where
+                    assert "/table/api/info" in page.locator("#token-check").inner_text()
+                    page.locator("#token-where summary").click()
                     assert page.locator("#token-value").text_content().strip() == token
                     page.wait_for_function("l => !document.getElementById('token-have').hidden && document.getElementById('token-name').textContent === l", arg=label, timeout=5000)
                     assert page.locator("#token-make-row").is_hidden(), "Make a token is still offered with a token made"

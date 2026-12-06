@@ -215,3 +215,58 @@ func TestFindToken(t *testing.T) {
 		t.Fatalf("an empty file: %v", err)
 	}
 }
+
+// FindToken names a misnamed token file on its way (a second download, a
+// rename with the extension hidden) and says to rename it, never reading it;
+// beside an obgl-token.txt it refuses both.
+func TestFindTokenNamesAMisnamedFile(t *testing.T) {
+	for _, name := range []string{"obgl-token (1).txt", "obgl-token(2).txt", "obgl-token-1.txt", "obgl-token.txt.txt"} {
+		root := t.TempDir()
+		deep := filepath.Join(root, "a")
+		if err := os.MkdirAll(deep, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Chdir(deep)
+		t.Setenv("OBGL_TOKEN", "")
+		if err := os.WriteFile(filepath.Join(root, name), []byte("obgl_pt_misnamed\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got, err := FindToken()
+		if got != "" || err == nil || !strings.Contains(err.Error(), filepath.Join(root, name)) ||
+			!strings.Contains(err.Error(), "rename it to "+TokenFile) {
+			t.Fatalf("%s: %q, %v", name, got, err)
+		}
+	}
+	// The usual second download: the old file is in the folder, the new one lands beside it as "(1)".
+	for _, here := range []string{"", "a"} {
+		root := t.TempDir()
+		deep := filepath.Join(root, "a")
+		if err := os.MkdirAll(deep, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Chdir(deep)
+		t.Setenv("OBGL_TOKEN", "")
+		dir := filepath.Join(root, here)
+		for name, token := range map[string]string{TokenFile: "obgl_pt_old\n", "obgl-token (1).txt": "obgl_pt_new\n"} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(token), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		got, err := FindToken()
+		if got != "" || err == nil || !strings.Contains(err.Error(), filepath.Join(dir, TokenFile)) ||
+			!strings.Contains(err.Error(), filepath.Join(dir, "obgl-token (1).txt")) || !strings.Contains(err.Error(), "newest") {
+			t.Fatalf("both files in %q: %q, %v", here, got, err)
+		}
+	}
+	for _, name := range []string{"obgl-token (1).txt.bak", "my-obgl-token (1).txt", "obgl-token (x).txt"} {
+		root := t.TempDir()
+		t.Chdir(root)
+		t.Setenv("OBGL_TOKEN", "")
+		if err := os.WriteFile(filepath.Join(root, name), []byte("obgl_pt_x\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := FindToken(); err == nil || strings.Contains(err.Error(), name) {
+			t.Fatalf("%s is not the token file misnamed: %v", name, err)
+		}
+	}
+}

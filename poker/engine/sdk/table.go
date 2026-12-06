@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -69,10 +70,35 @@ func TableFromEnv() (*Table, error) {
 	return t, nil
 }
 
+// misnamed matches what a browser or a file manager makes of the token
+// file instead: a second download beside an old one (Chrome's
+// "obgl-token (1).txt", Firefox's "obgl-token(1).txt"), or a rename with
+// the extension hidden ("obgl-token.txt.txt").
+var misnamed = regexp.MustCompile(`^obgl-token(?: ?\(\d+\)|-\d+|\.txt)\.txt$`)
+
+// misnamedIn is a file in dir that is the token file misnamed, or "".
+func misnamedIn(dir string) string {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return ""
+	}
+	for _, e := range entries {
+		if !e.IsDir() && misnamed.MatchString(e.Name()) {
+			return filepath.Join(dir, e.Name())
+		}
+	}
+	return ""
+}
+
 // FindToken finds the program token: the OBGL_TOKEN environment variable
 // if it is set, else the file obgl-token.txt (TokenFile) in the current
 // directory or the nearest parent that has one. An error, naming both and
-// where to make a token, when there is neither.
+// where to make a token, when there is neither; if a file named like the
+// token file but not it is on the way ("obgl-token (1).txt"), the error
+// names it and says to rename it; if one is beside the obgl-token.txt
+// found, that is an error too, naming both, since only the newest token
+// works and which that is can't be told from here. Such a file is never
+// read.
 func FindToken() (string, error) {
 	if token := strings.TrimSpace(os.Getenv("OBGL_TOKEN")); token != "" {
 		return token, nil
@@ -81,19 +107,32 @@ func FindToken() (string, error) {
 	if err != nil {
 		return "", err
 	}
+	near := ""
 	for {
+		sibling := misnamedIn(dir)
 		data, err := os.ReadFile(filepath.Join(dir, TokenFile))
 		if err == nil {
+			if sibling != "" { // a second download beside the first: which token is live can't be told from here
+				return "", fmt.Errorf("sdk: %s and %s are both here, and only the newest token works: "+
+					"keep the newer one as %s and delete the other (neither was used)",
+					filepath.Join(dir, TokenFile), sibling, TokenFile)
+			}
 			if token := strings.TrimSpace(string(data)); token != "" {
 				return token, nil
 			}
 			return "", fmt.Errorf("sdk: %s is empty", filepath.Join(dir, TokenFile))
+		}
+		if near == "" {
+			near = sibling
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
 			break
 		}
 		dir = parent
+	}
+	if near != "" {
+		return "", fmt.Errorf("sdk: no program token: found %s, which is not read: rename it to %s", near, TokenFile)
 	}
 	return "", errors.New("sdk: no program token: set OBGL_TOKEN, or save " + TokenFile +
 		" (the table page, " + LeagueTable + ", side panel, Programs: Make a token downloads it) in this folder or one above it")

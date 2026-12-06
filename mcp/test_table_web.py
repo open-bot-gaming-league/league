@@ -493,6 +493,21 @@ async def test_the_page_is_told_whether_the_token_plays_the_six_seat_table_too(s
             assert (await browser.get("/table/api/info")).json()["league"]["ring"] is True
 
 
+@pytest.mark.asyncio
+async def test_an_agent_can_check_its_program_token_names_its_user(site_on, info_table):
+    """The Programs box tells the user to ask their agent whether it can
+    reach the league with the token: api/info with the token names the
+    account it plays as, and with a bad one says so (401)."""
+    with site_on(info_table) as site:
+        async with site.browser(USER_A) as browser:
+            token = (await browser.post("/table/api/token", json={"label": "mine"})).json()["token"]
+        async with httpx2.AsyncClient(base_url=site.base) as http:
+            r = await http.get("/table/api/info", headers={"Authorization": f"Bearer {token}"})
+            assert r.status_code == 200 and r.json()["league"]["account"]["name"] == "alice", r.text
+            r = await http.get("/table/api/info", headers={"Authorization": "Bearer obgl_pt_wrong"})
+            assert r.status_code == 401
+
+
 def test_every_file_the_page_imports_is_served():
     """table.js's imports are fetched through the league at /table/<file>:
     one missing from ASSETS is a 404 and a page that never starts."""
