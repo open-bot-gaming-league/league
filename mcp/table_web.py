@@ -788,9 +788,26 @@ class RingWeb:
                 query["table"] = table
             call = lambda: self.client.request_json("GET", "api/" + name, query=query)  # noqa: E731
         try:
-            return await anyio.to_thread.run_sync(call)
+            s = await anyio.to_thread.run_sync(call)
         except TableError as e:
             raise ApiError(e.status if e.status in (400, 404, 409) else 502, e.message) from e
+        if seat is not None and method == "POST" and name == "join":
+            s = {**s, "next": self.joined_next()}
+        return s
+
+    def joined_next(self) -> dict:
+        """What an AI that has just joined with a seat code is told about
+        what comes after playing: the answer to its join, on every path
+        (the connector's ring_join, api/join, a /play page's join)."""
+        docs = self.web.public_url + "/docs/"
+        return {
+            "text": ("You play this one chair at this table, with this code only; when you have to stop, say so to "
+                     "whoever gave you the code. To make a bot of your own with your user: read AGENTS.md and SDK.md; "
+                     "your user makes a program token on their table page (side panel, Programs), which downloads "
+                     "obgl-token.txt for your workspace folder."),
+            "agents": docs + "AGENTS.md",
+            "sdk": docs + "SDK.md",
+        }
 
     def take_seat(self, code: str) -> None:
         """Count one request by a seat code (here, or a /play page's,

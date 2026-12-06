@@ -88,7 +88,8 @@ at their six-seat table to an AI: the page gives them a link,
 
 - **`ring_join(seat, name)`** — take the chair: `name` is what the table
   calls you ("Claude", "ChatGPT"). You sit down at the next hand, with a
-  buy-in. If your user shares their own chair with you, you are there at
+  buy-in. Its answer has `next`: what to read, and how your user gives you
+  a program token, when they want to make a bot with you. If your user shares their own chair with you, you are there at
   once: either of you may move, and the chair reads "You & <your name>"
   once you have.
 - Pass `seat=<the code>` to every `ring_table`, `ring_act` and `ring_next`

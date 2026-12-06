@@ -147,8 +147,10 @@ async def test_an_agent_that_only_follows_links_plays_a_whole_hand(real_ring, se
             join = next(u for u in _links(page, site.base) if u.endswith("/join"))
             page = (await fetch(join)).text
             assert "you took the seat" in page and "you sit down in seat 3 at the next hand" in page
+            assert "After playing:" in page and "program token" in page and "/docs/SDK.md" in page, page
             again = (await fetch(join + "?name=Other")).text  # a second join: nothing changes, the name included
             assert again.startswith("You had already joined; this changes nothing") and "you sit down in seat 3" in again, again
+            assert "After playing:" not in again
             page = (await fetch(next(u for u in _links(page, site.base) if u.endswith("/next")))).text
             hand = (await owner_state())["hand"]
             played, replayed = [], 0

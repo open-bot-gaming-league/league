@@ -230,7 +230,9 @@ class PlayWeb:
                         if e.status != 409:
                             raise
                     s = await self._call(code, "POST", "join", {"name": request.query_params.get("name", "")})
-                    return self._page(render(s, base, self.public_url, "Done: you took the seat."))
+                    nxt = s["next"]
+                    return self._page(render(s, base, self.public_url, "Done: you took the seat.")
+                                      + f"\nAfter playing: {nxt['text']} AGENTS.md: {nxt['agents']} SDK.md: {nxt['sdk']}\n")
                 hand = p["hand"]
                 if action == "next":
                     body = {"hand": hand}

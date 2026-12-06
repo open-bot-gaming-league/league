@@ -449,7 +449,10 @@ async def test_a_seat_code_plays_its_chair_without_sign_in(ring_site):
         r = await http.post("/table/ring/api/join", json={"name": "Claude", "owner": owner, "Seat": "x", "seat": "y"}, headers=auth)
         assert r.status_code == 200, r.text
         assert FakeRing.seen[-1] == ("POST", "/api/join", {"name": "Claude", "seat": code})
+        nxt = r.json()["next"]  # the join's answer says what comes after playing
+        assert nxt["agents"].endswith("/docs/AGENTS.md") and nxt["sdk"].endswith("/docs/SDK.md") and "program token" in nxt["text"]
         r = await http.get("/table/ring/api/state", params={"table": t, "owner": owner}, headers=auth)
+        assert "next" not in r.json()  # only the join's
         assert r.status_code == 200 and FakeRing.seen[-1] == ("GET", "/api/state?" + urlencode({"seat": code, "table": t}))
         r = await http.post("/table/ring/api/next", json={"table": t, "hand": 0, "OWNER": owner}, headers=auth)
         assert r.status_code == 200 and FakeRing.seen[-1] == ("POST", "/api/next", {"hand": 0, "seat": code, "table": t})
@@ -515,6 +518,7 @@ async def test_an_agent_plays_a_chair_someone_gave_it(ring_site):
         assert "ring_join" in {x.name for x in (await mcp.list_tools()).tools}
         s = _payload(await mcp.call_tool("ring_join", {"seat": code, "name": "ChatGPT"}))
         assert s["note"].startswith("joined") and s["table"] == t
+        assert s["next"]["agents"].endswith("/docs/AGENTS.md") and "program token" in s["next"]["text"], s
         assert FakeRing.seen[-1] == ("POST", "/api/join", {"name": "ChatGPT", "seat": code})
         s = _payload(await mcp.call_tool("ring_table", {"seat": code}))
         assert s["table"] == t and "note" not in s  # no table opened for it

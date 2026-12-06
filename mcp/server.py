@@ -634,7 +634,7 @@ def _register_ring_tools(server: MCPServer, ring: RingWeb, account: Callable[[],
             s = await _play(seat, "POST", "join", {"name": name})
         except ApiError as e:
             return _gone(seat) if e.status == 404 else _error(e)
-        return {"note": "joined: you sit down at the next hand", **ring_view(s)}
+        return {"note": "joined: you sit down at the next hand", **ring_view(s), "next": s["next"]}
 
     def _stale(s: dict | None, what: str, seat: str | None) -> dict:
         if s is None:
