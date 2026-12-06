@@ -220,8 +220,13 @@ def main():
             wait(ais_turn, 60, "chair 2 never came to act again")
             wait(lambda: turn().startswith("Waiting for Claude"), 10, "not waiting for Claude: " + turn())
             plate(2).locator(".ai button", has_text="Take back").click()
-            status, _ = ai(ring, code["c"], "state")
-            assert status == 404, status
+            # The click's request is in flight when click() returns: wait
+            # for the server to drop the AI's seat, don't read it once.
+            last = []
+            try:
+                wait(lambda: last.append(ai(ring, code["c"], "state")[0]) or last[-1] == 404, 10, "")
+            except AssertionError:
+                raise AssertionError("the AI's seat still answers after Take back: %s" % last[-1]) from None
 
             def bot_back():
                 owner_moves()
