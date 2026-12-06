@@ -29,7 +29,8 @@ Over HTTP the same process also serves the docs as plain web pages
 raw markdown at /docs/README.md, /docs/AGENTS.md, /docs/WAYS-TO-PLAY.md,
 /docs/PRIVACY.md and /docs/TERMS.md, read from the repo files on every
 request. The last two are also rendered as web pages, /docs/privacy and
-/docs/terms (what the sign-in screens link to). A client that cannot reach
+/docs/terms (what the sign-in screens link to), and the news
+(docs/NEWS.md, /docs/NEWS.md) as /news. A client that cannot reach
 GitHub (claude.ai's fetcher was rate-limited there) still gets them
 from here, or from the docs() tool.
 
@@ -115,6 +116,7 @@ DOC_FILES = {
     "privacy": ("PRIVACY.md", os.path.join(DOCS_DIR, "PRIVACY.md")),
     "terms": ("TERMS.md", os.path.join(DOCS_DIR, "TERMS.md")),
     "sdk": ("SDK.md", os.path.join(DOCS_DIR, "SDK.md")),
+    "news": ("NEWS.md", os.path.join(DOCS_DIR, "NEWS.md")),
 }
 DOC_NAMES = [*DOC_FILES, "rules"]
 
@@ -157,7 +159,10 @@ DOC_SUMMARIES = {
     "agents": "the agent's entry point: tools, rules, notation",
     "ways-to-play": "the ladder of ways to play",
     "sdk": "play faster: your own bot, set up by your coding agent, playing your table, and ranked play: how good it is",
+    "news": "what changed on the site, release by release, newest first",
 }
+# The news (docs/NEWS.md) as a web page.
+NEWS_PATH = "/news"
 _LEGAL_NAMES = {name for name, _path, _label in LEGAL_PAGES}
 assert set(DOC_SUMMARIES) | _LEGAL_NAMES == set(DOC_FILES), "every document is listed, as a doc or as a legal page"
 
@@ -236,6 +241,7 @@ ranked tables' results. {_SIGN_IN_LINE[oauth]}</p>""")
 {play}
 <ul>
 {tables}<li><a href="/docs/">Docs</a> (README, AGENTS, WAYS-TO-PLAY){_docs_note(connector_url)}</li>
+<li><a href="{NEWS_PATH}">News</a> (what changed, release by release)</li>
 <li><a href="{GITHUB_URL}">Source on GitHub</a></li>
 </ul>
 <p class="small">{legal_links()}</p>""",
@@ -313,6 +319,13 @@ def _register_docs_routes(server: MCPServer, oauth: OAuthConfig | None, ring: bo
 
     for name, url_path, _label in LEGAL_PAGES:
         _legal_route(name, url_path)
+
+    @server.custom_route(NEWS_PATH, methods=["GET"])
+    async def news(request: Request) -> Response:  # noqa: ARG001
+        title, body = render_markdown(read_doc("news"))
+        footer = (f'<p class="small"><a href="/">Home</a> &middot; <a href="/docs/{DOC_FILES["news"][0]}">markdown</a>'
+                  f' &middot; {legal_links()}</p>')
+        return HTMLResponse(render(title, f"{body}\n{footer}", SMALL_STYLE))
 
 
 def _register_session_tools(server: MCPServer, starter: SessionStarter, account: Callable[[], str | None], pages: str) -> None:
@@ -468,7 +481,8 @@ def build_server(base_url: str | None = None, oauth: OAuthConfig | None = None, 
         first), 'readme', 'ways-to-play', 'sdk' (when your user wants to
         play faster or spend fewer tokens: a bot of their own, set up by
         their coding agent; and ranked play, when they ask how good it
-        is), 'privacy', 'terms', or 'rules' (the static
+        is), 'news' (what changed on the site, release by release),
+        'privacy', 'terms', or 'rules' (the static
         rules text; rules() adds the live bet menu and opponents)."""
         try:
             return read_doc(name)

@@ -5,7 +5,9 @@ pointing at a closed port: they pass (and prove it) with no table at
 all. Run: python -m pytest mcp/test_docs.py -q
 """
 
+import datetime
 import os
+import re
 import sys
 import urllib.error
 import urllib.request
@@ -25,6 +27,7 @@ FILES = {
 FILES["/docs/PRIVACY.md"] = os.path.join(REPO, "docs", "PRIVACY.md")
 FILES["/docs/TERMS.md"] = os.path.join(REPO, "docs", "TERMS.md")
 FILES["/docs/SDK.md"] = os.path.join(REPO, "docs", "SDK.md")
+FILES["/docs/NEWS.md"] = os.path.join(REPO, "docs", "NEWS.md")
 # The legal pages: URL path -> (a heading the page must show, the markdown file's name).
 # Each legal page's stated date, as its file has it: a change to the text changes it.
 UPDATED = {"/docs/privacy": "December 5, 2026", "/docs/terms": "November 27, 2026"}
@@ -39,6 +42,7 @@ TOOL_NAMES = {
     "privacy": FILES["/docs/PRIVACY.md"],
     "terms": FILES["/docs/TERMS.md"],
     "sdk": FILES["/docs/SDK.md"],
+    "news": FILES["/docs/NEWS.md"],
 }
 
 
@@ -284,3 +288,44 @@ def test_llms_links_use_the_public_url_when_there_is_one():
     assert "- [AGENTS.md](https://league.example/docs/AGENTS.md): " in text
     assert "(https://league.example/llms-full.txt)" in text
     assert "Source: https://league.example/docs/TERMS.md\n" in server_module.llms_full_txt("https://league.example")
+
+
+def test_news_is_a_page_linked_from_the_landing_page(base):
+    """/news is docs/NEWS.md as a web page, its first entry on it, with
+    links home and to the markdown; the landing page links it."""
+    status, ctype, body = _get(base + "/news")
+    page = body.decode()
+    first = next(line for line in open(FILES["/docs/NEWS.md"], encoding="utf-8") if line.startswith("## "))
+    assert status == 200 and ctype.startswith("text/html")
+    assert "<h1>News</h1>" in page and first[3:].strip().split(":")[0] in page
+    assert '<a href="/">Home</a>' in page and '<a href="/docs/NEWS.md">markdown</a>' in page
+    assert '<a href="/news">News</a>' in _get(base + "/")[2].decode()
+
+
+NEWS_HEADING = re.compile(r"^## ((?:January|February|March|April|May|June|July|August|September|October|"
+                          r"November|December) [1-9]\d?, \d{4}): \S")
+# Words of how the league is built, not of what a player sees: release
+# notes are written for players and coaches.
+NEWS_INTERNAL = re.compile(r"\bG-\d+|\bM\d\b|[Ss]print|[Ss]tep \d|[Mm]ilestone|\b[0-9a-f]{7,40}\b|staging|TODO|TBD")
+
+
+def test_news_entries_are_dated_newest_first_and_in_plain_words():
+    """docs/NEWS.md: a "# News" title, then one "## <Month D, YYYY>: <what>"
+    section per release, newest first, each with at least one "- " line;
+    no card ids, planning labels or commit hashes."""
+    with open(FILES["/docs/NEWS.md"], encoding="utf-8") as f:
+        lines = f.read().splitlines()
+    assert lines[0] == "# News"
+    dates, bullets = [], []
+    for line in lines:
+        if line.startswith("## "):
+            m = NEWS_HEADING.match(line)
+            assert m, line
+            dates.append(datetime.datetime.strptime(m.group(1), "%B %d, %Y").date())
+            bullets.append(0)
+        elif line.startswith("- ") and dates:
+            bullets[-1] += 1
+        bad = NEWS_INTERNAL.search(line)
+        assert bad is None, (bad and bad.group(0), line)
+    assert dates and dates == sorted(dates, reverse=True) and len(set(dates)) == len(dates), dates
+    assert all(bullets), bullets
