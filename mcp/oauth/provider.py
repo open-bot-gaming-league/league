@@ -91,6 +91,7 @@ class SignInRequest:
     """What the sign-in page shows about a pending request."""
 
     request_id: str
+    client_id: str
     client_name: str | None
     redirect_host: str
 
@@ -186,6 +187,7 @@ class LeagueOAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, Re
         client = await self.get_client(record["client_id"])
         return SignInRequest(
             request_id=request_id,
+            client_id=record["client_id"],
             client_name=client.client_name if client else None,
             redirect_host=urlparse(record["redirect_uri"]).netloc,
         )

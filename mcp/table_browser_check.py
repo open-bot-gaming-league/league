@@ -788,6 +788,9 @@ def main():
                     fresh.on("pageerror", lambda e: problems.append(f"page error: {e}"))
                     fresh.goto(BASE + "/table/?from=link")
                     assert fresh.url.startswith(BASE + "/login"), f"an unsigned table link went to {fresh.url}"
+                    # The site's own sign-in: no third party asking to play.
+                    said = fresh.locator("main").inner_text()
+                    assert "Sign in to take advantage of the full range of features." in said and "wants to" not in said, said
                     shot(fresh, "signin")
                     fresh.set_viewport_size({"width": 390, "height": 844})
                     shot(fresh, "signin-390")

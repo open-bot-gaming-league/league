@@ -77,14 +77,14 @@ import programs
 from credits import Credits
 from oauth.provider import LeagueOAuthProvider, pkce_pair
 from league_header import SITE_FILES, SITE_PATH, with_league_header
-from oauth.web import league_page
+from oauth.web import SITE_CLIENT_ID, league_page
 from pages import render
 from programs import ProgramTokens
 from ranked import RankedTables
 from table_client import TableClient, TableError
 from tables import BROWSER, PROGRAM, Party, Tables
 
-TABLE_CLIENT_ID = "obgl-table"
+TABLE_CLIENT_ID = SITE_CLIENT_ID  # the sign-in page knows it as the site's own (oauth/web.py)
 TABLE_CLIENT_NAME = "Bot Poker table"
 ACCESS_COOKIE = "obgl_table_at"
 REFRESH_COOKIE = "obgl_table_rt"

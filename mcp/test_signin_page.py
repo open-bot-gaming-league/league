@@ -52,3 +52,22 @@ def test_no_page_of_the_flow_fetches_anything():
     doc = web.league_page("Sign in", page).body.decode()
     assert "<img" not in doc and "<script" not in doc and "url(" not in doc.replace("url(#", "")
     assert not re.search(r"https?://", doc)
+
+
+def test_the_sites_own_pages_get_the_sites_sign_in_not_a_third_partys():
+    """The table and session pages sign in as SITE_CLIENT_ID: the page reads
+    as the site's own sign-in, with no "<client> wants to play" line and no
+    "you go back to"; any other client is still named, with where it goes."""
+    own = web.sign_in_page(_provider("github", "google"), "req", "Bot Poker table", "league.example", web.SITE_CLIENT_ID)
+    assert "<h1>Sign in</h1>" in own and f'<p class="who">{web.SITE_SIGN_IN}</p>' in own
+    assert "wants to" not in own and "go back to" not in own and "Bot Poker table" not in own
+    other = web.sign_in_page(_provider("github", "google"), "req", "Bot Poker table", "claude.ai", "a-registered-client")
+    assert "<strong>Bot Poker table</strong> wants to play Bot Poker for you" in other and "<strong>claude.ai</strong>" in other
+    assert web.SITE_SIGN_IN not in other
+    assert web.SITE_SIGN_IN == "Sign in to take advantage of the full range of features."
+
+
+def test_the_table_signs_in_as_the_sites_own_client():
+    import table_web
+
+    assert table_web.TABLE_CLIENT_ID == web.SITE_CLIENT_ID

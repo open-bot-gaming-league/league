@@ -153,6 +153,12 @@ def _mark(idp_name: str) -> str:
 
 
 
+# The site's own pages sign in as this client (table_web.TableWeb, which
+# registers it): the sign-in page asks no third party's question for them.
+SITE_CLIENT_ID = "obgl-table"
+SITE_SIGN_IN = "Sign in to take advantage of the full range of features."
+
+
 def league_page(title: str, body: str, status: int = 200) -> HTMLResponse:
     """A page of the sign-in flow in the league's look (body: trusted HTML)."""
     doc = _DOC.format(title=html.escape(title) + " &middot; Open Bot Gaming League", style=_STYLE, brand=_BRAND, body=body)
@@ -204,8 +210,11 @@ def _button(action: str, request_id: str, label: str, cls: str, mark: str = "") 
     )
 
 
-def sign_in_page(provider: LeagueOAuthProvider, request_id: str, client_name: str | None, redirect_host: str) -> str:
-    who = html.escape(client_name) if client_name else "An app"
+def sign_in_page(provider: LeagueOAuthProvider, request_id: str, client_name: str | None, redirect_host: str,
+                 client_id: str | None = None) -> str:
+    """The sign-in page for a pending request. For the site's own pages
+    (SITE_CLIENT_ID) it is the site's own sign-in; for any other client it
+    names who is asking and where the browser goes back to."""
     buttons = [
         _button(f"/login/{idp.name}", request_id, f"Continue with {idp.label}", "idp", _mark(idp.name))
         for idp in provider.idps.values()
@@ -215,11 +224,14 @@ def sign_in_page(provider: LeagueOAuthProvider, request_id: str, client_name: st
     buttons.append(_button("/login/cancel", request_id, "Cancel", "cancel"))
     privacy = f'<p class="small">{html.escape(PRIVACY_NOTE)}</p>' if PRIVACY_NOTE else ""
     invite = '<p class="small">Invite only: only listed accounts can sign in here.</p>' if provider.allowlist.on else ""
+    if client_id == SITE_CLIENT_ID:
+        head = f'<h1>Sign in</h1>{invite}<p class="who">{html.escape(SITE_SIGN_IN)}</p>'
+    else:
+        who = html.escape(client_name) if client_name else "An app"
+        head = (f'<h1>Sign in to play</h1>{invite}<p class="who"><strong>{who}</strong> wants to play Bot Poker for you. '
+                f"After you choose, you go back to <strong>{html.escape(redirect_host)}</strong>.</p>")
     return (
-        "<h1>Sign in to play</h1>"
-        + invite
-        + f'<p class="who"><strong>{who}</strong> wants to play Bot Poker for you. After you choose, '
-        f"you go back to <strong>{html.escape(redirect_host)}</strong>.</p>"
+        head
         + "".join(buttons)
         + privacy
         + f'<p class="small">By continuing you agree to the {legal_link("terms", NEW_TAB)} and {legal_link("privacy", NEW_TAB)}.</p>'
@@ -240,7 +252,8 @@ def register_login_routes(server: MCPServer, provider: LeagueOAuthProvider) -> N
             req = await provider.sign_in_request(request_id)
         except SignInError as e:
             return _expired(e)
-        return league_page("Sign in", sign_in_page(provider, req.request_id, req.client_name, req.redirect_host))
+        return league_page("Sign in", sign_in_page(provider, req.request_id, req.client_name, req.redirect_host,
+                                                         req.client_id))
 
     @server.custom_route("/login/cancel", methods=["POST"])
     async def login_cancel(request: Request) -> Response:

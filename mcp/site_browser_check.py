@@ -80,6 +80,8 @@ def main():
         @step("LIST: the session list, signed in, has the league's header: first on the page, its nav with Sessions marked, who, the latest session")
         def _():
             page.goto(base + "/table/sessions/")
+            said = page.locator("main").inner_text()  # the site's own sign-in, not a third party asking
+            assert "Sign in to take advantage of the full range of features." in said and "wants to" not in said, said
             page.get_by_role("button", name="Continue with GitHub").click()  # the fake GitHub approves
             page.wait_for_url(base + "/table/sessions/")
             got = header(page)
