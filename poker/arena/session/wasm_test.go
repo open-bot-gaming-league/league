@@ -31,7 +31,7 @@ func program(t *testing.T, name string) *arena.Program {
 		wasm, err = wasmtime.Wat2Wasm(wat)
 	} else {
 		dir := "../guests/" + name
-		if name == "fuelburn" || name == "recurse" || name == "seats" || name == "steady" {
+		if name == "fuelburn" || name == "recurse" || name == "seats" || name == "steady" || name == "membomb" {
 			dir = "../testdata/guests/" + name
 		}
 		wasm, err = Build(dir)
