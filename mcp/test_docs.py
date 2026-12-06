@@ -221,3 +221,17 @@ def test_landing_page_names_this_servers_connector():
     prod = server_module.landing_html(True, server_module.CONNECTOR_URL)
     assert server_module.CONNECTOR_URL in prod and "Docs describe production" not in prod
     assert "Docs describe production" not in server_module.landing_html(False)
+
+
+def test_landing_page_offers_only_the_play_this_server_has():
+    """The agent plays the six-seat table (the ring tools): the page says
+    so only where the ring is on; the heads-up table is its own thing, for
+    the user and their bot; with no ring the connector promises no play."""
+    ring = server_module.landing_html(True, server_module.CONNECTOR_URL, ring=True)
+    assert "six-seat table" in ring and 'href="/table/ring/"' in ring and 'href="/table/"' in ring
+    assert "watch your own bot play it" in ring
+    for page in (ring, server_module.landing_html(True), server_module.landing_html(False)):
+        assert "watch your agent" not in page and "against\none of our house bots" not in page
+    off = server_module.landing_html(True)
+    assert "six-seat" not in off and "/table/ring/" not in off and "play a hand" not in off
+    assert 'href="/table/"' not in server_module.landing_html(False)

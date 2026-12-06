@@ -1,6 +1,6 @@
 """Each account's one table, and who is at it: the record behind the
-browser table (table_web.py), the MCP tools (server.py) and programs with
-the account's program token (programs.py).
+browser table (table_web.py) and programs with the account's program
+token (programs.py).
 
 A *table session* is the Go table's session (cmd/table/API.md): a run of
 hands against a bot with its running score. The Go table knows nothing
@@ -16,16 +16,15 @@ session, the score from zero). Older sessions stay on record but are no
 longer anyone's table. An account from before one-table-per-login gets
 its newest session as its table, as it stands.
 
-Who may play it: the owner, in any of three ways -- the browser, the
-owner's agent (on any MCP connection), a program with the owner's program
-token -- and whoever acts first on the pending decision makes it. There
+Who may play it: the owner, in either of two ways -- the browser, or a
+program with the owner's program token -- and whoever acts first on the pending decision makes it. There
 is no controller to hand over: the Go table refuses a move meant for a
 decision that has already been made (409, a stale hand or step), and
 `lock(session)` serialises the moves made through this server with the
 bookkeeping around them.
 
 Who is at the table (`presence`): the last move (who, when, at which
-hand and step), when the agent and each program were last seen, and who
+hand and step), when each program was last seen, and who
 made the moves of each recent hand. Kept in memory only (Cloud Run runs
 one instance: deploy/cloudrun/CLOUDRUN.md), so a program moving many
 times a second costs no store writes; a restart forgets it, and the page
@@ -49,7 +48,6 @@ from oauth.store import AuthStore
 from table_client import TableClient, TableError
 
 BROWSER = "browser"
-AGENT = "agent"
 PROGRAM = "program"
 LIST_LIMIT = 20  # sessions remembered per account (newest first); older ones drop off the list
 HANDS_KEPT = 50  # recent hands whose players presence remembers
@@ -57,9 +55,8 @@ HANDS_KEPT = 50  # recent hands whose players presence remembers
 
 @dataclass(frozen=True)
 class Party:
-    """Who is asking: the owner in the browser, the owner's agent on one
-    MCP connection (`key`: server.py's per-connection key), or a program
-    (`key`: its token id, `label`: what the owner called it)."""
+    """Who is asking: the owner in the browser, or a program (`key`: its
+    token id, `label`: what the owner called it)."""
 
     kind: str
     key: str | None = None
@@ -70,21 +67,14 @@ class Party:
         return cls(BROWSER)
 
     @classmethod
-    def agent(cls, conn: str) -> Party:
-        return cls(AGENT, conn)
-
-    @classmethod
     def program(cls, token_id: str, label: str) -> Party:
         return cls(PROGRAM, token_id, label)
 
     @property
     def name(self) -> str:
-        """In words, for the owner: "you", "your agent", "your program
-        “my bot”"."""
+        """In words, for the owner: "you", "your program “my bot”"."""
         if self.kind == BROWSER:
             return "you"
-        if self.kind == AGENT:
-            return "your agent"
         return f"your program \u201c{self.label}\u201d"
 
 
@@ -183,13 +173,9 @@ class Tables:
     def seen(self, session_id: str, party: Party) -> None:
         self._seen.setdefault(session_id, {})[(party.kind, party.key)] = (party, self.clock())
 
-    def last_mover(self, session_id: str) -> str | None:
-        last = self._last.get(session_id)
-        return last["name"] if last else None
-
     def presence(self, session_id: str) -> dict:
         """Who is at the table, for the page: `last` (the last move: kind,
-        name, seconds ago, hand), `others` (the agent and programs seen,
+        name, seconds ago, hand), `others` (the programs seen,
         with seconds since), `hands` (hand number -> who moved in it)."""
         now = self.clock()
         last = self._last.get(session_id)

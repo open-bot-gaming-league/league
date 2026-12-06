@@ -1,6 +1,6 @@
 """A headless-browser check of the table page, driven step by step by
-mcp/test_table_browser.py (which runs the server, the fake GitHub, the
-agent and a program, and tells this script what to expect). Not shipped.
+mcp/test_table_browser.py (which runs the server, the fake GitHub and
+a program, and tells this script what to expect). Not shipped.
 
     <python with playwright> table_browser_check.py <base URL> [shot dir]
 

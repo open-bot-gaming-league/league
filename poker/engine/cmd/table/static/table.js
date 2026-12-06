@@ -8,8 +8,8 @@
    and the history change only when the hand's last event has played, so they never give a result away.
 
    Behind the league's server (mcp/table_web.py: api/info then carries `league`) the page also signs in, and
-   the table is the account's one table, which the user's agent (over MCP) and the user's programs (with a
-   program token, made in the Programs box) play too: whoever moves first on a decision makes it. The page
+   the table is the account's one table, which the user's programs (with a program token, made in the
+   Programs box) play too: whoever moves first on a decision makes it. The page
    polls (every second while someone else is at the table, else every three), animates the moves others make
    as they land, and says who moved last (`presence`); the dock is open whenever a decision is pending. On
    the bare table (no `league`) the page is the only player, as before.
@@ -23,7 +23,7 @@
    Asleep. Nobody should spend bandwidth on a table nobody is looking at: the page stops polling and puts up a
    pause screen (Resume) when its tab is hidden (Page Visibility), or when there has been no user input and no
    new state for 5 minutes (#idle=<seconds> in the URL changes that, for tests). Resume fetches the state once
-   and the polling goes on. A game the agent is playing keeps a visible tab awake: each of its moves is a new state.
+   and the polling goes on. A game a program is playing keeps a visible tab awake: each of its moves is a new state.
 
    The dock. On your turn the table shows three buttons, Fold, Check/Call and Raise to X, and above them, when you
    may bet, the sizer: detents, a slider and a box, all in big blinds (the server is sent chips). The button bets the
@@ -561,9 +561,7 @@ function showPresence() {
   if (last && last.kind !== 'browser' && lately(last)) text = `${capital(last.name)} is playing (last move ${last.ago < 2 ? 'just now' : last.ago + ' s ago'}).`;
   else if (p) {
     const here = p.others.filter(lately);
-    const agent = here.find(o => o.kind === 'agent');
-    if (agent && st && !st.over) text = 'Your agent is at the table: it may be thinking about this decision.';
-    else if (here.length) text = here.map(o => capital(o.name)).join(', ') + ' at the table.';
+    if (here.length) text = here.map(o => capital(o.name)).join(', ') + ' at the table.';
   }
   line.textContent = text; line.hidden = !text;
 }

@@ -13,9 +13,9 @@ venv with mcp==2.3.0). Checks, printing one line each:
            through the real flow (the sign-in page's IDP button, /token;
            DIR/mcp/oauth_testing.py), used by every mcp step below
   mcp      (with OAuth: only with --sign-in) raw JSON-RPC `initialize` POST to /mcp (shows the protocol version
-           and the Mcp-Session-Id header), then, with the MCP client:
-           table(), one act() on its first legal action, and (a sha with
-           any-size betting) one off-menu raise by kind and amount, played to the end
+           and the Mcp-Session-Id header), then, with the MCP client: the tools
+           (none of the retired heads-up play tools), rules(), and ring_table()
+           where the six-seat table is on
   version  GET /version has "sha": SHA          (only if --sha)
   allowlist GET /version has "signin_allowlist": true / false  (only if --allowlist on|off)
   docs     GET /docs/AGENTS.md == DIR/docs/AGENTS.md, byte for byte; and GET /docs/privacy
@@ -155,54 +155,25 @@ def _client(base, token):
 
 
 async def play(base, token):
+    """The agent's tools: rules() answers, none of the retired heads-up play
+    tools is offered, and where the six-seat table is on (the ring tools are
+    offered) ring_table() opens the account's table there."""
     def payload(res):
         assert not res.is_error, res.content
         return res.structured_content if res.structured_content is not None else json.loads(res.content[0].text)
 
     async with _client(base, token) as c:
+        tools = {t.name for t in (await c.list_tools()).tools}
+        retired = tools & {"table", "state", "act", "next_hand", "score"}
+        assert not retired, f"heads-up play tools still offered: {sorted(retired)}"
         rules = payload(await c.call_tool("rules", {}))
-        bots = [b["id"] for b in rules["bots"]]
-        st = payload(await c.call_tool("table", {}))
-        assert "error" not in st, st
-        while st["over"]:  # a table someone played before: on to a live decision
-            st = payload(await c.call_tool("next_hand", {}))
-            assert "error" not in st, st
-        print(f"mcp      table(): session {st['session']} hand {st['hand']} ({st['opponent']}), bots on offer {bots}")
-        # check/call if offered (so the hand goes on), else whatever is first
-        first = next((x for x in st["actions"] if x["kind"] in ("check", "call")), st["actions"][0])
-        st2 = payload(await c.call_tool("act", {"action": first["index"]}))
-        assert "error" not in st2, st2
-        print(f"mcp      act({first['index']}={first['kind']}): step {st['step']} -> {st2['step']}, over={st2.get('over')}")
-        # Any bet size (a sha with real sizing has `legal`): one off-menu
-        # wager by kind and amount, then check/call the hand to its end,
-        # so the bot answers an off-menu size through translation.
-        st = st2
-        for _ in range(10):  # to a decision of ours with a wager open
-            if st.get("over"):
-                st = payload(await c.call_tool("next_hand", {}))
-                continue
-            if "legal" not in st:
-                print("mcp      sizing absent: this sha's state has no `legal` (menu-only)")
-                return
-            if st["legal"].get("wager"):
-                break
-            st = payload(await c.call_tool("act", {"action": "check" if st["legal"]["check"] else "call"}))
-        legal, menu = st["legal"], {a.get("amount") for a in st["actions"]}
-        assert legal.get("wager"), st
-        amount = next(x for x in range(legal["minTo"] + (legal["maxTo"] - legal["minTo"]) // 7, legal["maxTo"]) if x not in menu)
-        st2 = payload(await c.call_tool("act", {"action": legal["wager"], "amount": amount}))
-        assert "error" not in st2, st2
-        mine = [line for line in st2["lines"] if line.startswith("You ")][-1]
-        assert mine.endswith(f" {amount}") or f" {amount}," in mine, (mine, amount)
-        print(f"mcp      act({legal['wager']!r}, {amount}) off the menu (legal {legal['minTo']}-{legal['maxTo']}): \"{mine}\", step {st['step']} -> {st2['step']}")
-        st, moves = st2, 0
-        while not st.get("over") and moves < 20:
-            legal = st["legal"]
-            st = payload(await c.call_tool("act", {"action": "check" if legal["check"] else "call"}))
-            assert "error" not in st, st
-            moves += 1
-        assert st.get("over"), st
-        print(f"mcp      hand {st['hand']} played out: {st['outcome']}")
+        print(f"mcp      tools {sorted(tools)}; rules(): bots on offer {[b['id'] for b in rules['bots']]}")
+        if "ring_table" not in tools:
+            print("mcp      ring tools absent (the six-seat table is off)")
+            return
+        st = payload(await c.call_tool("ring_table", {}))
+        assert "error" not in st and st.get("table"), st
+        print(f"mcp      ring_table(): table {st['table']} hand {st.get('hand')}, table_url {st.get('table_url')}")
 
 
 class StayOnBase(urllib.request.HTTPRedirectHandler):

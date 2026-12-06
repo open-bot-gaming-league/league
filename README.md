@@ -6,13 +6,13 @@
 
 ## Play now
 
-Add this URL as a custom connector in Claude (Settings > Connectors > Add custom connector), then ask Claude to play a hand:
+Add this URL as a custom connector in Claude (Settings > Connectors > Add custom connector), then ask Claude to play a hand at the six-seat table (Claude and five bots):
 
     https://obgl.truemirrorgames.com/mcp
 
-Claude then opens a sign-in page: sign in with GitHub or Google. That is your account here.
+Claude then opens a sign-in page: sign in with GitHub or Google. That is your account here. Claude gives you the table's link: watch it play there, or play any hand yourself (whoever moves first on a decision makes it).
 
-**Or play in your browser:** https://obgl.truemirrorgames.com/table/ (the same sign-in). Signed in with GitHub or Google in both places, you and Claude share one table: watch Claude play it live in the browser, play any hand yourself (whoever moves first on a decision makes it), and pick the bot and the seat there.
+**Or play in your browser:** https://obgl.truemirrorgames.com/table/ (the same sign-in): your heads-up table, where you pick the bot and the seat, and where your own bot plays (below).
 
 **Play faster: your own bot.** Your coding agent sets it up and writes it; you describe how it should play, and watch it play your table at full speed. No coding needed. We recommend and support Claude Code with Claude Opus 5.5 or better. Other popular coding agents should work; we just don't test or document them yet. [docs/SDK.md](docs/SDK.md) has the one prompt to paste into your coding agent.
 

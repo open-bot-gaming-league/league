@@ -58,6 +58,7 @@ def test_stay_on_base_keeps_the_table_check_off_the_issuer(league):
     assert stayed.returncode == 0, stayed.stdout + stayed.stderr
     assert "table    ok: GET /table/api/info -> 200" in stayed.stdout and "program token" in stayed.stdout, stayed.stdout
     assert f"resource {issuer}/mcp" in stayed.stdout, stayed.stdout
+    assert "rules(): bots on offer" in stayed.stdout, stayed.stdout  # the agent's tools, the heads-up play ones gone
     # Without it the browser follows the sign-in to the issuer, where nothing answers.
     followed = _smoke(base, "--sign-in", "github")
     assert followed.returncode != 0 and "program token" not in followed.stdout

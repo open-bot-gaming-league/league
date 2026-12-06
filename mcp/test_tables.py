@@ -107,16 +107,15 @@ def test_presence_is_in_memory_only_and_says_who_moved():
             clock[0] += 0.1
             t.moved(sid, bot, {"hand": hand, "step": 1, "over": True})  # dealing the next: not a move in that hand
         clock[0] += 1
-        t.seen(sid, Party.agent("conn-1"))
+        t.seen(sid, Party.program("ef56ab78", "other bot"))
         clock[0] += 2
         t.moved(sid, Party.browser(), {"hand": HANDS_KEPT + 2, "step": 1, "over": False})
         p = t.presence(sid)
         assert p["last"] == {"kind": "browser", "name": "you", "ago": 0, "hand": HANDS_KEPT + 2}
-        assert [(o["kind"], o["name"]) for o in p["others"]] == [("agent", "your agent"), ("program", "your program \u201cmy bot\u201d")]
+        assert [(o["kind"], o["name"]) for o in p["others"]] == [("program", "your program \u201cother bot\u201d"), ("program", "your program \u201cmy bot\u201d")]
         assert [o["ago"] for o in p["others"]] == [2, 3]
         assert len(p["hands"]) == HANDS_KEPT and "1" not in p["hands"]
         assert p["hands"][str(HANDS_KEPT + 2)] == ["your program \u201cmy bot\u201d", "you"]
-        assert t.last_mover(sid) == "you"
         # Not one store write for any of it.
         assert {kind: dict(records) for kind, records in store._data.items()} == before
 

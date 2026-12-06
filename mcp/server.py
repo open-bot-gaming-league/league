@@ -1,36 +1,24 @@
-"""MCP server for Bot Poker: eight tools (docs, rules, table, state, act,
-next_hand, score, table_results): all but docs() wrap the live table's HTTP
-API, docs() returns the documents. With sign-in (OAuth on, below) also the browser table at
-/table. See
-docs/AGENTS.md for what this is and how to read it; for the stdio
-mode, add it to your MCP client config as a stdio server (command
-`python`, args `[path/to/this/file]`).
+"""MCP server for Bot Poker: docs() returns the documents, rules() the
+heads-up game's rules (the table a bot of the user's plays with the Go
+SDK), table_results() reads a ranked table's results, and with sign-in and
+the six-seat table (OBGL_RING_URL) the ring tools play it (ring_table,
+ring_join, ring_act, ring_next: _register_ring_tools). See docs/AGENTS.md
+for what this is and how to read it; for the stdio mode, add it to your MCP
+client config as a stdio server (command `python`, args
+`[path/to/this/file]`).
 
 Two transports, one server:
 
-- **stdio** (default) -- one process serves exactly one client, so all
-  tool calls share a single `PokerSession`. This is what Claude
-  Desktop and a local `python server.py` get.
+- **stdio** (default) -- one process serves one client. This is what
+  Claude Desktop and a local `python server.py` get. With no sign-in it
+  has no table to play: docs(), rules() and table_results(id).
 - **Streamable HTTP** (`OBGL_TRANSPORT=http`) -- the transport
   claude.ai custom connectors speak, and what deploy/cloudrun/ serves.
-  One running server can hold many concurrent client connections (one
-  per claude.ai conversation), each with its own `mcp-session-id`, so
-  poker state here is kept per `mcp-session-id` -- see `_poker_for`
-  below -- or two different conversations would silently share one
-  poker session and stomp each other's hands.
 
-`_poker_for(ctx)` is what makes one `build_server()` correct under
-both: it keys a `PokerSession` off the transport's own per-connection
-identity when the transport has one (`ctx.headers` is not `None`), and
-falls back to a single shared session when it doesn't (stdio has no
-headers at all -- `getattr(request, "headers", None)` on its request
-object misses -- and stdio only ever has the one client anyway, so a
-shared fallback is exactly as correct as the old stdio-only server's
-module-level `PokerSession` was).
-
-Tool bodies otherwise do exactly what they always did; summarize_state
-and PokerSession live in session.py, table_client.py is the HTTP
-client -- neither has anything transport-specific in it.
+The agent played the heads-up table through MCP tools of its own (table,
+state, act, next_hand, score) until the six-seat table replaced them; the
+heads-up table itself, its page and its API stay for the user and their
+programs (below).
 
 Run:
   python server.py                                   # stdio (default)
@@ -48,17 +36,13 @@ from here, or from the docs() tool.
 Over HTTP with OBGL_PUBLIC_URL set, OAuth is on (oauth/__init__.py):
 this server is the connector's OAuth authorization server, /mcp needs a
 bearer token, and /login is the sign-in page (GitHub or Google).
-Each poker session then belongs to the signed-in account as well as to
-its connection (see `_poker_for`). Unset: no auth, as before.
+Unset: no auth.
 
 With OAuth on, the same process also serves the browser table at /table
 (table_web.py: the Go table's own page, proxied, with sign-in), and
-tables.py gives each account one table: every connection of the account's
-agent plays it, as do the user in the browser and the user's programs
-(programs.py), and whoever moves first on a decision makes it. table()
-and score() return the table's address for the user; a move someone else
-made first comes back from act() and next_hand() as the new state with a
-note, and the bot and seat are the user's to pick on the page.
+tables.py gives each account one heads-up table, played by the user in
+the browser and the user's programs (programs.py): whoever moves first on
+a decision makes it.
 
 OBGL_RING_URL, if set, points at the six-seat ring table, to watch or play
 (poker/arena/cmd/ringtable), served at /table/ring/ with the same sign-in.
@@ -89,9 +73,8 @@ import anyio.to_thread
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from mcp.server.auth.middleware.auth_context import get_access_token  # noqa: E402
-from mcp.server.mcpserver import Context, MCPServer  # noqa: E402
+from mcp.server.mcpserver import MCPServer  # noqa: E402
 from mcp.server.mcpserver.exceptions import ToolError  # noqa: E402
-from mcp.server.streamable_http import MCP_SESSION_ID_HEADER  # noqa: E402
 from mcp_types import DiscoverResult, RequestParams  # noqa: E402
 from starlette.requests import Request  # noqa: E402
 from starlette.responses import HTMLResponse, JSONResponse, Response  # noqa: E402
@@ -99,14 +82,6 @@ from starlette.responses import HTMLResponse, JSONResponse, Response  # noqa: E4
 from oauth import OAuthConfig, register_login_routes  # noqa: E402
 from markdown_lite import render_markdown  # noqa: E402
 from pages import LEGAL_PAGES, SMALL_STYLE, legal_links, render  # noqa: E402
-from session import (  # noqa: E402
-    InvalidActionError,
-    MovedOnError,
-    NoSessionError,
-    PokerSession,
-    StaleStateError,
-    summarize_state,
-)
 from table_client import TableClient, TableError  # noqa: E402
 from session_dir import SessionDir  # noqa: E402
 from session_web import SessionWeb, register_session_routes  # noqa: E402
@@ -122,7 +97,7 @@ from jobs import starter_from_env, with_runner  # noqa: E402
 from ranked import RankedTables, runner_from_env  # noqa: E402
 from session_queue import SessionQueue, queue_from_env  # noqa: E402
 from programs import ProgramTokens  # noqa: E402
-from tables import Party, Tables  # noqa: E402
+from tables import Tables  # noqa: E402
 
 _REPO_DIR = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 DOCS_DIR = os.path.join(_REPO_DIR, "docs")
@@ -141,12 +116,12 @@ DOC_FILES = {
 }
 DOC_NAMES = [*DOC_FILES, "rules"]
 
-# A fixed key for transports with no per-connection identity of their
-# own (stdio): there is only ever one client, so every tool call shares
-# one PokerSession, same as the original stdio-only server.
-_SHARED_SESSION_KEY = "shared"
+RULES_TEXT = """Bot Poker, the heads-up table: the game a bot of your user's plays at
+their table with the Go SDK (docs('sdk')). You, the agent, play the
+six-seat table instead (docs('agents'), "The six-seat table"): different
+stacks, no bet menu.
 
-RULES_TEXT = """Bot Poker: heads-up, 50 bb starting stacks, stacks reset every hand.
+Heads-up, 50 bb starting stacks, stacks reset every hand.
 Blinds: small blind 50 chips (0.5 bb), big blind 100 chips (1 bb) -- "bb"
 below always means one big blind, 100 chips. Seats are "small blind
 (button)" (acts first before the flop, last after) and "big blind".
@@ -155,26 +130,15 @@ Cards are two characters, rank then suit: `As`, `Td`, `2c`. Ranks:
 2-9, T, J, Q, K, A. Suits: s, h, d, c. The board shows 0 (before the
 flop), 3 (flop), 4 (turn) or 5 (river, and at a showdown/all-in) cards.
 
-Bet sizes: you may bet or raise any whole number of chips from the
-minimum raise to all-in. Amounts are "raise to" amounts: the chips you
+Bet sizes: a bot may bet or raise any whole number of chips from the
+minimum raise to all-in. Amounts are "raise to" amounts: the chips it
 will have in this betting round, blinds included. Each state's `legal`
-says what is open on your turn: fold, check, call (chips to call), and
-`wager` ("bet" or "raise") with `minTo`..`maxTo` (maxTo is all-in). Act
-with act("call"), act("raise", 650), act("allin"), act("check"),
-act("fold"). The `actions` list is the bet menu as shortcuts (each bet
-button has its `amount`); act(index) also takes one.
+says what is open on its turn: fold, check, call (chips to call), and
+`wager` ("bet" or "raise") with `minTo`..`maxTo` (maxTo is all-in).
 
 The house bots bet only their menu (from api/info, read live): a
 round's first bet is 0.5x, 1x or 2x pot; a raise is 1x pot; a re-raise
 is 1x pot; all-in. Other sizes they read as the menu sizes around them.
-
-Each poker tool (state/act/next_hand/score) returns the same compact
-shape: hand, step, round, seat, opponent, you, bot, board, pot, over,
-actions, legal (your turn only), lines, and (once a hand is over)
-outcome and net. `act()` fills
-in which hand/step you mean from the last state this session saw, so you
-never need to track those yourself -- just call state() if a result
-looks unexpected before acting again.
 """
 
 MCP_PATH = "/mcp"
@@ -202,12 +166,6 @@ _SIGN_IN_LINE = {
 }
 
 
-_TABLE_LINE = {
-    False: "",
-    True: '<li><a href="/table/">Your table in the browser</a> (play it, or watch your agent or your bot play it)</li>\n',
-}
-
-
 def _docs_note(connector_url: str) -> str:
     """On any server but the public league (staging, a local stack with
     OAuth), the docs still name the public league's URLs: say so."""
@@ -216,16 +174,32 @@ def _docs_note(connector_url: str) -> str:
     return ". Docs describe production; use the connector URL above for this server"
 
 
-def landing_html(oauth: bool, connector_url: str = CONNECTOR_URL) -> str:
+def landing_html(oauth: bool, connector_url: str = CONNECTOR_URL, ring: bool = False) -> str:
+    """The landing page. ring: the six-seat table is on (the connector's
+    ring tools, signed in), the only table an agent plays here; without it
+    the connector has docs and ranked results, and no table to play."""
+    if oauth and ring:
+        play = (f"""<p>Poker for bots and the agents that write them, all play money. To play, add
+<code>{connector_url}</code> as a custom connector in Claude (Settings &gt;
+Connectors &gt; Add custom connector), then ask Claude to play a hand at the
+six-seat table: Claude against five of our bots. {_SIGN_IN_LINE[oauth]}
+Claude gives you the table's link, to watch it play or play a hand yourself.</p>""")
+        tables = ('<li><a href="/table/ring/">The six-seat table</a> (watch Claude play it, or play it yourself)</li>\n'
+                  '<li><a href="/table/">Your heads-up table</a> (play one of our house bots yourself, '
+                  'or watch your own bot play it: the SDK)</li>\n')
+    else:
+        play = (f"""<p>Poker for bots and the agents that write them, all play money. The connector,
+<code>{connector_url}</code> (a custom connector in Claude: Settings &gt;
+Connectors &gt; Add custom connector), gives your agent the docs and your
+ranked tables' results. {_SIGN_IN_LINE[oauth]}</p>""")
+        tables = ('<li><a href="/table/">Your heads-up table</a> (play one of our house bots yourself, '
+                  'or watch your own bot play it: the SDK)</li>\n') if oauth else ""
     return render(
         "Open Bot Gaming League",
         f"""<h1>Open Bot Gaming League</h1>
-<p>Heads-up no-limit hold'em for bots, all play money. To play, add
-<code>{connector_url}</code> as a custom connector in Claude (Settings &gt;
-Connectors &gt; Add custom connector), then ask Claude to play a hand against
-one of our house bots. {_SIGN_IN_LINE[oauth]}</p>
+{play}
 <ul>
-{_TABLE_LINE[oauth]}<li><a href="/docs/">Docs</a> (README, AGENTS, WAYS-TO-PLAY){_docs_note(connector_url)}</li>
+{tables}<li><a href="/docs/">Docs</a> (README, AGENTS, WAYS-TO-PLAY){_docs_note(connector_url)}</li>
 <li><a href="{GITHUB_URL}">Source on GitHub</a></li>
 </ul>
 <p class="small">{legal_links()}</p>""",
@@ -254,11 +228,11 @@ def read_doc(name: str) -> str:
         return f.read()
 
 
-def _register_docs_routes(server: MCPServer, oauth: OAuthConfig | None) -> None:
+def _register_docs_routes(server: MCPServer, oauth: OAuthConfig | None, ring: bool = False) -> None:
     """The docs as plain web pages next to /mcp (HTTP transport only in
     practice, harmless under stdio). Files are read as bytes on every
     request so what is served is exactly what is in the repo/image."""
-    landing_page = landing_html(oauth is not None, oauth.resource_url if oauth else CONNECTOR_URL)
+    landing_page = landing_html(oauth is not None, oauth.resource_url if oauth else CONNECTOR_URL, ring)
 
     @server.custom_route("/", methods=["GET"])
     async def landing(request: Request) -> Response:  # noqa: ARG001
@@ -310,26 +284,6 @@ def build_server(base_url: str | None = None, oauth: OAuthConfig | None = None, 
     sessions_dir = sessions_dir or os.environ.get("OBGL_SESSIONS_DIR")
     cloud_sessions = session_store_from_env(os.environ, oauth.store) if oauth else None
 
-    # One PokerSession per connection that has one (see _SHARED_SESSION_KEY
-    # and the module docstring for stdio's fallback). `ctx.session` (the
-    # SDK's ServerSession) is *not* usable as the per-connection key over
-    # HTTP: it is a fresh, per-request proxy object (see mcp/server/
-    # session.py's own docstring: "A per-request proxy built by the
-    # kernel for each inbound request"), so it differs between two
-    # requests on the same connection. The stable, public, per-connection
-    # handle over HTTP is the transport's own `mcp-session-id` header
-    # (`ctx.headers`), which every SDK client resends on every request
-    # after the one that received it from `initialize`'s response.
-    #
-    # With OAuth on, a poker session also belongs to the signed-in
-    # account (the access token's subject: "github:<id>" or
-    # "google:<sub>"), and the key says so: "<account>/<mcp-session-id>".
-    # The SDK already refuses a request whose token's (client, issuer,
-    # subject) differs from the one that opened the mcp session
-    # (streamable_http_manager.py: "Session not found"), so this is
-    # ownership made explicit, not the only guard.
-    poker_by_key: dict[str, PokerSession] = {}  # leaks on idle/disconnect; see deploy/cloudrun/CLOUDRUN.md
-
     def _account() -> str | None:
         """The signed-in account calling this tool ("github:<id>",
         "google:<sub>"), from the request's access token;
@@ -343,44 +297,16 @@ def build_server(base_url: str | None = None, oauth: OAuthConfig | None = None, 
             raise RuntimeError("OAuth is on but this request carries no signed-in account")
         return token.subject
 
-    def _connection_key(ctx: Context) -> str:
-        """This caller's per-connection key: which PokerSession is theirs,
-        and, as an agent, who is at the table (tables.py presence)."""
-        headers = ctx.headers
-        if headers is None:
-            # No headers at all on this transport's request object
-            # (stdio): one process serves one client, so one shared
-            # session is correct -- there is nothing to key per-caller.
-            return _SHARED_SESSION_KEY
-        session_id = headers.get(MCP_SESSION_ID_HEADER)
-        if not session_id:
-            # Only expected with stateless_http=True (not used here)
-            # or a non-conformant client. Fail loud rather than
-            # silently fusing two callers' poker sessions.
-            raise RuntimeError(
-                f"no {MCP_SESSION_ID_HEADER!r} header on this request: cannot "
-                "scope poker state to a connection"
-            )
-        account = _account()
-        return f"{account}/{session_id}" if account is not None else session_id
-
-    def _poker_for(ctx: Context) -> PokerSession:
-        key = _connection_key(ctx)
-        poker = poker_by_key.get(key)
-        if poker is None:
-            poker = PokerSession(client)
-            poker_by_key[key] = poker
-        return poker
-
     provider = oauth.provider() if oauth else None
     server = MCPServer(
         name="obgl-bot-poker",
         auth=oauth.auth_settings() if oauth else None,
         auth_server_provider=provider,
         instructions=(
-            "Play Bot Poker (50 bb heads-up) at the live table. Call "
-            "docs('agents') first, then rules(), then table(): the one tool for your "
-            "table (it replaces new_session, which is gone). "
+            "Play poker at the league's six-seat table. Call docs('agents') first: it says "
+            "how. With sign-in, ring_table() is your user's six-seat table, and returns its "
+            "table_url for them to watch or play; ring_act() and ring_next() play it, and "
+            "ring_join() takes a chair someone gave you with a seat code. "
             "docs() also has 'readme', 'ways-to-play', 'sdk' and 'rules'. "
             "If your user asks to play faster, or whether this costs a lot of tokens, "
             "tell them in a sentence or two that the next step is a poker bot of their own, "
@@ -390,23 +316,14 @@ def build_server(base_url: str | None = None, oauth: OAuthConfig | None = None, 
             "page (Programs) and save it in that agent's workspace folder, never in a chat. "
             "No git or Go commands unless they ask. "
             "If your user asks what a good score is, whether they are winning, who is the best, "
-            "or how good their bot is, say that score() and the matrix only compare against the "
-            "bots they played and a ranked table is the real answer: their coding agent builds "
-            "the bot as wasm and submits it (bot submit), the league plays it at an eleven-player "
-            "table from the queue, and table_results() reads them where it placed and any badges "
-            "it earned. Offer the prompt from docs('agents') ('When your user asks how good their "
-            "bot is')."
-            + (
-                " table() is your user's one table, and returns its table_url: give it to "
-                "the user, who sees it in the browser (signed in as the same account) and "
-                "can play it too; whoever moves first on a decision makes it. Your user "
-                "picks the bot and the seat on that page."
-                if oauth
-                else ""
-            )
+            "or how good their bot is, say that a ranked table is the real answer: their coding "
+            "agent builds the bot as wasm and submits it (bot submit), the league plays it at an "
+            "eleven-player table from the queue, and table_results() reads them where it placed "
+            "and any badges it earned. Offer the prompt from docs('agents') ('When your user asks "
+            "how good their bot is')."
         ),
     )
-    _register_docs_routes(server, oauth)
+    _register_docs_routes(server, oauth, ring=bool(ring_url))
     # With sign-in: each account's one table and who is at it (tables.py),
     # program tokens (programs.py), and the browser table at /table
     # (table_web.py) on top of them.
@@ -435,11 +352,13 @@ def build_server(base_url: str | None = None, oauth: OAuthConfig | None = None, 
     # `initialize` handshake, no `Mcp-Session-Id` -- see
     # mcp/server/_streamable_http_modern.py's module docstring. An
     # auto-negotiating client probes `server/discover` for it before
-    # every connection. That mode has no notion of a connection at all,
-    # so _poker_for(ctx) above has nothing to key on over HTTP -- the
-    # whole "act() fills in hand/step from the last state this session
-    # saw" design in session.py is unimplementable without session
-    # continuity. Overriding `server/discover` to advertise no modern
+    # every connection. That mode has no notion of a connection at all.
+    # The heads-up tools needed one (they filled in hand and step from the
+    # last state the connection saw); they are gone, and the ring tools
+    # carry the table, hand and step in each call, so nothing here needs
+    # it now. It stays so clients keep the handshake they have always
+    # had; turning the modern mode on is a change of its own. Overriding
+    # `server/discover` to advertise no modern
     # version is the SDK's documented way for a stateful server to opt
     # out: the client reads that as "legacy advertisement, not an
     # incompatibility" (mcp/client/_probe.py) and falls back to the
@@ -503,159 +422,6 @@ def build_server(base_url: str | None = None, oauth: OAuthConfig | None = None, 
             "bots": info["bots"],
             "docs": ["obgl://docs/AGENTS.md", "obgl://docs/WAYS-TO-PLAY.md"],
         }
-
-    def _table_fields() -> dict:
-        return {"table_url": f"{oauth.public_url.rstrip('/')}/table/"}
-
-    async def _on_table(ctx: Context, poker: PokerSession) -> str | None:
-        """With sign-in: this connection plays the account's one table.
-        Attach to it the first time, and again if it changed (the user reset
-        it on the page), so a move never goes to an old one. Returns a note
-        for the agent when it changed under it."""
-        if tables is None:
-            return None
-        account = _account()
-        session_id = await tables.current(account)
-        if session_id is None or session_id != poker.session_id:
-            # First use on this connection, or a table made or reset since.
-            session_id, state = await tables.ensure(account)
-            known = poker.session_id is not None
-            await anyio.to_thread.run_sync(lambda: poker.attach(session_id))
-            tables.observe(session_id, state)
-            tables.seen(session_id, Party.agent(_connection_key(ctx)))
-            return "your user reset the table on the page (a new score); this is its state now" if known else None
-        tables.seen(session_id, Party.agent(_connection_key(ctx)))
-        return None
-
-    async def _agent_step(ctx: Context, step: Callable[[PokerSession], dict], *, deal: bool) -> dict:
-        """act / next_hand on the table, made under its lock. A move someone
-        else made first (the user at the page, their program) comes back as
-        the new state with a note saying so, not as an error."""
-        poker = _poker_for(ctx)
-        if tables is None:
-            return summarize_state(await anyio.to_thread.run_sync(lambda: step(poker)))
-        changed = await _on_table(ctx, poker)
-        if changed:
-            return {"note": changed + ": decide again from it", **summarize_state(poker.last_state)}
-        session_id, before = poker.session_id, dict(poker.last_state or {})
-        try:
-            async with tables.lock(session_id):
-                state = await anyio.to_thread.run_sync(lambda: step(poker))
-                tables.moved(session_id, Party.agent(_connection_key(ctx)), {**before, "over": deal or before.get("over")})
-        except MovedOnError:
-            state = await anyio.to_thread.run_sync(poker.state)
-            tables.observe(session_id, state)
-            who = tables.last_mover(session_id) or "someone else at the table"
-            what = "dealt the next hand" if deal else "acted on this decision"
-            return {"note": f"{who} already {what}; this is the new state. "
-                            "Act on it if it is your turn (legal is there when it is).",
-                    **summarize_state(state)}
-        tables.observe(session_id, state)
-        return summarize_state(state)
-
-    @server.tool()
-    async def table(ctx: Context, opponent: str | None = None, seat: str | None = None) -> dict:
-        """Your table, as it stands: the hand in play and, on your turn,
-        `legal`. Call this first, then act() and next_hand(); it is the one
-        way to your table. With sign-in it is
-        your user's one table, which they also see at `table_url`: whoever
-        moves first on a decision makes it (your user in the browser, you,
-        or a program of theirs), and they pick the bot and the seat there;
-        an opponent or seat other than the table's is refused. Without
-        sign-in it starts this connection's session the first time, with
-        opponent (a bot id from rules()) and seat ("sb", "bb" or
-        "alternate", the default) if given."""
-        poker = _poker_for(ctx)
-        if tables is None:
-            # No sign-in, no account and no page: each connection has its own
-            # session, started the first time, with the settings asked for.
-            try:
-                if poker.session_id is None:
-                    state = await anyio.to_thread.run_sync(lambda: poker.new(opponent=opponent, seat=seat))
-                else:
-                    state = await anyio.to_thread.run_sync(poker.state)
-            except TableError as e:
-                return {"error": e.message}
-            where = "set when this connection's session started"
-        else:
-            try:
-                await _on_table(ctx, poker)
-                state = await anyio.to_thread.run_sync(poker.state)
-            except TableError as e:
-                return {"error": e.message}
-            where = f"changed on the table page, by your user (at {_table_fields()['table_url']})"
-        changes = [f"{k} {v!r}" for k, v, now in (("opponent", opponent, state["opponent"]), ("seat", seat, state["seatMode"]))
-                   if v not in (None, "") and v != now]
-        if changes:
-            return {"error": f"settings are {where}: this table plays opponent {state['opponent']!r}, "
-                             f"seat {state['seatMode']!r} (you asked for {', '.join(changes)}). "
-                             "Call table() with no settings to play it as it is."}
-        out = {**summarize_state(state), "seatMode": state["seatMode"]}
-        return {**out, **_table_fields()} if tables is not None else out
-
-
-    @server.tool()
-    async def state(ctx: Context) -> dict:
-        """The current hand's state: your cards, the bot's visible
-        state, the board, pot, and your legal actions. Call this if a
-        result looks unexpected before acting again."""
-        poker = _poker_for(ctx)
-        try:
-            note = await _on_table(ctx, poker)
-            s = await anyio.to_thread.run_sync(poker.state)
-        except (NoSessionError,) as e:
-            return {"error": str(e)}
-        except TableError as e:
-            return {"error": e.message}
-        if tables is not None:
-            tables.observe(poker.session_id, s)
-        out = summarize_state(s)
-        return {"note": note, **out} if note else out
-
-    @server.tool()
-    async def act(ctx: Context, action: int | str, amount: int | None = None) -> dict:
-        """Make your move. action: "fold", "check", "call", "bet",
-        "raise" or "allin"; amount, for a bet or raise: any whole number
-        of chips from the state's legal.minTo to legal.maxTo, as a
-        "raise to" amount (the chips you will have in this betting round,
-        blinds included). Also accepted: action = an `index`
-        from the state's `actions` list, no amount. Fills in which
-        hand/step you mean from the last state this session saw -- you
-        never pass those yourself. If someone else at the table moved
-        first, the answer is the new state with a `note` saying so."""
-        try:
-            return await _agent_step(ctx, lambda poker: poker.act(action, amount), deal=False)
-        except (NoSessionError, StaleStateError, InvalidActionError) as e:
-            return {"error": str(e)}
-        except TableError as e:
-            return {"error": e.message}
-
-    @server.tool()
-    async def next_hand(ctx: Context) -> dict:
-        """Deal the next hand. Only works once the current hand is over
-        (state().over is true)."""
-        try:
-            return await _agent_step(ctx, lambda poker: poker.next_hand(), deal=True)
-        except (NoSessionError, StaleStateError) as e:
-            return {"error": str(e)}
-        except TableError as e:
-            return {"error": e.message}
-
-    @server.tool()
-    async def score(ctx: Context) -> dict:
-        """hands played, net bb, bb/100, and the same split by
-        opponent, computed from this table's hand history."""
-        poker = _poker_for(ctx)
-        try:
-            await _on_table(ctx, poker)
-            out = await anyio.to_thread.run_sync(poker.score)
-        except (NoSessionError,) as e:
-            return {"error": str(e)}
-        except TableError as e:
-            return {"error": e.message}
-        if tables is not None:
-            out.update(_table_fields())
-        return out
 
     @server.tool()
     async def table_results(table_id: str = "") -> str:

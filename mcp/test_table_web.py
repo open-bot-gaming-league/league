@@ -43,19 +43,6 @@ def _table_up() -> bool:
 needs_table = pytest.mark.skipif(not _table_up(), reason="live table not reachable at localhost:9777")
 
 
-def _payload(result):
-    assert not result.is_error, result.content
-    if result.structured_content is not None:
-        return result.structured_content
-    return json.loads(result.content[0].text)
-
-
-def _pick(state):
-    """Check or call if offered, so a hand goes on; else the first action."""
-    kinds = {a["kind"]: a["index"] for a in state["actions"]}
-    return kinds.get("check", kinds.get("call", state["actions"][0]["index"]))
-
-
 async def _to_a_decision(get_state, act, deal):
     """From a state, check/call (act) and deal until a decision is pending."""
     s = get_state
@@ -102,21 +89,17 @@ class Page:
         return await _to_a_decision(await self.state(), act, deal)
 
 
-async def _agent_decision(mcp):
-    s = _payload(await mcp.call_tool("table", {}))
-
-    async def act(s):
-        return _payload(await mcp.call_tool("act", {"action": _move(s)["kind"]}))
-
-    async def deal(s):
-        return _payload(await mcp.call_tool("next_hand", {}))
-
-    return await _to_a_decision(s, act, deal)
+async def _program(browser, http, label="my bot"):
+    """A program at the account's table: a token made on the page, sent by
+    the program itself."""
+    r = await Page(browser).post("token", {"label": label})
+    assert r.status_code == 200, r.text
+    return Page(http, {"Authorization": f"Bearer {r.json()['token']}"})
 
 
 @pytest.mark.asyncio
 @needs_table
-async def test_one_table_for_the_browser_and_every_agent_connection(site):
+async def test_one_table_for_the_browser_and_no_heads_up_tools_for_the_agent(site):
     async with site.browser(USER_A) as browser:
         page = await browser.get("/table/")
         assert page.status_code == 200 and '<base href="/table/">' in page.text
@@ -131,15 +114,10 @@ async def test_one_table_for_the_browser_and_every_agent_connection(site):
         assert first["session"] and "presence" in first and "control" not in first
         assert (await p.state())["session"] == first["session"]  # ... and kept
         assert (await p.state(session=first["session"]))["session"] == first["session"]
-        token = await site.agent_token(USER_A)
-        async with ot.mcp_client(f"{site.base}/mcp", token) as one, ot.mcp_client(f"{site.base}/mcp", token) as two:
-            t1, t2 = _payload(await one.call_tool("table", {})), _payload(await two.call_tool("table", {}))
-            assert t1["session"] == t2["session"] == first["session"]
-            assert t1["table_url"] == f"{site.base}/table/" and t1["seatMode"] == first["seatMode"]
-            # table() is the one way: the old name is gone.
-            tools = {t.name for t in (await one.list_tools()).tools}
-            assert "table" in tools and "new_session" not in tools
-            assert _payload(await one.call_tool("score", {}))["table_url"] == t1["table_url"]
+        # The agent plays the six-seat table: none of the heads-up play tools are offered.
+        async with ot.mcp_client(f"{site.base}/mcp", await site.agent_token(USER_A)) as mcp:
+            tools = {t.name for t in (await mcp.list_tools()).tools}
+            assert not tools & {"table", "state", "act", "next_hand", "score", "new_session"}, tools
         # A request from another origin is refused, signed in or not.
         r = await browser.post("/table/api/act", json={}, headers={"Origin": "https://evil.example"})
         assert r.status_code == 403
@@ -157,45 +135,37 @@ async def test_one_table_for_the_browser_and_every_agent_connection(site):
 @pytest.mark.asyncio
 @needs_table
 async def test_whoever_moves_first_makes_the_decision(site):
-    async with site.browser(USER_A) as browser, ot.mcp_client(f"{site.base}/mcp", await site.agent_token(USER_A)) as mcp:
-        p = Page(browser)
-        s = await _agent_decision(mcp)
-        # The browser makes the agent's pending decision first ...
+    async with site.browser(USER_A) as browser, httpx2.AsyncClient(base_url=site.base, timeout=30) as http:
+        p, prog = Page(browser), await _program(browser, http)
+        s = await prog.decision()
+        # The browser makes the program's pending decision first ...
         r = await p.post("act", {"hand": s["hand"], "step": s["step"], **_move(s)})
         assert r.status_code == 200, r.text
-        b = r.json()
-        assert b["presence"]["last"]["name"] == "you"
-        # ... so the agent's move for it is not made, and it is told so in words, with the new state.
-        after = _payload(await mcp.call_tool("act", {"action": _move(s)["kind"]}))
-        assert "error" not in after, after
-        assert after["note"].startswith("you already acted on this decision"), after["note"]
-        assert (after["hand"], after["step"]) == (b["hand"], b["step"])
-        # Second to move, the browser gets the table's 409; the page reloads the state.
-        s = await _agent_decision(mcp)
-        moved = _payload(await mcp.call_tool("act", {"action": _move(s)["kind"]}))
-        assert "error" not in moved and "note" not in moved, moved
+        assert r.json()["presence"]["last"]["name"] == "you"
+        # ... so the program's move for it is the table's 409, and it reads the state again.
+        r = await prog.post("act", {"hand": s["hand"], "step": s["step"], **_move(s)})
+        assert r.status_code == 409, r.text
+        # Second to move, the browser gets the 409 the same way.
+        s = await prog.decision()
+        r = await prog.post("act", {"hand": s["hand"], "step": s["step"], **_move(s)})
+        assert r.status_code == 200, r.text
         r = await p.post("act", {"hand": s["hand"], "step": s["step"], **_move(s)})
         assert r.status_code == 409
-        assert (await p.state())["presence"]["last"]["name"] == "your agent"
+        assert (await p.state())["presence"]["last"]["name"] == "your program \u201cmy bot\u201d"
 
 
 @pytest.mark.asyncio
 @needs_table
-async def test_settings_are_the_pages_and_reset_is_the_pages(site):
-    async with site.browser(USER_A) as browser, ot.mcp_client(f"{site.base}/mcp", await site.agent_token(USER_A)) as mcp:
+async def test_reset_is_the_pages(site):
+    async with site.browser(USER_A) as browser:
         p = Page(browser)
         s = await p.state()
-        refused = _payload(await mcp.call_tool("table", {"opponent": "ox" if s["opponent"] != "ox" else "turtle"}))
-        assert "settings are changed on the table page" in refused["error"], refused
-        same = _payload(await mcp.call_tool("table", {"opponent": s["opponent"], "seat": s["seatMode"]}))
-        assert same["session"] == s["session"]  # asking for what it already is: fine
-        # The page resets: a new table, the score from zero; the agent is told when it next looks.
+        # The page resets: a new table, the score from zero.
         r = await p.post("new", {"seat": "bb", "opponent": s["opponent"]})
         assert r.status_code == 200, r.text
         fresh = r.json()
         assert fresh["session"] != s["session"] and fresh["seatMode"] == "bb" and fresh["hand"] == 1
-        looked = _payload(await mcp.call_tool("state", {}))
-        assert looked["session"] == fresh["session"] and "reset the table" in looked["note"]
+        assert (await p.state())["session"] == fresh["session"]
         assert (await p.get("state", session=s["session"])).status_code == 404  # the old one is nobody's table now
 
 
@@ -314,22 +284,26 @@ async def test_one_program_token_an_account_regenerated_or_revoked(site):
 @pytest.mark.asyncio
 @needs_table
 async def test_a_page_behind_a_finished_hand_is_shown_its_end(site):
-    async with site.browser(USER_A) as browser, ot.mcp_client(f"{site.base}/mcp", await site.agent_token(USER_A)) as mcp:
-        p = Page(browser)
-        s = await _agent_decision(mcp)
+    async with site.browser(USER_A) as browser, httpx2.AsyncClient(base_url=site.base, timeout=30) as http:
+        p, prog = Page(browser), await _program(browser, http)
+        s = await prog.decision()
         hand = s["hand"]
         while not s["over"]:
-            s = _payload(await mcp.call_tool("act", {"action": _move(s)["kind"]}))
+            r = await prog.post("act", {"hand": s["hand"], "step": s["step"], **_move(s)})
+            assert r.status_code == 200, r.text
+            s = r.json()
         final = s
         final_events = (await p.state())["finished"]["events"]
-        s = _payload(await mcp.call_tool("next_hand", {}))
+        r = await prog.post("next", {"hand": hand})
+        assert r.status_code == 200, r.text
+        s = r.json()
         # The page last saw `hand` unfinished: it gets that hand's end first ...
         w = await p.state(brief="1", hand=hand, over="0")
         assert w["catchUp"] and w["hand"] == hand and w["over"] and w["net"] == final["net"]
         # ... then, having shown it, the hand in play, with the history to fill in.
         w = await p.state(brief="1", hand=hand, over="1")
         assert "catchUp" not in w and w["hand"] == s["hand"] and hand in [h["number"] for h in w["history"]]
-        assert w["presence"]["hands"][str(hand)] == ["your agent"]
+        assert w["presence"]["hands"][str(hand)] == ["your program \u201cmy bot\u201d"]
         # Nothing new: no history resent.
         assert "history" not in await p.state(brief="1", hand=s["hand"])
         # A page replaying: the hands after the one it has, each with its moves.

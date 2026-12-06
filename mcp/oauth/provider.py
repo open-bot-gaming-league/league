@@ -21,7 +21,7 @@ expiry), /revoke. What is ours:
 - Codes, access and refresh tokens are opaque random strings we mint and
   file in the store by their sha256. Access tokens carry the account id
   as `subject`, so the SDK binds each MCP session to the account that
-  opened it, and tools see who is calling (server.py `_poker_for`).
+  opened it, and tools see who is calling (server.py `_account`).
 
 Lifetimes: pending sign-in 10 min, code 5 min, access token 1 h,
 refresh token 30 days, rotated (both tokens) on every refresh.

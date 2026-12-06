@@ -5,8 +5,8 @@ across a server restart. Every test runs with the file store, and again
 with Firestore when FIRESTORE_EMULATOR_HOST names an emulator
 (test_oauth_store.py says how to start one).
 
-The table-touching tests (table + act) skips itself if the live
-table at localhost:9777/poker/ is not reachable; the rest need no table.
+The table-touching test skips itself if the live table at
+localhost:9777/poker/ is not reachable; the rest need no table.
 
     python -m pytest mcp/test_oauth_http.py -q
 """
@@ -23,7 +23,6 @@ import pytest
 
 import oauth_testing as ot
 from conftest import USER_A, USER_B, league_app
-from oauth.provider import LeagueOAuthProvider
 from oauth.store import FileStore, FirestoreStore
 from table_client import TableClient
 from tables import Tables
@@ -106,45 +105,25 @@ async def test_sign_in_then_tools(oauth_server):
 
 @pytest.mark.asyncio
 @pytest.mark.skipif(not _table_up(), reason="live table not reachable at localhost:9777")
-async def test_signed_in_agent_plays_a_hand(oauth_server):
-    base, start, _ = oauth_server
-    with start():
-        _, tok = await ot.sign_in_tokens(base)
-        async with ot.mcp_client(f"{base}/mcp", tok["access_token"]) as mcp:
-            state = _payload(await mcp.call_tool("table", {}))
-            assert state["hand"] == 1, state
-            for _ in range(50):
-                if state.get("over"):
-                    break
-                kinds = {a["kind"]: a["index"] for a in state["actions"]}
-                pick = kinds.get("check", kinds.get("call", state["actions"][0]["index"]))
-                state = _payload(await mcp.call_tool("act", {"action": pick}))
-                assert "error" not in state, state
-            assert state["over"]
-            assert _payload(await mcp.call_tool("score", {}))["hands"] == 1
-
-
-@pytest.mark.asyncio
-@pytest.mark.skipif(not _table_up(), reason="live table not reachable at localhost:9777")
 async def test_each_accounts_table_is_recorded_durably(oauth_server, open_store):
-    """The table an agent plays over MCP is its account's, recorded in the
-    OAuth store, so it outlives the server process; each account has its
-    own."""
+    """The table a signed-in browser plays is its account's, recorded in
+    the OAuth store, so it outlives the server process; each account has
+    its own."""
     base, start, fake = oauth_server
     sessions = {}
     with start():
         for who, user in (("a", USER_A), ("b", USER_B)):
             fake.userinfo = user
-            _, tok = await ot.sign_in_tokens(base)
-            async with ot.mcp_client(f"{base}/mcp", tok["access_token"]) as mcp:
-                sessions[who] = (tok["access_token"], _payload(await mcp.call_tool("table", {}))["session"])
+            async with httpx2.AsyncClient(timeout=30) as http:
+                await ot.table_sign_in(http, base)
+                r = await http.get(f"{base}/table/api/state")
+                assert r.status_code == 200, r.text
+                sessions[who] = r.json()["session"]
     # The server is gone; read the store a restarted one would.
     store = open_store()
-    provider = LeagueOAuthProvider(store, issuer_url=base, resource_url=f"{base}/mcp")
     tables = Tables(store, TableClient())
-    owner = {who: (await provider.load_access_token(tok)).subject for who, (tok, _) in sessions.items()}
-    assert owner == {"a": "github:1001", "b": "github:2002"}
-    sid_a, sid_b = sessions["a"][1], sessions["b"][1]
+    owner = {"a": "github:1001", "b": "github:2002"}
+    sid_a, sid_b = sessions["a"], sessions["b"]
     assert sid_a != sid_b
     assert await tables.current(owner["a"]) == sid_a and await tables.current(owner["b"]) == sid_b
     assert (await store.get("table-sessions", sid_a))["owner"] == owner["a"]

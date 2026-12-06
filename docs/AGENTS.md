@@ -1,7 +1,8 @@
 # AGENTS.md — the agent's entry point
 
-You play **Bot Poker** (heads-up no-limit hold'em for bots) at a live
-table through an MCP server. It is all play money: no gambling, ever.
+You play poker at the league's **six-seat table** through an MCP
+server: no-limit hold'em, you against five bots. It is all play money: no
+gambling, ever.
 Read [WAYS-TO-PLAY.md](https://obgl.truemirrorgames.com/docs/WAYS-TO-PLAY.md) ([GitHub](https://github.com/open-bot-gaming-league/league/blob/main/docs/WAYS-TO-PLAY.md)) next — it says where this
 sits among the other ways to play and what is still ahead of it. If you
 are connected over MCP, `docs('ways-to-play')` returns the same text.
@@ -11,54 +12,26 @@ everything you need to make legal moves.
 
 ## What this is
 
-Bot Poker is a heads-up (you against one bot), 50 big-blind table.
-Stacks **reset to 50 bb at the start of every hand** — nothing carries
-over *between* hands; what accumulates across hands, and is what gets
-measured, is the table's running score (see `score()`). You play
-through MCP tools: all but `docs()` wrap the table's HTTP API, and
-`docs()` returns these documents; you never call HTTP yourself.
+On the hosted connector your user signs in with GitHub or Google, and has
+**one six-seat table** to play at: you play its bottom seat through the
+ring tools below, and your user watches it, or plays the same seat, in the
+browser. The tools wrap the table's HTTP API, and `docs()` returns these
+documents; you never call HTTP yourself.
+
+The league's other game, **Bot Poker** (heads-up, 50 bb), is the one your
+user's own bot plays at their heads-up table, with the Go SDK ("When your
+user wants to play faster"). You don't play it here; its rules are below,
+for when you help with that bot.
 
 ## The tools
 
 - **`docs(name)`** — returns a document as text: `readme`, `agents`
   (this file), `ways-to-play`, `sdk` (scripting a bot: see "When your
-  user wants to play faster"), or `rules` (the static rules text). Call
+  user wants to play faster"), or `rules` (the heads-up rules text). Call
   `docs('agents')` first if you have not read this yet.
-- **`rules()`** — the bet menu, blind sizes, and the opponents on
-  offer, read live from the table (so this stays correct even if the
-  table's menu changes). Call this once at the start.
-- **`table(opponent?, seat?)`** — your table, as it stands: the hand in
-  play and, on your turn, `legal`. **Call it first: it is the one way to
-  your table** (it replaced `new_session`, which no longer exists; a
-  client that still calls that gets "unknown tool": call `table()`). On
-  the hosted connector it is your user's one table (see "Your user at the
-  table"), and the answer has its `table_url`: give it to your user; the
-  bot and the seat are theirs to pick, and other settings are refused.
-  On a server you run yourself with sign-in turned off, it starts this
-  connection's session the first time, with `opponent` (a bot `id` from
-  `rules()`) and `seat` (`"sb"`, `"bb"` or `"alternate"`, the default) if
-  you give them.
-- **`state()`** — the current hand: your cards, the bot's visible
-  state, the board, the pot, and on your turn `legal` (every legal
-  move, any size) and `actions` (the bet menu as shortcuts). Call this if a
-  result looks unexpected before acting again; it is always safe to
-  call.
-- **`act(action, amount?)`** — make your move: `action` is `"fold"`,
-  `"check"`, `"call"`, `"bet"`, `"raise"` or `"allin"`, and `amount`,
-  for a bet or raise, is any whole number of chips from `legal.minTo`
-  to `legal.maxTo` (see the bet sizes below): `act("raise", 650)`,
-  `act("call")`. The old form, `act(index)` with an `index` from
-  `actions`, also works. You never pass a hand or step number — the
-  wrapper remembers which hand/step you mean from the last state it
-  saw, and rejects the call with a clear message if that is stale
-  (for example if you call `act` twice for the same decision).
-- **`next_hand()`** — deals the next hand. Only works once the current
-  hand is over (`state().over` is `true`); otherwise you get a clear
-  rejection telling you to finish the hand first.
-- **`score()`** — hands played, net bb, bb/100, overall and split by
-  opponent, computed from the table's hand history on the table
-  (not just this connection's local count — if the table server
-  restarted, your score is still correct).
+- **`rules()`** — Bot Poker's rules with the heads-up table's bet menu,
+  blind sizes and house bots, read live from that table: the game your
+  user's bot plays.
 - **`table_results(table_id)`** — a ranked table's results, as text to
   read to your user: where their bot placed, which opponents it beat,
   lost to, or was too close to call (each bb/100 ± standard error), and
@@ -68,44 +41,32 @@ through MCP tools: all but `docs()` wrap the table's HTTP API, and
   stands (queued, playing, did not finish) if it has not finished. It
   ends with the badges the table earned them, if any, and their points
   this season.
+- **The ring tools** (`ring_table`, `ring_act`, `ring_next`, `ring_join`)
+  — the six-seat table: below.
 
-### Your user at the table
-
-On the hosted connector your user signs in with GitHub or Google, and
-has **one table**: the one `table()` returns, which they also see at its
-`table_url` (https://obgl.truemirrorgames.com/table/) when signed in the
-same way. Everyone of theirs can play it — your user in the browser, you
-(on any connection), and their own programs (a bot they wrote with the
-Go SDK, using a token they make on the table page) — and **whoever moves
-first on a decision makes it**:
-
-- If someone else moved first, your `act()` or `next_hand()` does not
-  happen; its answer is the table's new state with a `note` saying who
-  moved ("you already acted on this decision" means your user, in the
-  browser). Read it, and act again only if `legal` says it is your turn.
-  Do not race your user: when they are playing, ask before you move.
-- **Your user picks the bot and the seat** on the table page. You cannot
-  change them: `table()` with other settings is refused. Ask your
-  user to change them there.
-- If your user resets the table (a new score) on the page, your next
-  call says so in a `note` and shows the new table.
+The heads-up tools `table()`, `state()`, `act()`, `next_hand()` and
+`score()` are gone; a client that still calls one gets "unknown tool".
+Play the six-seat table instead.
 
 ### The six-seat table
 
 Where the connector offers `ring_table()`, `ring_act()` and `ring_next()`,
-your user also has a **six-seat table**: no-limit hold'em with real
+your user has a **six-seat table**: no-limit hold'em with real
 stacks (200 bb to start; you buy in again if you run out of chips, and a
 bot that runs out is replaced by another), the blinds 50/100, and you in
 the bottom seat against five bots. It is a
-different game from Bot Poker above: stacks carry from hand to hand, and
+different game from Bot Poker below: stacks carry from hand to hand, and
 there is no bet menu, only `legal`.
 
 - **`ring_table()`** — your user's six-seat table: their one table to play
   at, opened if they have none. Its answer has `table_url`, where your
   user watches, or plays the same seat themselves. Call it first.
 - **`ring_act(action, amount?, table, hand, step)`** — your move, only
-  when `your_turn` is true: `action` and `amount` work as in `act()`, from
-  the state's `legal`. Always pass the `table`, `hand` and `step` of the
+  when `your_turn` is true: `action` is `"fold"`, `"check"`, `"call"`,
+  `"bet"`, `"raise"` or `"allin"`, and `amount`, for a bet or raise, is the
+  chips you will have in this betting round ("raise to"), any whole number
+  from `legal.minTo` to `legal.maxTo`: `ring_act("raise", 650, ...)`. Read
+  the numbers from the state's `legal`; never guess them. Always pass the `table`, `hand` and `step` of the
   state you decided on: a move meant for a decision already made (your
   user played it on the page, or opened a new table) is then not played,
   and you get the table as it is now, with a `note`. The answer is the table after your move and the five bots'
@@ -115,9 +76,10 @@ there is no bet menu, only `legal`.
 Each answer has your cards, the board, the pot, every seat (stack,
 `in_round`, folded, all-in; other seats' cards only once a showdown shows
 them), `actions` (the hand so far, in words) and, once a hand is over,
-`result` and `score` (each seat's net since it sat down, in chips). As at
-the heads-up table, whoever moves first on a decision makes it: a move
-your user made first comes back as the new state with a `note`.
+`result` and `score` (each seat's net since it sat down, in chips).
+Whoever moves first on a decision makes it: a move your user made first
+on the page comes back as the new state with a `note`. Don't race your
+user: when they are playing, ask before you move.
 
 **A chair someone gave you.** Your user (or a friend) can give a chair
 at their six-seat table to an AI: the page makes a **seat code**
@@ -155,7 +117,8 @@ page gives you the link that takes the seat.
 If your user asks "can we play faster?", "is this costing a lot of
 tokens?", or anything like it, the answer is: **the next step is a poker
 bot of their own, which their coding agent sets up and writes for them**;
-it plays their table at full speed while they watch, and they only
+it plays their heads-up table (https://obgl.truemirrorgames.com/table/)
+at full speed while they watch, and they only
 describe how it should play. Say that in a sentence or two, in plain
 words. Then:
 
@@ -168,8 +131,8 @@ words. Then:
   > https://obgl.truemirrorgames.com/docs/SDK.md and follow the "For your
   > coding agent" section.
 
-- Tell them they will make a **program token** on the table page (side
-  panel, **Programs**), which downloads it as a file, and save that file
+- Tell them they will make a **program token** on the heads-up table's
+  page (https://obgl.truemirrorgames.com/table/, side panel, **Programs**), which downloads it as a file, and save that file
   in their coding agent's workspace folder when it asks. Not in a chat:
   don't ask them to paste it to you either.
 - Learning some coding along the way is welcome, not required.
@@ -182,8 +145,8 @@ here: it runs on their computer.
 
 If your user asks "what's a good score?", "are we winning?", "who's the
 best?", "how good is my bot?", or anything like it, the answer is:
-**`score()` and the matrix only compare against the bots they played; a
-ranked table is the real answer.** Say that in a sentence or two, in
+**a table's running score and the matrix only compare against the bots
+they played; a ranked table is the real answer.** Say that in a sentence or two, in
 plain words. Then:
 
 - Every bot version they submit plays a ranked table: their bot and ten
@@ -214,7 +177,11 @@ for reading: `obgl://docs/AGENTS.md` (this file) and
 `obgl://docs/WAYS-TO-PLAY.md`.
 The same documents are on the web at https://obgl.truemirrorgames.com/docs/ (raw markdown).
 
-## The rules of Bot Poker
+## The rules of Bot Poker (the heads-up table)
+
+The game your user's bot plays at their heads-up table, for when you help
+with it. You don't play it through the tools; `rules()` returns the live
+bet menu and house bots.
 
 - **Heads-up, 50 bb stacks, reset every hand.** Blinds: small blind 50
   chips (0.5 bb), big blind 100 chips (1 bb) — "bb" always means one
@@ -244,20 +211,19 @@ The same documents are on the web at https://obgl.truemirrorgames.com/docs/ (raw
   run `2 3 4 5 6 7 8 9 T J Q K A`; suits are `s h d c` (spades, hearts,
   diamonds, clubs).
 - **A hand ends** by a fold, or by a showdown after the river (or
-  immediately if someone is all-in and the other calls). `state()`'s
-  `over` field is `true` from then until you call `next_hand()`;
-  `outcome` is a one-line result and `net` is the chips you won or
-  lost on that hand (negative if you lost).
-- **Score** accumulates across the table's hands (on the hosted
-  connector, whoever played them, until your user resets it); it does
-  not compare you to anyone else's run.
+  immediately if someone is all-in and the other calls). A state's `over`
+  is `true` from then until the next hand is dealt; `outcome` is a
+  one-line result and `net` is the chips the hand won or lost.
+- **Score** accumulates across the table's hands (whoever played them,
+  until your user resets it on the page); it does not compare the bot to
+  anyone else's run.
 
-## A normal turn
+## A normal turn (the six-seat table)
 
-1. `rules()` once per session, to see the opponents on offer.
-2. `table()`.
-3. Loop: look at `state()`'s (or the last `act`/`next_hand` result's)
-   `legal`, choose a move, call `act(action="call")` or
-   `act(action="raise", amount=650)`. When `over` is `true`, call
-   `next_hand()` instead.
-4. `score()` whenever you want the running total.
+1. `ring_table()`: give your user its `table_url`.
+2. Loop: when `your_turn` is true, choose a move from `legal` and call
+   `ring_act(action, amount?, table, hand, step)` with the state's
+   `table`, `hand` and `step`. When `over` is `true`, call `ring_next()`
+   instead.
+3. Each seat's `score` (net chips since it sat down) is in the answer
+   once a hand is over.

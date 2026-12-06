@@ -1,6 +1,6 @@
 """The table page in a real (headless) browser: our server and a fake
-GitHub in-process (the `site` fixture), the agent here over MCP, a program
-here over HTTP with a program token, and table_browser_check.py driving
+GitHub in-process (the `site` fixture), a program here over HTTP with a
+program token, and table_browser_check.py driving
 Chrome in a subprocess, step by step.
 
 Skips itself unless OBGL_BROWSER_PYTHON names a python with Playwright
@@ -9,7 +9,6 @@ Skips itself unless OBGL_BROWSER_PYTHON names a python with Playwright
     OBGL_BROWSER_PYTHON=... python -m pytest mcp/test_table_browser.py -q
 """
 
-import json
 import os
 import shutil
 import subprocess
@@ -21,8 +20,6 @@ import anyio.to_thread
 import httpx2
 import pytest
 
-import oauth_testing as ot
-from conftest import USER_A
 from table_client import TableClient
 
 BROWSER_PYTHON = os.environ.get("OBGL_BROWSER_PYTHON")
@@ -43,16 +40,6 @@ needs_browser = [
     pytest.mark.skipif(not BROWSER_PYTHON, reason="OBGL_BROWSER_PYTHON (a python with playwright) not set"),
     pytest.mark.skipif(not _table_up(), reason="live table not reachable at localhost:9777"),
 ]
-
-
-def _payload(result):
-    assert not result.is_error, result.content
-    return result.structured_content if result.structured_content is not None else json.loads(result.content[0].text)
-
-
-def _pick(state):
-    kinds = {a["kind"]: a["index"] for a in state["actions"]}
-    return kinds.get("check", kinds.get("call", state["actions"][0]["index"]))
 
 
 class Browser:
@@ -102,78 +89,60 @@ class Program:
 @pytest.mark.asyncio
 @needs_browser[0]
 @needs_browser[1]
-async def test_the_table_page_with_the_agent_and_a_program_at_it(site):
-    async with ot.mcp_client(f"{site.base}/mcp", await site.agent_token(USER_A)) as mcp:
-        s = _payload(await mcp.call_tool("table", {}))  # the account's table, made here
-
-        async def agent_moves(s):
-            return _payload(await mcp.call_tool("next_hand" if s["over"] else "act", {} if s["over"] else {"action": _pick(s)}))
-
-        browser = Browser(site.base)
-        try:
-            await browser.do("PLAY")  # the same table, played in the page
-            await browser.do("SIZER")  # detents, snap, the bb box, the keys; the bet sent is the amount shown
-            await browser.do("KEYS")  # F, C, N, Enter; A no longer goes all-in
-            await browser.do("MEMORY")  # one remembered size per spot, across hands
-            await browser.do("RAISE")  # the dock at phone width; a bet off the menu, typed in bb
-            # The agent plays the same table from where the page left it; every move shows up on the page, in order.
-            hand, step = map(int, await browser.do("STATE"))
-            s = _payload(await mcp.call_tool("state", {}))
-            assert (s["hand"], s["step"]) == (hand, step)
+async def test_the_table_page_with_a_program_at_it(site):
+    browser = Browser(site.base)
+    try:
+        await browser.do("PLAY")  # the account's table, made and played in the page
+        await browser.do("SIZER")  # detents, snap, the bb box, the keys; the bet sent is the amount shown
+        await browser.do("KEYS")  # F, C, N, Enter; A no longer goes all-in
+        await browser.do("MEMORY")  # one remembered size per spot, across hands
+        await browser.do("RAISE")  # the dock at phone width; a bet off the menu, typed in bb
+        hand, step = map(int, await browser.do("STATE"))
+        # A program with a token, made in the page, plays the same table from where the page left it;
+        # every move shows up on the page, in order.
+        token = (await browser.do("TOKEN my bot"))[0]
+        async with httpx2.AsyncClient(base_url=site.base, timeout=30) as http:
+            prog = Program(http, token)
+            p = await prog.state()
+            assert (p["hand"], p["step"]) == (hand, step)
             for n in range(6):
-                s = await agent_moves(s)
-                assert "error" not in s and "note" not in s, s
+                p = await prog.move(p)
                 # The first move lands on a quiet page, which polls every 3 s; once someone else is
                 # playing it polls every second, and each move shows within EXPECT's 2.5 s.
-                await browser.do(f"{'CATCHUP' if n == 0 else 'EXPECT'} {s['hand']} {s['step']}")
-            await browser.do("PRESENCE Your agent is playing")
-            # The page's score is the table's: it moves as the agent's hands end.
-            assert (await browser.do("SCORE"))[0] == str(s["hand"] - (0 if s["over"] else 1))
-            # A program with a token, made in the page, plays it too.
-            token = (await browser.do("TOKEN my bot"))[0]
-            async with httpx2.AsyncClient(base_url=site.base, timeout=30) as http:
-                prog = Program(http, token)
-                p = await prog.state()
-                assert (p["hand"], p["step"]) == (s["hand"], s["step"])
-                for _ in range(6):
-                    p = await prog.move(p)
-                    await browser.do(f"EXPECT {p['hand']} {p['step']}")
-                await browser.do("PRESENCE \u201cmy bot\u201d is playing")
-                # The agent, a move behind, is told the program moved first.
-                late = _payload(await mcp.call_tool("act", {"action": "call"}))
-                assert "already" in late.get("note", "") or "error" in late, late
-                # Regenerate: the old token is refused at once, the new one plays; then revoke it.
-                new = (await browser.do("REGENERATE"))[0]
-                assert new != token
-                assert (await http.get("/table/api/state", headers=prog.headers)).status_code == 401
-                prog = Program(http, new)
-                await prog.state()
-                await browser.do("REVOKE")
-                r = await http.get("/table/api/state", headers=prog.headers)
-                assert r.status_code == 401
-            s = _payload(await mcp.call_tool("state", {}))
+                await browser.do(f"{'CATCHUP' if n == 0 else 'EXPECT'} {p['hand']} {p['step']}")
+            await browser.do("PRESENCE \u201cmy bot\u201d is playing")
+            # The page's score is the table's: it moves as the program's hands end.
+            assert (await browser.do("SCORE"))[0] == str(p["hand"] - (0 if p["over"] else 1))
             # Asleep: a page that has nothing to show for a while, or whose tab goes to the background,
-            # stops asking the server (counted by the browser) until Resume; a game the agent keeps
+            # stops asking the server (counted by the browser) until Resume; a game a program keeps
             # playing keeps it awake.
             await browser.do("SLEEPER 4")
             for _ in range(5):  # 10 s of play against a 4 s idle limit
                 await anyio.sleep(2)
-                s = await agent_moves(s)
+                p = await prog.move(p)
             await browser.do("AWAKE")
-            await browser.do("ASLEEP")  # the agent stopped: idle
-            s = await agent_moves(s)  # what happens while it sleeps shows on Resume
-            await browser.do(f"RESUME {s['hand']} {s['step']}")
+            await browser.do("ASLEEP")  # the program stopped: idle
+            p = await prog.move(p)  # what happens while it sleeps shows on Resume
+            await browser.do(f"RESUME {p['hand']} {p['step']}")
             await browser.do("HIDE")
-            s = await agent_moves(s)
+            p = await prog.move(p)
             await browser.do("SHOW")
-            await browser.do(f"RESUME {s['hand']} {s['step']}")
-            await browser.do(f"CATCHUP {s['hand']} {s['step']}")  # the first page is still playing out the moves it was not asked to wait for
-            # An old watch link, opened signed out, ends on the account's table after sign-in.
-            assert await browser.do("OLDLINK") == [str(s["hand"]), str(s["step"])]
-            await browser.do("LINK")  # a table link with a query, through the sign-in page, comes back whole
-            await browser.do("DONE")
-        finally:
-            browser.close()
+            await browser.do(f"RESUME {p['hand']} {p['step']}")
+            await browser.do(f"CATCHUP {p['hand']} {p['step']}")  # the first page is still playing out the moves it was not asked to wait for
+            # Regenerate: the old token is refused at once, the new one plays; then revoke it.
+            new = (await browser.do("REGENERATE"))[0]
+            assert new != token
+            assert (await http.get("/table/api/state", headers=prog.headers)).status_code == 401
+            prog = Program(http, new)
+            await prog.state()
+            await browser.do("REVOKE")
+            assert (await http.get("/table/api/state", headers=prog.headers)).status_code == 401
+        # An old watch link, opened signed out, ends on the account's table after sign-in.
+        assert await browser.do("OLDLINK") == [str(p["hand"]), str(p["step"])]
+        await browser.do("LINK")  # a table link with a query, through the sign-in page, comes back whole
+        await browser.do("DONE")
+    finally:
+        browser.close()
 
 
 ENGINE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "poker", "engine")

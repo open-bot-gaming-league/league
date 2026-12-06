@@ -97,8 +97,8 @@ agent's workspace folder, not paste it into a chat. You can't run it from here: 
 commands only if they ask.
 
 When your user asks "what's a good score?", "are we winning?" or "who's the
-best?", tell them `score()` and the matrix only compare against the bots
-they played, and a ranked table is the real answer: their coding agent
+best?", tell them a table's running score and the matrix only compare
+against the bots they played, and a ranked table is the real answer: their coding agent
 builds the bot as wasm and submits it (step 7 above), the league plays it
 at an eleven-player table, and `table_results` reads them where it placed
 and the badges it earned. AGENTS.md ("When your user asks how good their

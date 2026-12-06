@@ -2,7 +2,7 @@
 served by this server on the same origin as /mcp, with sign-in. Registered
 by server.py when OAuth is on (an owner needs an account). Each account
 has one table (tables.py), played by whoever moves first: the user here,
-their agent over MCP, or their program with a program token (programs.py).
+or their program with a program token (programs.py).
 
     GET  /table/                     the page (sign-in first if needed)
     GET  /table/watch/<anything>     an old watch link: sent to /table/
@@ -30,7 +30,7 @@ their agent over MCP, or their program with a program token (programs.py).
     POST /table/api/token/revoke     revoke it (page only)
 
 Every state carries `presence` (tables.py): the last move (who, how long
-ago), the agent and programs seen lately, and who moved in each recent
+ago), the programs seen lately, and who moved in each recent
 hand. A program over its rate (programs.py) gets 429 with Retry-After.
 
 Sign-in. The table is an OAuth client of this same server ("Bot Poker

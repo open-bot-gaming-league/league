@@ -132,16 +132,16 @@ Notes for a page:
   (sign-in, `api/token`; every state then carries `presence`). The table
   is then the account's one table: `session` is optional in every request
   (the account's table either way; any other id is 404), `api/new` resets
-  it (a new session, the score from zero), and the user's agent (over MCP)
-  and programs (with the account's program token, `Authorization: Bearer
+  it (a new session, the score from zero), and the user's programs (with
+  the account's program token, `Authorization: Bearer
   obgl_pt_...`; one per account, which the page makes, regenerates or revokes)
   play it too: whoever sends the move for a decision first makes it, and
   the others get 409 (the page reloads the state). Only the page may change
   the bot or the seat (`api/next` with `seat` or `opponent` from anyone else
   is 403), reset, or make, regenerate and revoke the token. `presence` is `{last: {kind,
   name, ago, hand} | null, others: [{kind, name, ago}], hands: {"<hand>":
-  [names]}}`: the last move (kind `browser`, `agent` or `program`; name in
-  words: "you", "your agent", "your program “my bot”"; ago in seconds), who
+  [names]}}`: the last move (kind `browser` or `program`; name in
+  words: "you", "your program “my bot”"; ago in seconds), who
   else was seen lately, and who moved in each recent hand. A program over
   20 requests a second gets 429 with `Retry-After`. Without `league` (this
   server alone) it is the page described here. Who is signed in, and

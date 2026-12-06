@@ -80,7 +80,7 @@ WORKDIR /app
 # and installs exactly those files or fails.
 COPY mcp/requirements.txt ./mcp/requirements.txt
 RUN pip install --no-cache-dir -r ./mcp/requirements.txt
-COPY mcp/server.py mcp/session.py mcp/table_client.py mcp/pages.py mcp/markdown_lite.py mcp/tables.py mcp/programs.py mcp/table_web.py mcp/ring_view.py mcp/play_web.py ./mcp/
+COPY mcp/server.py mcp/table_client.py mcp/pages.py mcp/markdown_lite.py mcp/tables.py mcp/programs.py mcp/table_web.py mcp/ring_view.py mcp/play_web.py ./mcp/
 # The league's header on every page (mcp/league_header.py): its script and style.
 COPY mcp/league_header.py ./mcp/
 COPY mcp/site/ ./mcp/site/

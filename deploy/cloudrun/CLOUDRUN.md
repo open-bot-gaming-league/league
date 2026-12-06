@@ -32,16 +32,12 @@ The service answers on `/mcp` (the connector), `/` and `/docs/` (see
 
 ## How the MCP server handles connections
 
-- `mcp/server.py` is one codebase for stdio and HTTP. Over HTTP each
-  connection has its own poker session, keyed on the transport's
-  `Mcp-Session-Id` header (`_poker_for`). `mcp/test_e2e_http.py` checks
-  that two concurrent connections do not share state.
+- `mcp/server.py` is one codebase for stdio and HTTP. The tools keep no
+  state per connection: the ring tools name the table, hand and step in
+  each call, and the table itself keeps the game.
 - The server answers `server/discover` with no sessionless protocol
-  version, so a client uses the handshake that carries a session id.
-  The tools depend on that id.
-- A connection's poker session object stays in the MCP server's memory
-  after the connection goes idle or away; it is freed when the instance
-  stops.
+  version, so a client uses the handshake that carries a session id, as
+  it always has (server.py says why it stays).
 
 ## Bot data
 
