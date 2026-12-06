@@ -21,7 +21,7 @@ restarts.
    - min instances 0, max instances small (e.g. 3); concurrency 8; 1 vCPU, 512 MiB to start;
    - env:
      - `OBGL_AUTH_STORE=firestore`, `GOOGLE_CLOUD_PROJECT`;
-     - `OBGL_SESSION_HANDS_BUCKET=<the hand-log bucket>`, the bucket with the 14-day lifecycle rule;
+     - `OBGL_SESSION_HANDS_BUCKET=<the hand-log bucket>`, the bucket with the 14-day lifecycle rule and a 7-day soft-delete retention (docs/PRIVACY.md: deleted about 14 days after the session, recoverable by us for 7 days after deletion; the lifecycle rule's deletion runs some time after the age is reached, so there is no fixed maximum from creation);
      - `OBGL_SESSION_JOB=projects/<p>/locations/<r>/jobs/<session job>`, the job the sweep restarts.
 
    The worker refuses to start with a durable store and no bucket, or no session job.
