@@ -8,6 +8,7 @@ import (
 	"github.com/bytecodealliance/wasmtime-go/v51"
 
 	"github.com/open-bot-gaming-league/league/poker/arena"
+	"github.com/open-bot-gaming-league/league/poker/arena/session"
 )
 
 // A bot built the way the SDK says (wasmbot.Register, -buildmode=c-shared)
@@ -22,7 +23,7 @@ func TestCheck(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if v, err := check(wasm); err != nil || v != want {
+		if _, v, err := check(wasm); err != nil || v != want {
 			t.Errorf("the SDK example %v: ABI %d, %v; want %d", tags, v, err, want)
 		}
 	}
@@ -40,9 +41,44 @@ func TestCheck(t *testing.T) {
 		{"obgl_abi traps", guest(t, "unreachable", 0), "wasm trap: "},
 		{"buffer outside memory", guest(t, "(i32.const 1)", 0x10001), "the buffer at 0x10001 is not inside memory"},
 	} {
-		_, err := check(c.wasm)
+		_, _, err := check(c.wasm)
 		if err == nil || !strings.HasPrefix(err.Error(), c.reason) || strings.Contains(err.Error(), "\n") {
 			t.Errorf("%s: %v, want %q...", c.name, err, c.reason)
+		}
+	}
+}
+
+// With house bots, a ring bot that passes is measured ("memory <bytes>")
+// and a heads-up one, which no ring table seats, is not.
+func TestMeasureLine(t *testing.T) {
+	var house []*session.Module
+	for _, a := range []string{"badger", "jaguar"} {
+		m, err := session.LoadModule(a + "=../../guests/tgen@../../guests/tgen/animals/" + a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		house = append(house, m)
+	}
+	for tags, want := range map[string]string{"": "memory unmeasured: a heads-up bot", "obgl_ring": "memory "} {
+		var flags []string
+		if tags != "" {
+			flags = []string{"-tags", tags}
+		}
+		wasm, err := arena.Build("../../../engine/sdk/example", flags...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, v, err := check(wasm)
+		if err != nil {
+			t.Fatal(err)
+		}
+		line, err := measure(p, v, "", house)
+		if err != nil || !strings.HasPrefix(line, want) {
+			t.Errorf("the SDK example %q: %q, %v; want %q...", tags, line, err, want)
+		}
+		var peak uint64
+		if _, err := fmt.Sscanf(line, "memory %d", &peak); tags != "" && (err != nil || peak == 0) {
+			t.Errorf("the SDK example %q: %q is not a peak", tags, line)
 		}
 	}
 }

@@ -2,40 +2,89 @@
 // bot: the check the league's server runs on every submission before it
 // keeps it.
 //
-//	botcheck bot.wasm     (or - for standard input)
+//	botcheck [-house Name=path@datadir ... [-native dir] [-data dir]] bot.wasm     (or - for standard input)
 //
 // Exit 0: it can, and standard output says its ABI version in one line,
 // "abi 1" (a heads-up bot) or "abi 2" (one that plays at a ring table
 // too). Exit 1: it cannot, and why, in one line on standard error. Exit
-// 2: botcheck itself failed (no file, bad arguments).
+// 2: botcheck itself failed (no file, bad arguments, a house bot or the
+// data that would not load).
+//
+// With house bots (-house, as many as wanted: each a ring module and its
+// data, as session.LoadHouse reads them, from -native's artifacts if
+// there), a bot that can be submitted is also measured: it plays a short
+// table against them with its data (-data, a folder; none if not given)
+// (session.Measure), and a second line says the most memory it used,
+// "memory <bytes>", or why it has no measurement, "memory unmeasured:
+// <why>".
 package main
 
 import (
+	"flag"
 	"fmt"
 	"io"
 	"os"
+
+	"github.com/open-bot-gaming-league/league/poker/arena/session"
 )
 
+// specs is a flag given any number of times.
+type specs []string
+
+func (s *specs) String() string     { return fmt.Sprint(*s) }
+func (s *specs) Set(v string) error { *s = append(*s, v); return nil }
+
 func main() {
-	if len(os.Args) != 2 {
-		fmt.Fprintln(os.Stderr, "usage: botcheck bot.wasm | botcheck -")
+	var house specs
+	flag.Var(&house, "house", "a house bot to measure against, Name=path.wasm@datadir (any number)")
+	native := flag.String("native", "", "the house bots' precompiled artifacts (the image's)")
+	data := flag.String("data", "", "the bot's data folder, to measure it with")
+	flag.Usage = func() {
+		fmt.Fprintln(os.Stderr, "usage: botcheck [-house Name=path@datadir ... [-native dir] [-data dir]] bot.wasm | -")
+	}
+	flag.Parse()
+	if flag.NArg() != 1 || (len(house) == 0 && (*native != "" || *data != "")) {
+		flag.Usage()
 		os.Exit(2)
 	}
 	var wasm []byte
 	var err error
-	if os.Args[1] == "-" {
+	if flag.Arg(0) == "-" {
 		wasm, err = io.ReadAll(os.Stdin)
 	} else {
-		wasm, err = os.ReadFile(os.Args[1])
+		wasm, err = os.ReadFile(flag.Arg(0))
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
-	v, err := check(wasm)
+	p, v, err := check(wasm)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 	fmt.Printf("abi %d\n", v)
+	if len(house) == 0 {
+		return
+	}
+	var mods []*session.Module
+	for _, spec := range house {
+		var m *session.Module
+		if *native != "" {
+			m, err = session.LoadHouse(spec, *native)
+		} else {
+			m, err = session.LoadModule(spec)
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		mods = append(mods, m)
+	}
+	line, err := measure(p, v, *data, mods)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	fmt.Println(line)
 }

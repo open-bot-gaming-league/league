@@ -2,9 +2,12 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/open-bot-gaming-league/league/poker/arena"
+	"github.com/open-bot-gaming-league/league/poker/arena/session"
+	"github.com/open-bot-gaming-league/league/poker/engine/sdk/wasmbot/abi"
 )
 
 // check is the module's ABI version if wasm can be run as a bot, or why
@@ -16,7 +19,7 @@ import (
 // ring table too. Passing means only that this load-time preflight passed:
 // obgl_start and every later call can still fault. The reason is one
 // line, without the package prefix.
-func check(wasm []byte) (int32, error) {
+func check(wasm []byte) (*arena.Program, int32, error) {
 	p, err := arena.Compile(wasm)
 	var v int32
 	if err == nil {
@@ -26,8 +29,27 @@ func check(wasm []byte) (int32, error) {
 		}
 	}
 	if err == nil {
-		return v, nil
+		return p, v, nil
 	}
 	line, _, _ := strings.Cut(strings.TrimSpace(err.Error()), "\n")
-	return 0, errors.New(strings.TrimPrefix(line, "arena: "))
+	return nil, 0, errors.New(strings.TrimPrefix(line, "arena: "))
+}
+
+// measure is a checked bot's memory line: "memory <bytes>", its peak at a
+// table against house (session.Measure) with its data in dataDir, or
+// "memory unmeasured: <why>" for a bot that has none (a heads-up bot,
+// which a ring table does not seat; one that outgrew the check's memory
+// or stopped). err is the measurement's own failure.
+func measure(p *arena.Program, v int32, dataDir string, house []*session.Module) (string, error) {
+	if v != abi.Version {
+		return "memory unmeasured: a heads-up bot, which plays no ring table", nil
+	}
+	peak, why, err := session.Measure(p, dataDir, house)
+	switch {
+	case err != nil:
+		return "", err
+	case why != "":
+		return "memory unmeasured: " + strings.ReplaceAll(why, "\n", " "), nil
+	}
+	return fmt.Sprintf("memory %d", peak), nil
 }
