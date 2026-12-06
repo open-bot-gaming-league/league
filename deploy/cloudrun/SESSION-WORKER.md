@@ -38,7 +38,7 @@ restarts.
    - a dead-letter topic with max delivery attempts ~20. A result held for its tables' logs is answered 503 and redelivered until they are complete.
    - **A second push subscription** `sessions-plan-dead` on the plans' dead-letter topic (the session runner's plan subscription dead-letters a plan it gave up on): push endpoint `https://<worker url>/dead`, same push account. The worker marks that session failed and files what it played as partial boards.
 
-4. **The sweep** is called by hand, not on a schedule: `POST https://<worker url>/sweep`, no body, with an OIDC token for an account holding `roles/run.invoker` on this service. It answers 200 with `{"restarted": n, "given_up": n, "closed": n, "finished": n}`; a 500 changes nothing, and the next call sweeps again.
+4. **The sweep** is called by hand, not on a schedule: `POST https://<worker url>/sweep`, no body, with an OIDC token for an account holding `roles/run.invoker` on this service. It answers 200 with `{"restarted": n, "given_up": n, "closed": n, "finished": n}`; a 500 may leave partial progress (sessions handled before the failure stay handled), and the next call sweeps the current state.
 5. **The web server** reads the sessions back (mcp/session_store.py):
    - env `OBGL_SESSION_HANDS_BUCKET=<the hand-log bucket>` on the server, which turns the session pages on, read from the store and that bucket (do not also set `OBGL_SESSIONS_DIR`: the server refuses both);
    - its service account gains `roles/storage.objectViewer` on the hand-log bucket only: the pages build a playing session's boards from its chunks, and the owner downloads its hand logs through the server.

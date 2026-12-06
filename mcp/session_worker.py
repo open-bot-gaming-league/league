@@ -528,8 +528,9 @@ def create_app(validator: Validator, sweep: Any = None):
 
     async def swept(request: Request) -> Response:
         """One sweep (session_sweep.py); the body, if any, is not read. Its
-        counts are the answer; a sweep that raises answers 500, and the
-        next call sweeps again."""
+        counts are the answer; a sweep that raises answers 500 (sessions
+        it handled before the failure stay handled), and the next call
+        sweeps the current state."""
         counts = await sweep.run()
         if any(counts.values()):
             log.info("session sweep: %s", counts)

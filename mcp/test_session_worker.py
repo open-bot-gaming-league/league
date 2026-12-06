@@ -848,8 +848,8 @@ def test_the_sweep_endpoint_gives_up_a_session_through_fail():
 
 
 def test_a_sweep_that_raises_answers_500_and_the_next_call_sweeps_again():
-    """A call gets a 500 when the sweep raises; nothing is held over, and
-    the next call runs a whole sweep."""
+    """A call gets a 500 when the sweep raises; the next call runs a whole
+    sweep of the current state."""
     from starlette.testclient import TestClient
 
     class Flaky:
