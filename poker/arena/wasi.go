@@ -413,11 +413,11 @@ var wasiFuncs = map[string]any{
 // defineImports defines WASI and obgl.rand.
 func defineImports(l *wasmtime.Linker) error {
 	for name, f := range wasiFuncs {
-		if err := l.FuncWrap(wasiModule, name, f); err != nil {
+		if err := defineFunc(l, wasiModule, name, f); err != nil {
 			return err
 		}
 	}
-	return l.FuncWrap(abi.ImportModule, abi.ImportRand, func(c *wasmtime.Caller, dst, n int32) (int32, trap) {
+	return defineFunc(l, abi.ImportModule, abi.ImportRand, func(c *wasmtime.Caller, dst, n int32) (int32, trap) {
 		return state(c).drawRand(c, dst, n)
 	})
 }
