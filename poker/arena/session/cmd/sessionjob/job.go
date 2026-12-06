@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -21,11 +22,11 @@ import (
 // of its modules and data directories is. The paths and the secret sit
 // beside the plan, so they are not in the plan's sha.
 type planMessage struct {
-	V       int               `json:"v"`
-	Plan    json.RawMessage   `json:"plan"`
-	Secret  string            `json:"secret"`
-	Modules map[string]string `json:"modules"` // module sha -> gs://bucket/object
-	Data    map[string]string `json:"data"`    // data sha -> gs://bucket/prefix/
+	V       int                          `json:"v"`
+	Plan    json.RawMessage              `json:"plan"`
+	Secret  string                       `json:"secret"`
+	Modules map[string]string            `json:"modules"` // module sha -> gs://bucket/object
+	Data    map[string]map[string]string `json:"data"`    // data sha -> its files, path -> gs://bucket/object
 }
 
 // plans is the subscription a job takes its plan from.
@@ -38,7 +39,6 @@ type plans interface {
 // files is where the bots' modules and data come from.
 type files interface {
 	Download(ctx context.Context, bucket, name, path string) error
-	DownloadPrefix(ctx context.Context, bucket, prefix, dir string) (int64, error)
 }
 
 type config struct {
@@ -217,7 +217,7 @@ func fetch(ctx context.Context, c config, pm planMessage, p session.Plan, log *s
 	for _, e := range append([]session.Entrant{p.Challenger}, p.Pool...) {
 		wasm := filepath.Join(c.work, "modules", e.Module+".wasm")
 		if _, err := os.Stat(wasm); err != nil {
-			if err := get(ctx, c, pm.Modules, e.Module, wasm, false, log); err != nil {
+			if err := getModule(ctx, c, pm.Modules, e.Module, wasm, log); err != nil {
 				return nil, fmt.Errorf("sessionjob: %s's module: %w", e.Name, err)
 			}
 		}
@@ -225,7 +225,7 @@ func fetch(ctx context.Context, c config, pm planMessage, p session.Plan, log *s
 		if e.Data != "" {
 			data = filepath.Join(c.work, "data", e.Data)
 			if _, err := os.Stat(data); err != nil {
-				if err := get(ctx, c, pm.Data, e.Data, data, true, log); err != nil {
+				if err := getData(ctx, c, pm.Data, e.Data, data, log); err != nil {
 					return nil, fmt.Errorf("sessionjob: %s's data: %w", e.Name, err)
 				}
 			}
@@ -243,34 +243,65 @@ func fetch(ctx context.Context, c config, pm planMessage, p session.Plan, log *s
 	return mods, nil
 }
 
-// get downloads the object (or, for a prefix, the objects) the plan
-// message gives for sha to path.
-func get(ctx context.Context, c config, where map[string]string, sha, path string, prefix bool, log *slog.Logger) error {
+// getModule downloads the module the plan message gives for sha to path.
+func getModule(ctx context.Context, c config, where map[string]string, sha, path string, log *slog.Logger) error {
 	gs, ok := where[sha]
 	if !ok {
 		return fmt.Errorf("the plan message gives no place for %s", sha)
 	}
+	start := c.now()
+	if err := download(ctx, c, gs, path); err != nil {
+		return err
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	log.Info("fetched", "sha", sha, "bytes", info.Size(), "ms", c.now().Sub(start).Milliseconds())
+	return nil
+}
+
+// getData downloads each file the plan message gives for the data sha
+// into the directory dir, at its path there. Load then checks the whole
+// directory against the sha.
+func getData(ctx context.Context, c config, where map[string]map[string]string, sha, dir string, log *slog.Logger) error {
+	files := where[sha]
+	if len(files) == 0 {
+		return fmt.Errorf("the plan message gives no files for %s", sha)
+	}
+	start := c.now()
+	tmp := dir + ".part"
+	os.RemoveAll(tmp)
+	var n int64
+	for p, gs := range files {
+		if !fs.ValidPath(p) || p == "." {
+			return fmt.Errorf("data %s: %q is not a path inside its folder", sha, p)
+		}
+		to := filepath.Join(tmp, filepath.FromSlash(p))
+		if err := os.MkdirAll(filepath.Dir(to), 0o755); err != nil {
+			return err
+		}
+		if err := download(ctx, c, gs, to); err != nil {
+			return fmt.Errorf("data %s, %s: %w", sha, p, err)
+		}
+		info, err := os.Stat(to)
+		if err != nil {
+			return err
+		}
+		n += info.Size()
+	}
+	if err := os.Rename(tmp, dir); err != nil {
+		return err
+	}
+	log.Info("fetched", "sha", sha, "files", len(files), "bytes", n, "ms", c.now().Sub(start).Milliseconds())
+	return nil
+}
+
+// download writes the object at gs (gs://bucket/object) to path.
+func download(ctx context.Context, c config, gs, path string) error {
 	bucket, name, err := storage.Split(gs)
 	if err != nil {
 		return err
 	}
-	start := c.now()
-	var n int64
-	if prefix {
-		tmp := path + ".part"
-		os.RemoveAll(tmp)
-		if n, err = c.files.DownloadPrefix(ctx, bucket, name, tmp); err == nil {
-			err = os.Rename(tmp, path)
-		}
-	} else if err = c.files.Download(ctx, bucket, name, path); err == nil {
-		var info os.FileInfo
-		if info, err = os.Stat(path); err == nil {
-			n = info.Size()
-		}
-	}
-	if err != nil {
-		return err
-	}
-	log.Info("fetched", "sha", sha, "bytes", n, "ms", c.now().Sub(start).Milliseconds())
-	return nil
+	return c.files.Download(ctx, bucket, name, path)
 }

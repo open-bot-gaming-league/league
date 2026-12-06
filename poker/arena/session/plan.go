@@ -7,7 +7,8 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"sort"
+	"slices"
+	"strings"
 
 	"github.com/open-bot-gaming-league/league/poker/engine/league"
 )
@@ -182,18 +183,20 @@ func (tp TablePlan) Challenger() int {
 // ModuleSHA is the SHA-256 of a wasm module, hex: an entrant's module_sha.
 func ModuleSHA(wasm []byte) string { return hexSHA(wasm) }
 
-// DataSHA is the SHA-256 over a bot's data, hex: every file's path, size
-// and bytes, in path order, so the same files give the same sha wherever
-// they are. Data holding anything but files and folders (a link, a
-// device) is an error, not skipped: a bot must not read what its sha
-// leaves out.
+// DataSHA is a bot's data's sha, hex: the SHA-256 of its manifest, a line
+// "<path>\x00<size>\x00<sha256 of the file, hex>\n" for every file, in path
+// order. The same files give the same sha wherever they are, and it can
+// be made from the files' sizes and shas alone (as the server does from a
+// submission's declared files) without their bytes. Data holding anything
+// but files and folders (a link, a device) is an error, not skipped: a
+// bot must not read what its sha leaves out.
 func DataSHA(data fs.FS) (string, error) {
-	var paths []string
+	var files []DataFile
 	err := fs.WalkDir(data, ".", func(path string, d fs.DirEntry, err error) error {
 		switch {
 		case err != nil || d.IsDir():
 		case d.Type().IsRegular():
-			paths = append(paths, path)
+			files = append(files, DataFile{Path: path})
 		default:
 			err = fmt.Errorf("session: %s in the data is neither a file nor a folder", path)
 		}
@@ -202,24 +205,39 @@ func DataSHA(data fs.FS) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	sort.Strings(paths)
-	h := sha256.New()
-	for _, path := range paths {
-		f, err := data.Open(path)
+	for i := range files {
+		f, err := data.Open(files[i].Path)
 		if err != nil {
 			return "", err
 		}
-		info, err := f.Stat()
-		if err == nil {
-			fmt.Fprintf(h, "%s\x00%d\x00", path, info.Size())
-			_, err = io.Copy(h, f)
-		}
+		h := sha256.New()
+		files[i].Size, err = io.Copy(h, f)
 		f.Close()
 		if err != nil {
 			return "", err
 		}
+		files[i].SHA = hex.EncodeToString(h.Sum(nil))
 	}
-	return hex.EncodeToString(h.Sum(nil)), nil
+	return ManifestSHA(files), nil
+}
+
+// DataFile is a file of a bot's data: its path in the data folder, its
+// size, and its SHA-256, hex.
+type DataFile struct {
+	Path string
+	Size int64
+	SHA  string
+}
+
+// ManifestSHA is DataSHA from the files' paths, sizes and shas.
+func ManifestSHA(files []DataFile) string {
+	files = slices.Clone(files)
+	slices.SortFunc(files, func(a, b DataFile) int { return strings.Compare(a.Path, b.Path) })
+	h := sha256.New()
+	for _, f := range files {
+		fmt.Fprintf(h, "%s\x00%d\x00%s\n", f.Path, f.Size, f.SHA)
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 func hexSHA(b []byte) string {

@@ -128,6 +128,9 @@ func TestPlanJSON(t *testing.T) {
 	}
 }
 
+// pinnedDataSHA is DataSHA of {a.txt: "a", w/b.bin: "bb"}.
+const pinnedDataSHA = "dfad5795336da9726f4f86fd7294eb5eb4115d171610951513ef2714e9a691c1"
+
 func TestDataSHA(t *testing.T) {
 	a := fstest.MapFS{"w/b.bin": {Data: []byte("bb")}, "a.txt": {Data: []byte("a")}}
 	sum := func(f fstest.MapFS) string {
@@ -150,6 +153,15 @@ func TestDataSHA(t *testing.T) {
 		if sum(f) == base {
 			t.Errorf("%s changed, same sha", name)
 		}
+	}
+	// The manifest from the files' sizes and shas gives the same sha, and
+	// this one (mcp/session_queue.py's data_sha pins it too).
+	m := ManifestSHA([]DataFile{
+		{"w/b.bin", 2, hexSHA([]byte("bb"))},
+		{"a.txt", 1, hexSHA([]byte("a"))},
+	})
+	if m != base || base != pinnedDataSHA {
+		t.Fatalf("manifest %s, files %s, pinned %s", m, base, pinnedDataSHA)
 	}
 	// A link (or any other entry that isn't a file or a folder) is refused,
 	// not left out of the sha.

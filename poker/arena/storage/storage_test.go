@@ -8,7 +8,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -22,33 +21,13 @@ func client(u string) *Client {
 		Retry: gcp.Retry{Backoff: []time.Duration{time.Millisecond, time.Millisecond}, Attempt: 5 * time.Second}}
 }
 
-// fake is a bucket "b" over HTTP: objects by name, listed two a page,
-// and a first GET of each object that fails with 503 when flaky.
+// fake is a bucket "b" over HTTP: objects by name, and a first GET of
+// each object cut short when flaky.
 func fake(t *testing.T, objects map[string]string, flaky bool) *httptest.Server {
 	var failed sync.Map
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.EscapedPath()
 		switch {
-		case path == "/storage/v1/b/b/o":
-			var names []string
-			for n := range objects {
-				if strings.HasPrefix(n, r.URL.Query().Get("prefix")) {
-					names = append(names, n)
-				}
-			}
-			sort.Strings(names)
-			from := 0
-			fmt.Sscan(r.URL.Query().Get("pageToken"), &from)
-			to := min(from+2, len(names))
-			var items []string
-			for _, n := range names[from:to] {
-				items = append(items, fmt.Sprintf(`{"name":%q}`, n))
-			}
-			next := ""
-			if to < len(names) {
-				next = fmt.Sprint(to)
-			}
-			fmt.Fprintf(w, `{"items":[%s],"nextPageToken":%q}`, strings.Join(items, ","), next)
 		case strings.HasPrefix(path, "/storage/v1/b/b/o/") && r.URL.Query().Get("alt") == "media":
 			name, _ := url.PathUnescape(strings.TrimPrefix(path, "/storage/v1/b/b/o/"))
 			body, ok := objects[name]
@@ -69,44 +48,27 @@ func fake(t *testing.T, objects map[string]string, flaky bool) *httptest.Server 
 	}))
 }
 
-// A prefix comes down whole, over pages of the list, each object at its
-// name less the prefix; an answer cut short is tried again and leaves no
-// partial file.
-func TestDownloadPrefix(t *testing.T) {
-	objects := map[string]string{"data/abc/pilot1.bin": strings.Repeat("w", 1000), "data/abc/sub/m.json": "{}",
-		"data/abc/x": "x", "data/other/y": "y"}
+// An object comes down whole: an answer cut short is tried again and
+// leaves no partial file; a missing object is an error.
+func TestDownload(t *testing.T) {
+	objects := map[string]string{"data/abc/pilot1.bin": strings.Repeat("w", 1000), "data/abc/sub/m.json": "{}"}
 	srv := fake(t, objects, true)
 	defer srv.Close()
-	dir := t.TempDir()
-	n, err := client(srv.URL).DownloadPrefix(context.Background(), "b", "data/abc/", dir)
-	if err != nil || n != 1003 {
-		t.Fatalf("%d bytes, %v", n, err)
-	}
-	var got []string
-	filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
-		if !d.IsDir() {
-			rel, _ := filepath.Rel(dir, p)
-			b, _ := os.ReadFile(p)
-			got = append(got, rel+"="+fmt.Sprint(len(b)))
+	c, dir := client(srv.URL), t.TempDir()
+	for name, body := range objects {
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		if err := c.Download(context.Background(), "b", name, path); err != nil {
+			t.Fatal(err)
 		}
-		return nil
-	})
-	if fmt.Sprint(got) != "[pilot1.bin=1000 sub/m.json=2 x=1]" {
-		t.Fatalf("%v", got)
+		if b, _ := os.ReadFile(path); string(b) != body {
+			t.Fatalf("%s: %d bytes, want %d", name, len(b), len(body))
+		}
+		if _, err := os.Stat(path + ".part"); err == nil {
+			t.Fatalf("%s: a partial file is left", name)
+		}
 	}
-}
-
-// Nothing under the prefix is an error, and so is a name that would land
-// outside the directory.
-func TestDownloadPrefixRefuses(t *testing.T) {
-	srv := fake(t, map[string]string{"p/../../evil": "x"}, false)
-	defer srv.Close()
-	c := client(srv.URL)
-	if _, err := c.DownloadPrefix(context.Background(), "b", "q/", t.TempDir()); err == nil {
-		t.Fatal("an empty prefix, no error")
-	}
-	if _, err := c.DownloadPrefix(context.Background(), "b", "p/", t.TempDir()); err == nil || !strings.Contains(err.Error(), "outside") {
-		t.Fatalf("a name leaving the directory: %v", err)
+	if err := c.Download(context.Background(), "b", "data/none", filepath.Join(dir, "none")); err == nil {
+		t.Fatal("a missing object, no error")
 	}
 }
 
@@ -143,14 +105,11 @@ func TestEmulator(t *testing.T) {
 	for name, body := range map[string]string{"d/1/a.bin": "aaa", "d/1/s/b.json": "{}", "d/2/c": "c"} {
 		post("/upload/storage/v1/b/"+bucket+"/o?uploadType=media&name="+url.QueryEscape(name), body)
 	}
-	dir := t.TempDir()
-	if n, err := c.DownloadPrefix(context.Background(), bucket, "d/1/", dir); err != nil || n != 5 {
-		t.Fatalf("%d bytes, %v", n, err)
+	path := filepath.Join(t.TempDir(), "s", "b.json")
+	if err := c.Download(context.Background(), bucket, "d/1/s/b.json", path); err != nil {
+		t.Fatal(err)
 	}
-	if b, _ := os.ReadFile(filepath.Join(dir, "s", "b.json")); string(b) != "{}" {
+	if b, _ := os.ReadFile(path); string(b) != "{}" {
 		t.Fatalf("s/b.json: %q", b)
-	}
-	if _, err := os.Stat(filepath.Join(dir, "c")); err == nil {
-		t.Fatal("an object outside the prefix came down")
 	}
 }

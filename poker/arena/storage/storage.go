@@ -52,38 +52,6 @@ func Split(gs string) (bucket, name string, err error) {
 	return bucket, name, nil
 }
 
-// List is the names of the bucket's objects that start with prefix.
-func (c *Client) List(ctx context.Context, bucket, prefix string) ([]string, error) {
-	var names []string
-	page := ""
-	for {
-		q := url.Values{"prefix": {prefix}, "fields": {"items(name),nextPageToken"}}
-		if page != "" {
-			q.Set("pageToken", page)
-		}
-		var out struct {
-			Items []struct {
-				Name string `json:"name"`
-			} `json:"items"`
-			NextPageToken string `json:"nextPageToken"`
-		}
-		u := c.Base + "/storage/v1/b/" + url.PathEscape(bucket) + "/o?" + q.Encode()
-		err := c.Retry.Do(ctx, func(ctx context.Context) error {
-			_, err := gcp.Send(ctx, c.HTTP, c.Token, "GET", u, nil, &out)
-			return err
-		})
-		if err != nil {
-			return nil, fmt.Errorf("storage: list gs://%s/%s: %w", bucket, prefix, err)
-		}
-		for _, it := range out.Items {
-			names = append(names, it.Name)
-		}
-		if page = out.NextPageToken; page == "" {
-			return names, nil
-		}
-	}
-}
-
 // Download writes the object to path, whole or not at all: each try
 // writes a file beside it and renames it into place.
 func (c *Client) Download(ctx context.Context, bucket, name, path string) error {
@@ -117,37 +85,4 @@ func (c *Client) Download(ctx context.Context, bucket, name, path string) error 
 		return fmt.Errorf("storage: gs://%s/%s: %w", bucket, name, err)
 	}
 	return nil
-}
-
-// DownloadPrefix writes every object under prefix into dir, each at its
-// name less the prefix, and returns how many bytes in all. prefix should
-// end in "/": a name that would leave dir is refused.
-func (c *Client) DownloadPrefix(ctx context.Context, bucket, prefix, dir string) (int64, error) {
-	names, err := c.List(ctx, bucket, prefix)
-	if err != nil {
-		return 0, err
-	}
-	if len(names) == 0 {
-		return 0, fmt.Errorf("storage: nothing under gs://%s/%s", bucket, prefix)
-	}
-	var total int64
-	for _, n := range names {
-		rel := strings.TrimPrefix(n, prefix)
-		if strings.HasSuffix(n, "/") { // a folder placeholder
-			continue
-		}
-		local := filepath.Join(dir, filepath.FromSlash(rel))
-		if r, err := filepath.Rel(dir, local); err != nil || rel == "" || r == "." || strings.HasPrefix(r, "..") {
-			return 0, fmt.Errorf("storage: gs://%s/%s would land outside %s", bucket, n, dir)
-		}
-		if err := c.Download(ctx, bucket, n, local); err != nil {
-			return 0, err
-		}
-		info, err := os.Stat(local)
-		if err != nil {
-			return 0, err
-		}
-		total += info.Size()
-	}
-	return total, nil
 }

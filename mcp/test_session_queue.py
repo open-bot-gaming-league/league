@@ -22,7 +22,7 @@ import pytest
 
 from oauth.store import FirestoreStore, MemoryStore
 import credits
-from session_queue import GoPlanner, NotEnoughCredits, PubSubTopic, QueueError, Refused, Seat, SessionQueue, queue_from_env
+from session_queue import GoPlanner, NotEnoughCredits, PubSubTopic, QueueError, Refused, Seat, SessionQueue, data_sha, queue_from_env
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ARENA = os.path.join(REPO, "poker", "arena")
@@ -74,8 +74,9 @@ class Started:
         return f"execution {self.n}"
 
 
-MINE = Seat("Mine & Ünïcode", A, "gs://bots/bots/github:1001/a.wasm", C, "gs://bots/data/c/", data_bytes=600)
-POOL = [Seat("Badger", B, "gs://house/ring/tgen.wasm", C, "gs://bots/data/c/", data_bytes=600, peak_bytes=40 << 20),
+CFILES = {"config.json": "gs://bots/bots/github:1001/" + B, "w/weights.bin": "gs://bots/bots/github:1001/" + A}
+MINE = Seat("Mine & Ünïcode", A, "gs://bots/bots/github:1001/a.wasm", C, CFILES, data_bytes=600)
+POOL = [Seat("Badger", B, "gs://house/ring/tgen.wasm", C, CFILES, data_bytes=600, peak_bytes=40 << 20),
         Seat("Orca", A, "gs://bots/bots/github:1001/a.wasm", peak_bytes=100 << 20)]
 
 
@@ -100,7 +101,7 @@ async def test_add_files_publishes_and_starts(sessionplan):
     assert attrs == {"session": "s-1", "plan_sha": sha}
     assert m["v"] == 1 and m["secret"] == "5" * 64 and m["plan"] == ix["plan"]
     assert m["modules"] == {A: "gs://bots/bots/github:1001/a.wasm", B: "gs://house/ring/tgen.wasm"}
-    assert m["data"] == {C: "gs://bots/data/c/"}
+    assert m["data"] == {C: CFILES}
     # The plan as the message carries it (Python's encoding: "&" and the
     # name's letters escaped otherwise than Go's) has the sha the job signs
     # with, which is the sha filed.
@@ -203,7 +204,13 @@ async def test_a_made_id(sessionplan):
     (Seat("M", "A" * 64, "gs://bkt/m.wasm"), "module"),
     (Seat("M", A, "https://example.com/m.wasm"), "module"),
     (Seat("M", A, "gs://bkt/m.wasm", C), "both or neither"),
-    (Seat("M", A, "gs://bkt/m.wasm", C, "gs://bkt/d"), "both or neither"),
+    (Seat("M", A, "gs://bkt/m.wasm", "", {"a": "gs://bkt/a"}), "both or neither"),
+    (Seat("M", A, "gs://bkt/m.wasm", "C" * 64, {"a": "gs://bkt/a"}), "both or neither"),
+    (Seat("M", A, "gs://bkt/m.wasm", C, {"../a": "gs://bkt/a"}), "inside its folder"),
+    (Seat("M", A, "gs://bkt/m.wasm", C, {"/a": "gs://bkt/a"}), "inside its folder"),
+    (Seat("M", A, "gs://bkt/m.wasm", C, {"a//b": "gs://bkt/a"}), "inside its folder"),
+    (Seat("M", A, "gs://bkt/m.wasm", C, {"a\\b": "gs://bkt/a"}), "inside its folder"),
+    (Seat("M", A, "gs://bkt/m.wasm", C, {"a": "https://x/a"}), "inside its folder"),
     (Seat("M", A, "gs://bkt/other.wasm"), "two places"),
 ])
 async def test_a_seat_the_job_cannot_fetch_is_refused(sessionplan, seat, why):
@@ -213,6 +220,16 @@ async def test_a_seat_the_job_cannot_fetch_is_refused(sessionplan, seat, why):
     with pytest.raises(QueueError, match=why):
         await q.add(ME, seat, [Seat("O", A, "gs://bkt/o.wasm")], tables=1, session_id="s-1")
     assert not asked and not pub.messages and await store.get("sessions", "s-1") is None
+
+
+@pytest.mark.asyncio
+async def test_one_data_sha_with_two_lists_of_files_is_refused(sessionplan):
+    store, pub = MemoryStore(), Published()
+    q = queue(sessionplan, store, pub, planner=lambda r: pytest.fail("planned"))
+    other = Seat("O", A, "gs://bkt/o.wasm", C, {"a": "gs://bkt/elsewhere"})
+    with pytest.raises(QueueError, match="two places"):
+        await q.add(ME, Seat("M", A, "gs://bkt/o.wasm", C, {"a": "gs://bkt/a"}), [other], tables=1, session_id="s-1")
+    assert not pub.messages and await store.get("sessions", "s-1") is None
 
 
 @pytest.mark.asyncio
@@ -427,3 +444,11 @@ def test_env_memory(sessionplan):
     for bad in ("16G", "0", "-1"):
         with pytest.raises(ValueError, match="OBGL_SESSION_MEMORY"):
             queue_from_env(base | {"OBGL_SESSION_MEMORY": bad}, MemoryStore())
+
+
+def test_data_sha_is_the_go_sha_from_the_files_declared():
+    """session.DataSHA's own pinned vector (plan_test.go pinnedDataSHA), made
+    from the files' paths, sizes and sha256s alone, in any order."""
+    files = [{"path": "w/b.bin", "size": 2, "sha256": hashlib.sha256(b"bb").hexdigest()},
+             {"path": "a.txt", "size": 1, "sha256": hashlib.sha256(b"a").hexdigest()}]
+    assert data_sha(files) == data_sha(files[::-1]) == "dfad5795336da9726f4f86fd7294eb5eb4115d171610951513ef2714e9a691c1"

@@ -79,20 +79,8 @@ func TestEmulatorKilledRunIsPlayedAgain(t *testing.T) {
 	post("/storage/v1/b?project="+project, []byte(`{"name":"`+bucket+`"}`))
 	for obj, local := range files.local {
 		name := strings.TrimPrefix(obj, "bots/")
-		info, _ := os.Stat(local)
-		if !info.IsDir() {
-			b, _ := os.ReadFile(local)
-			post("/upload/storage/v1/b/"+bucket+"/o?uploadType=media&name="+url.QueryEscape(name), b)
-			continue
-		}
-		filepath.WalkDir(local, func(f string, d os.DirEntry, err error) error {
-			if err == nil && !d.IsDir() {
-				rel, _ := filepath.Rel(local, f)
-				b, _ := os.ReadFile(f)
-				post("/upload/storage/v1/b/"+bucket+"/o?uploadType=media&name="+url.QueryEscape(name+filepath.ToSlash(rel)), b)
-			}
-			return err
-		})
+		b, _ := os.ReadFile(local)
+		post("/upload/storage/v1/b/"+bucket+"/o?uploadType=media&name="+url.QueryEscape(name), b)
 	}
 	if err := ps.Topic(name+"plans").Publish(ctx, msg, map[string]string{"session": p.Session, "plan_sha": p.SHA()}, ""); err != nil {
 		t.Fatal(err)

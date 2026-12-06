@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -52,11 +53,11 @@ func (f *fakePlans) Lease(_ context.Context, s int, ids ...string) error {
 	return nil
 }
 
-// fakeFiles serves gs:// names from local files and directories, and
-// counts the downloads.
+// fakeFiles serves gs:// names from local files, and counts the
+// downloads.
 type fakeFiles struct {
 	mu    sync.Mutex
-	local map[string]string // "bucket/name" -> a local file or directory
+	local map[string]string // "bucket/name" -> a local file
 	got   map[string]int
 }
 
@@ -78,29 +79,6 @@ func (f *fakeFiles) Download(_ context.Context, bucket, name, path string) error
 	}
 	os.MkdirAll(filepath.Dir(path), 0o755)
 	return os.WriteFile(path, b, 0o644)
-}
-
-func (f *fakeFiles) DownloadPrefix(_ context.Context, bucket, prefix, dir string) (int64, error) {
-	f.note(bucket + "/" + prefix)
-	src, ok := f.local[bucket+"/"+prefix]
-	if !ok {
-		return 0, fmt.Errorf("nothing under gs://%s/%s", bucket, prefix)
-	}
-	var n int64
-	err := filepath.WalkDir(src, func(p string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return err
-		}
-		rel, _ := filepath.Rel(src, p)
-		b, err := os.ReadFile(p)
-		if err != nil {
-			return err
-		}
-		os.MkdirAll(filepath.Join(dir, filepath.Dir(rel)), 0o755)
-		n += int64(len(b))
-		return os.WriteFile(filepath.Join(dir, rel), b, 0o644)
-	})
-	return n, err
 }
 
 type published struct {
@@ -149,7 +127,7 @@ func queued(t *testing.T, x, hands int) (session.Plan, []byte, *fakeFiles) {
 	t.Helper()
 	wasm := tgenWasm(t)
 	files := &fakeFiles{local: map[string]string{}, got: map[string]int{}}
-	msg := planMessage{V: 1, Secret: "s3cret", Modules: map[string]string{}, Data: map[string]string{}}
+	msg := planMessage{V: 1, Secret: "s3cret", Modules: map[string]string{}, Data: map[string]map[string]string{}}
 	var es []session.Entrant
 	for _, a := range []string{"badger", "jaguar", "cheetah", "anglerfish"} {
 		m, err := session.Load(a, wasm, guests+"tgen/animals/"+a)
@@ -159,8 +137,7 @@ func queued(t *testing.T, x, hands int) (session.Plan, []byte, *fakeFiles) {
 		es = append(es, m.Entrant)
 		msg.Modules[m.Module] = "gs://bots/modules/" + m.Module
 		files.local["bots/modules/"+m.Module] = wasm
-		msg.Data[m.Data] = "gs://bots/data/" + m.Data + "/"
-		files.local["bots/data/"+m.Data+"/"] = guests + "tgen/animals/" + a
+		putData(t, &msg, files, m.Data, guests+"tgen/animals/"+a)
 	}
 	p, err := session.NewPlan("sess-1", 7, x, es[0], es[1:])
 	if err != nil {
@@ -173,6 +150,31 @@ func queued(t *testing.T, x, hands int) (session.Plan, []byte, *fakeFiles) {
 		t.Fatal(err)
 	}
 	return p, b, files
+}
+
+// putData puts each file under dir in the bucket as the bots' bucket
+// keeps a coach's files, by its sha256, and lists it under its path for
+// the data sha.
+func putData(t *testing.T, msg *planMessage, files *fakeFiles, sha, dir string) {
+	t.Helper()
+	list := map[string]string{}
+	err := filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(dir, p)
+		obj := fmt.Sprintf("bots/data/%x", sha256.Sum256(b))
+		files.local[obj], list[filepath.ToSlash(rel)] = p, "gs://"+obj
+		return nil
+	})
+	if err != nil || len(list) == 0 {
+		t.Fatalf("data %s: %v, %d files", dir, err, len(list))
+	}
+	msg.Data[sha] = list
 }
 
 func testConfig(t *testing.T, ps *fakePlans, pub *published, files *fakeFiles) config {
@@ -211,8 +213,8 @@ func TestJobPlaysAQueuedPlan(t *testing.T) {
 			t.Fatalf("%s came down %d times", k, n)
 		}
 	}
-	if len(files.got) != 5 { // tgen's module once, and four data directories
-		t.Fatalf("downloads %v", files.got)
+	if len(files.got) != len(files.local) { // tgen's module, and every file of the four animals' data
+		t.Fatalf("downloads %v of %d objects", files.got, len(files.local))
 	}
 }
 
@@ -277,6 +279,16 @@ func TestJobHandsBackOnFailure(t *testing.T) {
 	twice.Tables, twice.Table = 2, []session.TablePlan{p.Table[0], p.Table[0]}
 	om["plan"] = json.RawMessage(twice.JSON())
 	twiceMsg, _ := json.Marshal(om)
+	var bad planMessage // a data file outside its folder, and a data sha with no files
+	json.Unmarshal(msg, &bad)
+	var dsha string
+	for k := range bad.Data {
+		dsha = k
+	}
+	bad.Data[dsha]["../outside"] = "gs://bots/data/x"
+	outsideMsg, _ := json.Marshal(bad)
+	bad.Data[dsha] = map[string]string{}
+	noFilesMsg, _ := json.Marshal(bad)
 	sha := p.SHA()
 	wrong := "a" + sha[1:] // another sha: its first digit changed
 	if sha[0] == 'a' {
@@ -298,6 +310,8 @@ func TestJobHandsBackOnFailure(t *testing.T) {
 		"not a plan":    {[]byte("[]"), p.Session, sha, false, "plan message"},
 		"memory":        {overMsg, p.Session, over.SHA(), false, "above the plan's seat limit"},
 		"table twice":   {twiceMsg, p.Session, twice.SHA(), false, "numbered 0"},
+		"outside":       {outsideMsg, p.Session, sha, false, "not a path inside its folder"},
+		"no files":      {noFilesMsg, p.Session, sha, false, "gives no files"},
 	} {
 		fs := &fakeFiles{local: map[string]string{}, got: map[string]int{}}
 		for k, v := range files.local {
@@ -305,8 +319,8 @@ func TestJobHandsBackOnFailure(t *testing.T) {
 			if tc.swap && strings.HasPrefix(k, "bots/modules/") {
 				fs.local[k] = other
 			}
-			if name == "data" && strings.HasPrefix(k, "bots/data/") { // every bot's data is the badger's
-				fs.local[k] = guests + "tgen/animals/badger"
+			if name == "data" && strings.HasPrefix(k, "bots/data/") { // every data file's bytes are another's
+				fs.local[k] = other
 			}
 		}
 		ps := &fakePlans{queue: []pubsub.Received{{AckID: "a", ID: "m", Data: tc.data, Attributes: map[string]string{"session": tc.session, "plan_sha": tc.sha}}}}
@@ -397,7 +411,7 @@ func TestJobSeatsWithinTheirReservation(t *testing.T) {
 		t.Fatal(err)
 	}
 	files := &fakeFiles{local: map[string]string{}, got: map[string]int{}}
-	msg := planMessage{V: 1, Secret: "s3cret", Modules: map[string]string{}, Data: map[string]string{}}
+	msg := planMessage{V: 1, Secret: "s3cret", Modules: map[string]string{}, Data: map[string]map[string]string{}}
 	var es []session.Entrant
 	for _, b := range []struct{ name, wasm, data string }{
 		{"Badger", tgenWasm(t), guests + "tgen/animals/badger"}, {"Hog", hogPath, ""}, {"Jaguar", tgenWasm(t), guests + "tgen/animals/jaguar"},
@@ -410,8 +424,7 @@ func TestJobSeatsWithinTheirReservation(t *testing.T) {
 		msg.Modules[m.Module] = "gs://bots/modules/" + m.Module
 		files.local["bots/modules/"+m.Module] = b.wasm
 		if m.Data != "" {
-			msg.Data[m.Data] = "gs://bots/data/" + m.Data + "/"
-			files.local["bots/data/"+m.Data+"/"] = b.data
+			putData(t, &msg, files, m.Data, b.data)
 		}
 	}
 	es[1].Memory = 256 << 20

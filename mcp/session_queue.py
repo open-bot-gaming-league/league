@@ -19,7 +19,8 @@ publishes the plan message to the plans topic, and starts one execution
 of the session job (jobs.py). The plan message is one JSON object,
 
     {"v": 1, "plan": <the plan>, "secret": "<64 hex>",
-     "modules": {"<module sha>": "gs://..."}, "data": {"<data sha>": "gs://.../"}}
+     "modules": {"<module sha>": "gs://..."},
+     "data": {"<data sha>": {"<path in the data folder>": "gs://..."}}}
 
 with the attributes session and plan_sha. The job pulls it, checks the
 plan's sha against plan_sha and each file it fetches against its sha,
@@ -59,8 +60,8 @@ import re
 import secrets
 import subprocess
 import time
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 import anyio.to_thread
@@ -99,15 +100,16 @@ class Refused(RuntimeError):
 @dataclass(frozen=True)
 class Seat:
     """A bot for a session: its name at the table, its module's sha and
-    where the job fetches it, its data's (DataSHA), the prefix it is under
-    and its size, if it has data, and the most memory it has been seen to
-    use (0: never measured), from which a defender's reservation is made."""
+    where the job fetches it, its data's sha (DataSHA), files and size, if
+    it has data (each file's path in its data folder -> where the job
+    fetches it), and the most memory it has been seen to use (0: never
+    measured), from which a defender's reservation is made."""
 
     name: str
     module_sha: str
     module_url: str
     data_sha: str = ""
-    data_url: str = ""
+    data_files: Mapping[str, str] = field(default_factory=dict)
     data_bytes: int = 0
     peak_bytes: int = 0
 
@@ -188,20 +190,40 @@ class PubSubTopic:
         return ids[0]
 
 
-def _locations(seats: Sequence[Seat]) -> tuple[dict[str, str], dict[str, str]]:
-    """The plan message's modules and data: each sha's one location."""
+def _locations(seats: Sequence[Seat]) -> tuple[dict[str, str], dict[str, dict[str, str]]]:
+    """The plan message's modules and data: each module sha's one location,
+    and each data sha's files, path -> location."""
     modules: dict[str, str] = {}
-    data: dict[str, str] = {}
+    data: dict[str, dict[str, str]] = {}
     for s in seats:
         if not SHA.fullmatch(s.module_sha) or not GS.fullmatch(s.module_url):
             raise QueueError(f"{s.name!r}: a module is a sha (64 lowercase hex) and a gs:// path")
-        if bool(s.data_sha) != bool(s.data_url) or (s.data_sha and (not SHA.fullmatch(s.data_sha)
-                                                                     or not GS.fullmatch(s.data_url) or not s.data_url.endswith("/"))):
-            raise QueueError(f"{s.name!r}: data is a sha and a gs:// prefix ending in /, both or neither")
-        for into, sha, url in ((modules, s.module_sha, s.module_url), (data, s.data_sha, s.data_url)):
-            if sha and into.setdefault(sha, url) != url:
-                raise QueueError(f"{s.name!r}: sha {sha} is at two places, {into[sha]} and {url}")
+        if bool(s.data_sha) != bool(s.data_files) or (s.data_sha and not SHA.fullmatch(s.data_sha)):
+            raise QueueError(f"{s.name!r}: data is a sha and its files, both or neither")
+        for path, url in s.data_files.items():
+            if not _inside(path) or not GS.fullmatch(url):
+                raise QueueError(f"{s.name!r}: a data file is a path inside its folder and a gs:// path: {path!r} {url!r}")
+        for into, sha, where in ((modules, s.module_sha, s.module_url), (data, s.data_sha, dict(s.data_files))):
+            if sha and into.setdefault(sha, where) != where:
+                raise QueueError(f"{s.name!r}: sha {sha} is at two places, {into[sha]} and {where}")
     return modules, data
+
+
+def data_sha(files: Iterable[Mapping]) -> str:
+    """A bot's data's sha (session.DataSHA) from its files' paths, sizes
+    and sha256s alone ({path, size, sha256}, as a submission declares them):
+    the SHA-256 of a line "<path>\\0<size>\\0<sha256>\\n" per file, in path order."""
+    h = hashlib.sha256()
+    for f in sorted(files, key=lambda f: f["path"].encode()):
+        h.update(f"{f['path']}\0{f['size']}\0{f['sha256']}\n".encode())
+    return h.hexdigest()
+
+
+def _inside(path: str) -> bool:
+    """Whether path names a file inside a folder: slash-separated and
+    relative, with no empty, "." or ".." element (as Go's fs.ValidPath
+    has it, which the job checks too) and no backslash."""
+    return path != "" and all(p not in ("", ".", "..") for p in path.split("/")) and "\\" not in path
 
 
 class SessionQueue:

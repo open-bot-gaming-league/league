@@ -17,7 +17,8 @@
 //	OBGL_SESSION_WORK       where modules and data are written (a temporary directory)
 //
 // A plan message's data is {"v": 1, "plan": <the plan>, "secret": ...,
-// "modules": {sha: gs://...}, "data": {sha: gs://.../}}, with the
+// "modules": {sha: gs://...}, "data": {sha: {path: gs://...}}}: each data
+// sha's files, each at its path in the bot's data folder. It has the
 // attributes session and plan_sha, the sha the queue stored; a plan whose
 // own sha is not that one is handed back, and dead-letters in the end.
 //
