@@ -82,7 +82,7 @@ from starlette.responses import HTMLResponse, JSONResponse, Response  # noqa: E4
 
 from oauth import OAuthConfig, register_login_routes  # noqa: E402
 from markdown_lite import render_markdown  # noqa: E402
-from pages import LEGAL_PAGES, SMALL_STYLE, legal_links, render  # noqa: E402
+from pages import LEGAL_PAGES, SMALL_STYLE, feedback_link, legal_links, render  # noqa: E402
 from table_client import TableClient, TableError  # noqa: E402
 from session_dir import SessionDir  # noqa: E402
 from session_web import SESSIONS_PATH, SessionWeb, register_session_routes  # noqa: E402
@@ -244,19 +244,27 @@ ranked tables' results. {_SIGN_IN_LINE[oauth]}</p>""")
 <li><a href="{NEWS_PATH}">News</a> (what changed, release by release)</li>
 <li><a href="{GITHUB_URL}">Source on GitHub</a></li>
 </ul>
-<p class="small">{legal_links()}</p>""",
+<p class="small">{legal_links()}{_feedback(oauth, "/")}</p>""",
         SMALL_STYLE,
     )
 
 
-DOCS_INDEX_HTML = render(
-    "Open Bot Gaming League docs",
-    f"""<h1>Open Bot Gaming League docs</h1>
+def _feedback(oauth: bool, here: str) -> str:
+    """The footer's Feedback link, where the league's table (which takes
+    feedback) is: with OAuth on."""
+    return f" &middot; {feedback_link(here)}" if oauth else ""
+
+
+def docs_index_html(oauth: bool) -> str:
+    """The docs index; oauth: the footer links Feedback."""
+    return render(
+        "Open Bot Gaming League docs",
+        f"""<h1>Open Bot Gaming League docs</h1>
 <p>The documents as markdown, and the legal pages, served from the same release as the connector.</p>
 {_DOC_LINKS}
 <p>For an AI: <a href="/llms.txt">llms.txt</a>, the index, and <a href="/llms-full.txt">llms-full.txt</a>, every document in one file.</p>
-<p><a href="/">Back</a> &middot; <a href="{GITHUB_URL}">GitHub</a></p>""",
-)
+<p><a href="/">Back</a> &middot; <a href="{GITHUB_URL}">GitHub</a>{_feedback(oauth, "/docs/")}</p>""",
+    )
 
 
 def read_doc(name: str) -> str:
@@ -276,6 +284,7 @@ def _register_docs_routes(server: MCPServer, oauth: OAuthConfig | None, ring: bo
     practice, harmless under stdio). Files are read as bytes on every
     request so what is served is exactly what is in the repo/image."""
     landing_page = landing_html(oauth is not None, oauth.resource_url if oauth else CONNECTOR_URL, ring)
+    docs_index_page = docs_index_html(oauth is not None)
 
     @server.custom_route("/", methods=["GET"])
     async def landing(request: Request) -> Response:  # noqa: ARG001
@@ -288,7 +297,7 @@ def _register_docs_routes(server: MCPServer, oauth: OAuthConfig | None, ring: bo
 
         @server.custom_route(index_path, methods=["GET"])
         async def docs_index(request: Request) -> Response:  # noqa: ARG001
-            return HTMLResponse(DOCS_INDEX_HTML)
+            return HTMLResponse(docs_index_page)
 
     def _file_route(filename: str, path: str) -> None:
         @server.custom_route(f"/docs/{filename}", methods=["GET"])
@@ -314,7 +323,7 @@ def _register_docs_routes(server: MCPServer, oauth: OAuthConfig | None, ring: bo
         @server.custom_route(url_path, methods=["GET"])
         async def serve(request: Request) -> Response:  # noqa: ARG001
             title, body = render_markdown(read_doc(name))
-            footer = f'<p class="small"><a href="/">Home</a> &middot; {legal_links(exclude=name)}</p>'
+            footer = f'<p class="small"><a href="/">Home</a> &middot; {legal_links(exclude=name)}{_feedback(oauth is not None, url_path)}</p>'
             return HTMLResponse(render(title, f"{body}\n{footer}", SMALL_STYLE))
 
     for name, url_path, _label in LEGAL_PAGES:
@@ -324,7 +333,7 @@ def _register_docs_routes(server: MCPServer, oauth: OAuthConfig | None, ring: bo
     async def news(request: Request) -> Response:  # noqa: ARG001
         title, body = render_markdown(read_doc("news"))
         footer = (f'<p class="small"><a href="/">Home</a> &middot; <a href="/docs/{DOC_FILES["news"][0]}">markdown</a>'
-                  f' &middot; {legal_links()}</p>')
+                  f' &middot; {legal_links()}{_feedback(oauth is not None, NEWS_PATH)}</p>')
         return HTMLResponse(render(title, f"{body}\n{footer}", SMALL_STYLE))
 
 

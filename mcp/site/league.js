@@ -9,7 +9,11 @@
 // shows: the league's mark, the nav (Sessions when the league has session
 // pages, the six-seat table when it has one, the heads-up table), the
 // account's last 7 days and latest session (from the session list), who is
-// signed in, and Sign out. The script tag's data-here names the page it is on.
+// signed in, Feedback, and Sign out. The script tag's data-here names the page it is on.
+// Feedback opens a box under the header: what is typed there is sent, with
+// the page's address, to /table/site/api/feedback (feedback.py), signed in
+// or not. The pages without the header link the feedback page instead,
+// whose box is open (data-here "feedback") and names the page in its ?from=.
 // Keys pressed on it are its own: the tables' key handlers leave them alone.
 // Sessions and the stats show only where the league has session pages.
 (function () {
@@ -55,14 +59,16 @@
   // The header is built once; each part is redrawn only when its text
   // changes, and a control that had the keyboard's focus has it again after
   // (a redraw replaces the part's nodes).
-  var PARTS = ["brand", "nav", "stats", "credits", "me"];
+  var PARTS = ["brand", "nav", "stats", "credits", "feedback", "me"];
+  var FEEDBACK = "/table/site/api/feedback";
+  var FEEDBACK_MAX = 4000;  // characters (feedback.py)
   function build() {
     head = document.createElement("header");
     head.className = "league-header";
     head.id = "league-header";
     head.innerHTML = PARTS.map(function (p) {
-      return (p === "me" ? '<span class="lg-spacer"></span>' : "") + '<span class="lg-part" data-part="' + p + '"></span>';
-    }).join("");
+      return (p === "feedback" ? '<span class="lg-spacer"></span>' : "") + '<span class="lg-part" data-part="' + p + '"></span>';
+    }).join("") + box();
     document.body.insertBefore(head, document.body.firstChild);
     document.body.classList.add("with-league-header");
   }
@@ -89,6 +95,9 @@
     // The account's compute credits, where sessions are queued here: what a session costs comes out of it.
     put("credits", site && site.credits != null ? '<div class="lg-stat lg-credits" title="Your compute credits"><span class="lg-k">Credits</span>' +
       '<span class="lg-v" id="league-credits">' + num(site.credits) + "</span></div>" : "");
+    put("feedback", '<button type="button" id="league-feedback-open" data-key="feedback" title="Feedback" aria-expanded="' +
+      (open() ? "true" : "false") + '" aria-controls="league-feedback"><span class="lg-fb-icon" aria-hidden="true"></span>' +
+      '<span class="lg-fb-word">Feedback</span></button>');
     put("me", site ? '<span class="lg-who" title="' + esc(who) + '">' + esc(who) + "</span>" +
       '<button type="button" id="league-signout" data-key="signout" data-href="' + esc(site.signOut) + '">Sign out</button>' : "");
   }
@@ -106,6 +115,62 @@
     get(LIST).then(function (l) { list = l; draw(); }, function () {});
   }
 
+  // ---- Feedback -------------------------------------------------------------
+  // The box is inside the header, so the tables' key handlers leave its keys alone.
+  function box() {
+    return '<div class="lg-feedback" id="league-feedback" role="dialog" aria-label="Feedback" hidden>' +
+      '<label for="league-feedback-text">Tell us what you think, what broke, or what you wish this page did.</label>' +
+      '<textarea id="league-feedback-text" rows="5" maxlength="' + FEEDBACK_MAX + '"></textarea>' +
+      '<p class="lg-fb-note">Sent with this page\'s address, and your account if you are signed in.</p>' +
+      '<div class="lg-fb-row"><span class="lg-fb-status" id="league-feedback-status" role="status"></span>' +
+      '<button type="button" id="league-feedback-cancel">Close</button>' +
+      '<button type="button" id="league-feedback-send">Send</button></div></div>';
+  }
+  function panel() { return document.getElementById("league-feedback"); }
+  function open() { return !!panel() && !panel().hidden; }
+  function show(on) {
+    panel().hidden = !on;
+    var b = document.getElementById("league-feedback-open");
+    if (b) b.setAttribute("aria-expanded", on ? "true" : "false");
+    if (on) document.getElementById("league-feedback-text").focus();
+    else if (b && here !== "feedback") b.focus();
+  }
+  function status(text) { document.getElementById("league-feedback-status").textContent = text; }
+  // The page the feedback is about: this one, or on the feedback page the one it was opened from.
+  function about() {
+    if (here !== "feedback") return location.href;
+    var from = new URLSearchParams(location.search).get("from") || "";
+    return from.charAt(0) === "/" && from.charAt(1) !== "/" ? location.origin + from : "";
+  }
+  function send() {
+    var text = document.getElementById("league-feedback-text"), go = document.getElementById("league-feedback-send");
+    if (!text.value.trim()) { status("Write something first."); text.focus(); return; }
+    go.disabled = true;
+    status("Sending\u2026");
+    fetch(FEEDBACK, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({ text: text.value, page: about() }) })
+      .then(function (r) {
+        if (r.ok) { text.value = ""; status("Thanks: sent."); return; }
+        return r.json().then(function (b) { status(b.error || "Not sent (" + r.status + ")."); },
+                             function () { status("Not sent (" + r.status + ")."); });
+      }, function () { status("Not sent: no connection. Try again."); })
+      .then(function () { go.disabled = false; text.focus(); });
+  }
+  document.addEventListener("click", function (e) {
+    var t = e.target.closest ? e.target : null;
+    if (!t) return;
+    if (t.closest("#league-feedback-open")) { status(""); show(!open()); }
+    else if (t.closest("#league-feedback-cancel")) {
+      // the page it came from: back, which keeps that page as it was (a sign-in in progress), else its address
+      if (here === "feedback") { if (history.length > 1) history.back(); else location.href = about() || "/"; }
+      else show(false);
+    }
+    else if (t.closest("#league-feedback-send")) send();
+  });
+  document.addEventListener("keydown", function (e) {
+    if (e.key === "Escape" && open() && panel().contains(e.target)) show(false);
+  });
+
   document.addEventListener("click", function (e) {
     var out = e.target.closest && e.target.closest("#league-signout");
     if (!out) return;
@@ -118,6 +183,7 @@
 
   function start() {
     draw();
+    if (here === "feedback") show(true);
     get(SITE).then(function (s) {
       site = s;
       draw();

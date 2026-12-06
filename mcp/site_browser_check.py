@@ -187,14 +187,35 @@ def main():
             if shots:
                 page.screenshot(path=os.path.join(shots, "header-credits-1280.png"), clip={"x": 0, "y": 0, "width": 1280, "height": 60})
 
-        @step("PHONE: at 390 wide the header's nav and Sign out are wholly on screen; the balance goes, as the stats do")
+        @step("FEEDBACK: the header's Feedback opens a box that takes the keys and sends what is typed with this page's address")
+        def _():
+            page.locator("#league-feedback-open").click()
+            page.wait_for_selector("#league-feedback:not([hidden])", timeout=5000)
+            focus = page.evaluate("() => document.activeElement.id")
+            assert focus == "league-feedback-text", focus
+            page.keyboard.type("fold k r")  # the page's own keys stay in the box
+            with page.expect_request("**/table/site/api/feedback") as sent:
+                page.locator("#league-feedback-send").click()
+            body = sent.value.post_data_json
+            assert body == {"text": "fold k r", "page": base + "/table/sessions/alices"}, body
+            page.wait_for_function("() => document.querySelector('#league-feedback-status').textContent === 'Thanks: sent.'", timeout=5000)
+            left = page.evaluate("() => document.querySelector('#league-feedback-text').value")
+            assert left == "", left
+            if shots:
+                page.screenshot(path=os.path.join(shots, "feedback-1280.png"))
+            page.keyboard.press("Escape")  # the box has the keys again after a send
+            assert page.locator("#league-feedback").is_hidden(), "Escape left the box open"
+            focus = page.evaluate("() => document.activeElement.id")
+            assert focus == "league-feedback-open", focus
+
+        @step("PHONE: at 390 wide the header's nav, Feedback and Sign out are wholly on screen; the balance goes, as the stats do")
         def _():
             page.set_viewport_size({"width": 390, "height": 844})
             page.wait_for_timeout(300)
             assert not page.locator("#league-credits").is_visible()
-            inside = page.evaluate("""() => [...document.querySelectorAll('header.league-header nav a, #league-signout')].every(e => {
+            inside = page.evaluate("""() => [...document.querySelectorAll('header.league-header nav a, #league-feedback-open, #league-signout')].every(e => {
   const r = e.getBoundingClientRect(); return r.width > 0 && r.left >= 0 && r.right <= innerWidth && r.top >= 0; })""")
-            assert inside, ("the header's nav or Sign out is off a phone's screen", page.evaluate("""() => [...document.querySelectorAll('header.league-header nav a, #league-signout')].map(e => { const r = e.getBoundingClientRect(); return [e.textContent, Math.round(r.left), Math.round(r.right), Math.round(r.top)]; }).concat([[innerWidth, document.querySelector('header.league-header').scrollWidth]])"""))
+            assert inside, ("the header's nav, Feedback or Sign out is off a phone's screen", page.evaluate("""() => [...document.querySelectorAll('header.league-header nav a, #league-feedback-open, #league-signout')].map(e => { const r = e.getBoundingClientRect(); return [e.textContent, Math.round(r.left), Math.round(r.right), Math.round(r.top)]; }).concat([[innerWidth, document.querySelector('header.league-header').scrollWidth]])"""))
             if shots:
                 page.screenshot(path=os.path.join(shots, "sessions-390.png"))
 
@@ -203,6 +224,25 @@ def main():
             page.set_viewport_size({"width": 1280, "height": 800})
             page.locator("#league-signout").click()
             page.wait_for_url(lambda u: "/login" in u, timeout=10000)
+
+        @step("FEEDBACKPAGE: signed out, the docs' Feedback link opens the feedback page's box, which names the docs; Close goes back")
+        def _():
+            page.unroute("**/table/site/api/header")  # CREDITS' answer, which would make a signed-out header signed in
+            page.goto(base + "/docs/")
+            page.get_by_role("link", name="Feedback").click()  # the docs' footer link
+            page.wait_for_url(base + "/table/feedback/?from=/docs/", timeout=5000)
+            page.wait_for_selector("#league-feedback:not([hidden])", timeout=5000)
+            focus = page.evaluate("() => document.activeElement.id")
+            assert focus == "league-feedback-text", focus
+            page.keyboard.type("hello")
+            with page.expect_request("**/table/site/api/feedback") as sent:
+                page.locator("#league-feedback-send").click()
+            assert sent.value.post_data_json == {"text": "hello", "page": base + "/docs/"}, sent.value.post_data_json
+            page.wait_for_function("() => document.querySelector('#league-feedback-status').textContent === 'Thanks: sent.'", timeout=5000)
+            if shots:
+                page.screenshot(path=os.path.join(shots, "feedback-page-1280.png"))
+            page.locator("#league-feedback-cancel").click()  # Close: back to the page it came from
+            page.wait_for_url(base + "/docs/", timeout=5000)
 
         for name, fn in steps:
             try:

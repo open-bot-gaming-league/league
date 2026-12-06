@@ -71,3 +71,10 @@ def test_the_table_signs_in_as_the_sites_own_client():
     import table_web
 
     assert table_web.TABLE_CLIENT_ID == web.SITE_CLIENT_ID
+
+
+def test_the_sign_in_page_links_feedback():
+    """The sign-in page has no league header: it links the feedback page,
+    naming itself, without its request id."""
+    page = web.sign_in_page(_provider("github"), "req", None, "claude.ai")
+    assert '<a href="/table/feedback/?from=/login">Feedback</a>' in page

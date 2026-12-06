@@ -2,6 +2,10 @@
 docs index, legal pages). The sign-in page has its own look (oauth/web.py).
 Callers escape their own content."""
 
+from urllib.parse import quote
+
+from league_header import FEEDBACK_PATH
+
 PAGE = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -33,6 +37,14 @@ def legal_link(name: str, attrs: str = "") -> str:
 def legal_links(exclude: str | None = None) -> str:
     """Links to the legal pages, `exclude` (a docs() name) left out."""
     return " &middot; ".join(legal_link(name) for name, _, _ in LEGAL_PAGES if name != exclude)
+
+
+def feedback_link(here: str) -> str:
+    """The link to the Feedback box's own page (table_web.py), for a page
+    without the league's header, from the page at path `here`, which it
+    names as the page the feedback is about. It is served only where the
+    league's table is (OAuth on)."""
+    return f'<a href="{FEEDBACK_PATH}/?from={quote(here, safe="/")}">Feedback</a>'
 
 
 def render(title: str, body: str, style: str = "") -> str:

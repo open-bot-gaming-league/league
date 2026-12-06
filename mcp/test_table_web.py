@@ -525,7 +525,8 @@ async def test_the_league_header_is_served_to_every_page_and_says_who_is_signed_
 @pytest.mark.asyncio
 async def test_feedback_is_sent_from_any_page_signed_in_or_not(site_on, info_table):
     """POST /table/site/api/feedback (feedback.py): from a page of this site
-    only, as JSON; it names the signed-in account, or none."""
+    only, as JSON; it names the signed-in account, or none; the feedback
+    page is the box with the header, under the table pages' policy."""
     import secrets
 
     import feedback as fb
@@ -561,6 +562,12 @@ async def test_feedback_is_sent_from_any_page_signed_in_or_not(site_on, info_tab
                                         headers={"x-forwarded-for": addr})).status_code == 204
             r = await http.post("/table/site/api/feedback", json={"text": "x"}, headers={"x-forwarded-for": addr})
             assert r.status_code == 429 and int(r.headers["retry-after"]) > 0
+            page = await http.get("/table/feedback/?from=/docs/")
+            assert page.status_code == 200 and 'data-here="feedback"' in page.text
+            assert "script-src" not in page.headers["content-security-policy"] and "default-src 'self'" in page.headers["content-security-policy"]
+            assert (await http.get("/table/feedback")).status_code == 200
+            for path in ("/", "/docs/", "/docs/privacy", "/docs/terms", "/news"):  # the pages without the header link it
+                assert f'<a href="/table/feedback/?from={path}">Feedback</a>' in (await http.get(path)).text, path
         async with site.browser(USER_A) as browser:
             assert (await browser.post("/table/site/api/feedback", json={"text": "the dock " + tag, "page": "p"})).status_code == 204
         got = sorted((r["text"], r["account"], r["page"]) for r in (await sent()).values() if r["text"].endswith(tag))

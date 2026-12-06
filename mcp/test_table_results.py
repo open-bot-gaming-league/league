@@ -15,9 +15,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import pytest
+
 from mcp import Client
 
 import oauth_testing as ot
+from league_header import with_league_header
 import server as server_module
 from oauth import OAuthConfig
 from oauth.idp import github
@@ -113,12 +115,13 @@ async def test_with_sign_in_the_tool_links_the_page_and_the_page_is_open(table_u
     with serve_asgi(server.streamable_http_app(), free_port):
         # No sign-in: the page is anyone's with the link.
         with urllib.request.urlopen(f"{base}/table/results/table-p8", timeout=10) as r:
-            assert r.status == 200 and r.read() == PAGE
+            assert r.status == 200 and r.read() == with_league_header(PAGE, "results")  # the table's page, with the header (Feedback)
             assert r.headers["Content-Type"].startswith("text/html")
             assert "frame-ancestors 'none'" in r.headers["Content-Security-Policy"]
         with pytest.raises(urllib.error.HTTPError) as e:
             urllib.request.urlopen(f"{base}/table/results/nope", timeout=10)
-        assert e.value.code == 404 and b"No such table" in e.value.read()
+        page = e.value.read()
+        assert e.value.code == 404 and b"No such table" in page and b'data-here="results"' in page
 
 
 @pytest.mark.asyncio

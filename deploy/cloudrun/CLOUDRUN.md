@@ -394,9 +394,11 @@ Cloud Run's request logs are Google's, kept for its default retention.
 
 ### Feedback
 
-What someone sends as feedback from a page of the site, with the page's
-address and the signed-in account (or none), goes to
-`POST /table/site/api/feedback` (`mcp/feedback.py`). It lands in `oauth_feedback`, one document each;
+The Feedback button in the league's header, and the Feedback link at the
+foot of the pages without the header (the landing page, the docs, the
+news), send what someone types, with the page's address and the
+signed-in account (or none), to `POST /table/site/api/feedback`
+(`mcp/feedback.py`). It lands in `oauth_feedback`, one document each;
 nothing is emailed or posted anywhere. Rates per hour live in
 `oauth_feedback-rate` and expire with their hour (the TTL policy above):
 an account 10, an address without an account 3 (kept only as its

@@ -10,6 +10,7 @@ or their program with a program token (programs.py).
     GET  /table/<asset>              the page's files (table.js, table.css, cardmotion.js, sizing.js)
     GET  /table/site/<file>          the league's header (league.js, league.css), on every page of the site
     POST /table/site/api/feedback    {text, page}: the Feedback box (feedback.py), signed in or not: 204
+    GET  /table/feedback/            the Feedback box on a page of its own (?from=<the page it was opened from>)
     GET  /table/site/api/header      for the header: {account: {name}, signOut, nav: {sessions, ring}[, credits]}:
                                      credits, the account's balance, where sessions are queued here (credits.py)
     GET  /table/signin?next=<path>   sign in (GitHub or Google), then back to <path>
@@ -81,7 +82,7 @@ from credits import Credits
 from oauth.provider import LeagueOAuthProvider, pkce_pair
 import feedback
 from feedback import Feedback
-from league_header import SITE_FILES, SITE_PATH, with_league_header
+from league_header import FEEDBACK_PAGE, FEEDBACK_PATH, SITE_FILES, SITE_PATH, with_league_header
 from oauth.web import SITE_CLIENT_ID, league_page
 from pages import render
 from programs import ProgramTokens
@@ -362,22 +363,29 @@ class TableWeb:
 
     async def results(self, request: Request) -> Response:
         """/table/results/<id>: a ranked table's results page, as the table
-        serves it. Open to anyone with the link, signed in or not."""
+        serves it, with the league's header (its Feedback too). Open to
+        anyone with the link, signed in or not."""
         table_id = request.path_params["id"]
         status, ctype, body = await anyio.to_thread.run_sync(
             lambda: self.client.asset("results/" + quote(table_id, safe="")))
         if status == 404:
             table = await self.ranked.view(table_id) if self.ranked is not None else None
             if table is not None and table["state"] in ("queued", "running"):
-                return HTMLResponse(render(*_not_yet(table)), headers=_PAGE_HEADERS)
+                return self._results_page(render(*_not_yet(table)))
             if table is not None and table["state"] == "failed":
-                return HTMLResponse(render("Did not finish", "<h1>Did not finish</h1><p>This ranked table stopped before "
-                                           "it finished, so it has no results.</p>"), headers=_PAGE_HEADERS)
-            return HTMLResponse(render("No such table", "<h1>No such table</h1><p>There are no results for that ranked table.</p>"),
-                                status_code=404, headers=_PAGE_HEADERS)
+                return self._results_page(render("Did not finish", "<h1>Did not finish</h1><p>This ranked table stopped before "
+                                                  "it finished, so it has no results.</p>"))
+            return self._results_page(render("No such table", "<h1>No such table</h1><p>There are no results for that ranked table.</p>"),
+                                      status=404)
         if status != 200:
             raise TableError(status, "the table did not serve the results")
-        return Response(body, media_type=ctype, headers=_PAGE_HEADERS)
+        return self._results_page(body, ctype)
+
+    @staticmethod
+    def _results_page(page: str | bytes, ctype: str = "text/html; charset=utf-8", status: int = 200) -> Response:
+        """A results page as served: with the league's header in its head."""
+        body = page.encode() if isinstance(page, str) else page
+        return Response(with_league_header(body, "results"), status_code=status, media_type=ctype, headers=_PAGE_HEADERS)
 
     async def asset(self, name: str) -> Response:
         status, ctype, body = await anyio.to_thread.run_sync(lambda: self.client.asset(name))
@@ -501,7 +509,7 @@ class TableWeb:
         return self._finish(JSONResponse(body, headers={"Cache-Control": "no-store"}), fresh)
 
     async def send_feedback(self, request: Request) -> Response:
-        """/table/site/api/feedback {text, page}: a Feedback send
+        """/table/site/api/feedback {text, page}: the Feedback box's send
         (feedback.py), from a page of this site; signed in or not. 204, or
         400/413/429 (Retry-After) with why."""
         headers = {"Cache-Control": "no-store"}
@@ -519,6 +527,12 @@ class TableWeb:
                 headers["Retry-After"] = str(e.retry_after)
             return self._finish(JSONResponse({"error": str(e)}, status_code=e.status, headers=headers), fresh)
         return self._finish(Response(status_code=204, headers=headers), fresh)
+
+    async def feedback_page(self, request: Request) -> Response:  # noqa: ARG002
+        """/table/feedback/: the Feedback box on a page of its own, with the
+        league's header, for the pages that have no header (the landing
+        page, the docs, the news); ?from= is the page it was opened from."""
+        return FileResponse(FEEDBACK_PAGE, headers=_PAGE_HEADERS)
 
     async def who(self, account: str | None) -> dict | None:
         """The signed-in player as the pages show them in their header:
@@ -661,6 +675,8 @@ def register_table_routes(server: MCPServer, web: TableWeb) -> None:
 
     server.custom_route(SITE_PATH + "/api/header", methods=["GET"])(web.header)
     server.custom_route(SITE_PATH + "/api/feedback", methods=["POST"])(web.send_feedback)
+    for path in (FEEDBACK_PATH, FEEDBACK_PATH + "/"):  # both spellings answer directly, as the table's do
+        server.custom_route(path, methods=["GET"])(web.feedback_page)
     server.custom_route(SITE_PATH + "/{name}", methods=["GET"])(site_file)
     api = {
         ("GET", "info"): web.api(web.info, auth=False),

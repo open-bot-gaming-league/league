@@ -1,9 +1,10 @@
 """The league's header: one component on every page of the site (the
-session pages, the six-seat table, the heads-up table). Its files are
-site/league.js and site/league.css (league.js says what it shows), served
-at /table/site/ with the league's mark (o13.svg) (table_web.py). The session pages name them in their own
-HTML; the tables' pages are the Go tables' own, so the league's proxy adds
-them (with_league_header). Standard library only: the browser checks use
+session pages, the six-seat table, the heads-up table, the ranked results,
+the feedback page). Its files are site/league.js and site/league.css
+(league.js says what it shows), served at /table/site/ with the league's
+mark (o13.svg) (table_web.py). The session and feedback pages name them in
+their own HTML; the tables' and results pages are the Go tables' own (or
+the league's), so the league's proxy adds them (with_league_header). Standard library only: the browser checks use
 it to serve the pages as the league does."""
 
 from pathlib import Path
@@ -13,6 +14,9 @@ SITE_STATIC = Path(__file__).parent / "site"
 MARK = Path(__file__).parent / "oauth" / "marks" / "o13.svg"  # the league's mark (marks/README.md)
 # What /table/site/<name> serves, by name.
 SITE_FILES = {"league.js": SITE_STATIC / "league.js", "league.css": SITE_STATIC / "league.css", "o13.svg": MARK}
+# The Feedback box on a page of its own, for the pages without the header (feedback.py).
+FEEDBACK_PATH = "/table/feedback"
+FEEDBACK_PAGE = SITE_STATIC / "feedback.html"
 
 
 def with_league_header(page: bytes, here: str) -> bytes:

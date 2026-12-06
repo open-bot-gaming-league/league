@@ -23,7 +23,7 @@ from mcp.server.mcpserver import MCPServer
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, RedirectResponse, Response
 
-from pages import legal_link
+from pages import feedback_link, legal_link
 
 from .allowlist import AllowlistUnavailable
 from .idp import callback_path
@@ -235,6 +235,7 @@ def sign_in_page(provider: LeagueOAuthProvider, request_id: str, client_name: st
         + "".join(buttons)
         + privacy
         + f'<p class="small">By continuing you agree to the {legal_link("terms", NEW_TAB)} and {legal_link("privacy", NEW_TAB)}.</p>'
+        + f'<p class="small">{feedback_link("/login")}</p>'
     )
 
 
