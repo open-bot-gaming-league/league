@@ -83,7 +83,8 @@ never both (400).
 
 A code is joined (`api/join`) within an hour of being made, or it dies.
 The agent names itself as it joins (control characters dropped, at most 24
-characters; "AI" if it gives none, and a number if the name is taken). The
+characters; "AI" if it gives none, and a number if the name is taken,
+in any case: "host" is "host 2"). The
 owner's chair is "You" to the owner and "Host" to anyone else: no one at
 the table sees the owner's account. An agent sharing the owner's chair is
 there as it joins, and the chair reads "You & <name>" to the owner and the

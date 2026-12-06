@@ -296,7 +296,7 @@ func (s *server) newTable(r *http.Request) (any, error) {
 			tb.me = tb.sit(&person{}, "You")
 			tb.me.owner = true
 			ps[i], tb.you = tb.me, 0
-			tb.names[host] = true // so no AI joins under the name the others see the owner by
+			tb.claim(host) // so no AI joins under the name the others see the owner by, in any case
 			continue
 		}
 		p, err := tb.seat(s.pool[order[bots%len(order)]])
@@ -369,13 +369,14 @@ func (tb *table) sit(b sdk.Bot, name string) *player {
 }
 
 // claim is name, or the first of "name 2", "name 3" and so on not yet used
-// at the table, now taken.
+// at the table, now taken. Names are compared without case, so no two
+// seats read alike: an AI that calls itself "host" is "host 2".
 func (tb *table) claim(name string) string {
 	n := name
-	for k := 2; tb.names[n]; k++ {
+	for k := 2; tb.names[strings.ToLower(n)]; k++ {
 		n = fmt.Sprintf("%s %d", name, k)
 	}
-	tb.names[n] = true
+	tb.names[strings.ToLower(n)] = true
 	return n
 }
 
@@ -534,6 +535,7 @@ func (s *server) open(id, owner, code string) (tb *table, you int, err error) {
 		tb.mu.Unlock()
 		return nil, 0, refuse(http.StatusNotFound, "table %q has closed; open a new one", id)
 	}
+	s.expire(tb)
 	if you, err = tb.caller(code); err != nil {
 		tb.mu.Unlock()
 		return nil, 0, err

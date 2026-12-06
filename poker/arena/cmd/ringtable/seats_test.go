@@ -296,6 +296,14 @@ func TestSeatNames(t *testing.T) {
 	if st.Seats[1].Name != "You 2" || st.Seats[2].Name != "Host 2" {
 		t.Fatalf("AIs named You and Host sit as %q and %q", st.Seats[1].Name, st.Seats[2].Name)
 	}
+	st = openPlay(t, ts, "p") // names are taken without case
+	call(t, ts, "POST", "/api/join", map[string]any{"seat": invite(t, ts, st, "p", 3), "name": "host"}, fresh(&j))
+	call(t, ts, "POST", "/api/join", map[string]any{"seat": invite(t, ts, st, "p", 4), "name": "YOU"}, fresh(&j))
+	call(t, ts, "POST", "/api/join", map[string]any{"seat": invite(t, ts, st, "p", 5), "name": "host 2"}, fresh(&j))
+	call(t, ts, "POST", "/api/next", map[string]any{"table": st.Table, "owner": "p", "hand": 0}, fresh(&st))
+	if st.Seats[3].Name != "host 2" || st.Seats[4].Name != "YOU 2" || st.Seats[5].Name != "host 2 2" {
+		t.Fatalf("AIs named host, YOU and host 2 sit as %q, %q and %q", st.Seats[3].Name, st.Seats[4].Name, st.Seats[5].Name)
+	}
 }
 
 // A code not joined within the hour dies; the chair can be given again.
@@ -353,7 +361,7 @@ func TestSeatRemovedTwiceBeforeTheNextHand(t *testing.T) {
 
 // the table has waited for a move.
 func TestSeatExpiryAndRemoval(t *testing.T) {
-	_, ts, clock := seatServer(t, 40)
+	s, ts, clock := seatServer(t, 40)
 	owner := "github:1"
 	st := openPlay(t, ts, owner)
 	late := invite(t, ts, st, owner, 1)
@@ -367,6 +375,12 @@ func TestSeatExpiryAndRemoval(t *testing.T) {
 	}
 	if v, _ := (as{owner: owner}).state(t, ts, st.Table); v.Seats[1].AI != nil {
 		t.Fatalf("an expired code still shows: %+v", v.Seats[1].AI)
+	}
+	s.mu.Lock()
+	_, kept := s.codes[late]
+	s.mu.Unlock()
+	if kept {
+		t.Fatal("an expired code stays in the server's index")
 	}
 	invite(t, ts, st, owner, 1) // given again
 

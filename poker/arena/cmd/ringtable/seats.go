@@ -309,6 +309,17 @@ func (s *server) leave(tb *table, c int) {
 	}
 }
 
+// expire takes away tb's seat codes that were not joined in time, so
+// they don't stay in the server's index until the table goes. The caller
+// holds tb.mu.
+func (s *server) expire(tb *table) {
+	for c, a := range tb.ais {
+		if tb.expired(a) {
+			s.dropCode(tb, c)
+		}
+	}
+}
+
 // dropCode takes chair c's seat code away: it dies at once.
 func (s *server) dropCode(tb *table, c int) {
 	a := tb.ais[c]
@@ -362,6 +373,7 @@ func (s *server) join(r *http.Request) (any, error) {
 	}
 	tb.mu.Lock()
 	defer tb.mu.Unlock()
+	s.expire(tb)
 	c, a := tb.byCode(q.Seat)
 	if tb.closed || a == nil {
 		return nil, refuse(http.StatusNotFound, "no table for that seat code: it was removed, it expired before it joined, or its table closed")

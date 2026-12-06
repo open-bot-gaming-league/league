@@ -480,6 +480,8 @@ def _register_ring_tools(server: MCPServer, ring: RingWeb, account: Callable[[],
 
     async def _play(seat: str | None, method: str, name: str, body: dict | None = None,
                     table: str | None = None) -> dict:
+        if seat is not None:  # each request a seat code makes counts against its rate, as over HTTP (429)
+            ring.take_seat(seat)
         return await ring.play(account() if seat is None else None, method, name, body, table, seat=seat)
 
     async def _state(seat: str | None) -> dict | None:

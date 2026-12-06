@@ -19,6 +19,7 @@ import httpx2
 import pytest
 
 import oauth_testing as ot
+import programs
 from conftest import USER_A, USER_B, _site
 from test_e2e_http import _payload
 from oauth.store import MemoryStore
@@ -487,6 +488,21 @@ async def test_a_seat_code_is_rate_limited(ring_site):
         codes = [r.status_code for r in answers]
         assert 429 in codes and set(codes) <= {200, 429}, codes
         assert len(FakeRing.seen) - asked == codes.count(200)
+
+
+@pytest.mark.asyncio
+async def test_a_seat_code_has_its_rate_over_mcp_too(ring_site):
+    """The ring tools with seat= count each request to the ring table
+    against the code's rate, as the HTTP path does: an agent signed in as
+    any account can't play someone's chair faster than the code may."""
+    _, code = await _seat_code(ring_site, USER_A)
+    token = await ring_site.agent_token(USER_B)
+    async with ot.mcp_client(f"{ring_site.base}/mcp", token) as mcp:
+        asked = len(FakeRing.seen)
+        outs = [_payload(r) for r in await asyncio.gather(*(mcp.call_tool("ring_table", {"seat": code}) for _ in range(100)))]
+        slowed = [o for o in outs if "slow down" in o.get("error", "")]
+        assert slowed and all("table" in o for o in outs if o not in slowed), outs[-1]
+        assert len(FakeRing.seen) - asked == len(outs) - len(slowed)  # refused before the ring table was asked
 
 
 @pytest.mark.asyncio
