@@ -59,7 +59,7 @@ def logical_lines(text):
 def run_form(rest):
     """The RUN forms this replays, as (kind, details); dies on any other.
 
-    go build [-buildmode=X] [-tags X] -o OUT PKG -> ("go build", (flags, OUT, PKG))
+    go build [-buildmode=X] [-tags X] [-ldflags X] -o OUT PKG -> ("go build", (flags, OUT, PKG))
     pip install --no-cache-dir -r FILE         -> ("pip install", toks)
     chmod +x PATH...                           -> ("chmod", toks)
     sha256sum -c FILE (relative to WORKDIR)    -> ("sha256sum", toks)
@@ -72,7 +72,7 @@ def run_form(rest):
             if toks[i].startswith("-buildmode="):
                 flags.append(toks[i])
                 i += 1
-            elif toks[i] == "-tags" and i + 1 < len(toks):
+            elif toks[i] in ("-tags", "-ldflags") and i + 1 < len(toks):
                 flags += toks[i:i + 2]
                 i += 2
             else:
@@ -122,6 +122,7 @@ class Image:
         self.entrypoint = None
         self.venv_bin = None
         self.arg_vars = {}
+        self.declared = set()
 
     def expand(self, s):
         stage_env = {**self.arg_vars, **(self.cur.env if self.cur else {})}
@@ -139,7 +140,9 @@ class Image:
 
     def ARG(self, rest):
         k, _, default = rest.partition("=")
-        self.arg_vars[k] = self.args.pop(k, default)
+        # As docker: a build arg is the value of every stage's ARG of that name.
+        self.arg_vars[k] = self.args.get(k, default)
+        self.declared.add(k)
 
     def ENV(self, rest):
         for tok in shlex.split(rest):
@@ -195,6 +198,7 @@ class Image:
         kind, toks = run_form(rest)
         if kind == "go build":
             flags, out, pkg = toks
+            flags = [self.expand(f) for f in flags]  # the shell's expansion of ARG and ENV values
             env = dict(os.environ, GOTOOLCHAIN="local")  # what the golang image sets
             env.update(st.env)
             out = st.path(out)
@@ -236,7 +240,7 @@ class Image:
             if fn is None or not op.isupper():
                 die(f"unsupported Dockerfile instruction {op!r} (extend image.py)")
             fn(rest.strip())
-        for k in sorted(self.args):  # docker warns, it does not fail
+        for k in sorted(set(self.args) - self.declared):  # docker warns, it does not fail
             print(f"image.py: warning: --build-arg {k} is not declared by any ARG in this Dockerfile", file=sys.stderr)
         if self.entrypoint is None:
             die("no ENTRYPOINT")

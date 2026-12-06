@@ -47,7 +47,7 @@ def test_the_image_has_what_every_job_runs():
     and the runtime stage copies to that path."""
     with open(DOCKERFILE, encoding="utf-8") as f:
         text = f.read()
-    built = set(re.findall(r"^RUN go build -o /out/(\w+) ", text, re.M))
+    built = set(re.findall(r"^RUN go build (?:.* )?-o /out/(\w+) ", text, re.M))
     copied = {"/app/" + dest.removeprefix("./"): out
               for out, dest in re.findall(r"^COPY --from=\w+ /out/(\w+) (\S+)$", text, re.M)}
     jobs = sorted(glob.glob(os.path.join(MCP, "..", "deploy", "cloudrun", "*-job.yaml")))
@@ -60,6 +60,31 @@ def test_the_image_has_what_every_job_runs():
             assert script and script.group(1) in ENTRY and f"mcp/{script.group(1)}.py" in text, (path, command)
         else:
             assert copied.get(command[0]) in built, (path, command[0])
+
+
+STAMP = '-ldflags "-X github.com/open-bot-gaming-league/league/poker/engine/league.stampedRevision=${OBGL_GIT_SHA}"'
+
+
+def test_every_go_program_in_the_image_names_its_source_revision():
+    """The builder stages copy the tree without .git, so a program's
+    source revision (league.RunnerVersion, which the session and ranked
+    records carry) is stamped in from the build arg: each stage that
+    builds a program declares the ARG, and each program's build stamps it.
+    The wasm guests are bots, not programs, and carry none."""
+    image = _image_py()
+    with open(DOCKERFILE, encoding="utf-8") as f:
+        lines = image.logical_lines(f.read())
+    stage, declared, programs = None, set(), 0
+    for line in lines:
+        op, _, rest = line.partition(" ")
+        if op == "FROM":
+            stage, declared = rest, set()
+        elif op == "ARG":
+            declared.add(rest.partition("=")[0])
+        elif op == "RUN" and rest.startswith("go build ") and "-buildmode=c-shared" not in rest:
+            assert STAMP in rest and "OBGL_GIT_SHA" in declared, (stage, rest)
+            programs += 1
+    assert programs >= 6  # table, botcheck, rankedtable, ringtable, sessionplan, sessionjob
 
 
 def test_the_image_copies_the_files_the_pages_are_served_from():
@@ -93,6 +118,23 @@ def test_the_local_stack_replays_every_dockerfile_instruction():
             image.run_form(rest.strip())  # exits (SystemExit) on a form image.py does not replay
             runs += 1
     assert runs > 0
+
+
+def test_image_py_gives_a_build_arg_to_every_stage_that_declares_it(tmp_path):
+    """As docker: a --build-arg is the value of each stage's ARG of that
+    name (not the first stage's only), a stage that does not declare it
+    does not see it, and a go build's flags are expanded with it."""
+    image = _image_py()
+    img = image.Image(str(tmp_path), str(tmp_path / "out"), str(tmp_path / "venvs"), {"OBGL_GIT_SHA": "abc123"})
+    seen = []
+    for stage in ("one", "two", "three"):
+        img.FROM(f"golang AS {stage}")
+        if stage != "two":
+            img.ARG("OBGL_GIT_SHA")
+        seen.append(img.expand("-X pkg.v=${OBGL_GIT_SHA}"))
+    assert seen == ["-X pkg.v=abc123", "-X pkg.v=", "-X pkg.v=abc123"]
+    kind, (flags, out, pkg) = image.run_form('go build -ldflags "-X pkg.v=${OBGL_GIT_SHA}" -o /out/x ./cmd/x')
+    assert (kind, flags, out, pkg) == ("go build", ["-ldflags", "-X pkg.v=${OBGL_GIT_SHA}"], "/out/x", "./cmd/x")
 
 
 def test_image_py_refuses_a_run_form_it_does_not_know():

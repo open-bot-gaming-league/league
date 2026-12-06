@@ -26,8 +26,11 @@ COPY poker/engine/cmd/table ./cmd/table
 COPY poker/engine/sdk ./sdk
 COPY poker/engine/league ./league
 # go.mod declares zero external dependencies (stdlib only, no go.sum to
-# restore), so this build needs no network access.
-RUN go build -o /out/table ./cmd/table
+# restore), so this build needs no network access. Every Go program the
+# image builds has the source revision stamped in (league.RunnerVersion,
+# which records and plans carry): the build has no .git to stamp it from.
+ARG OBGL_GIT_SHA
+RUN go build -ldflags "-X github.com/open-bot-gaming-league/league/poker/engine/league.stampedRevision=${OBGL_GIT_SHA}" -o /out/table ./cmd/table
 
 # ---- stage 1b: build botcheck, the check of a submitted bot's module ------
 # (mcp/bots.py runs it on every submission: arena.Compile, the arena's own
@@ -42,14 +45,15 @@ WORKDIR /src
 COPY poker/engine/ ./engine/
 COPY poker/arena/ ./arena/
 WORKDIR /src/arena
-RUN go build -o /out/botcheck ./cmd/botcheck
+ARG OBGL_GIT_SHA
+RUN go build -ldflags "-X github.com/open-bot-gaming-league/league/poker/engine/league.stampedRevision=${OBGL_GIT_SHA}" -o /out/botcheck ./cmd/botcheck
 # rankedtable plays a ranked table (mcp/ranked.py's runner runs it).
-RUN go build -o /out/rankedtable ./cmd/rankedtable
-RUN go build -o /out/ringtable ./cmd/ringtable
+RUN go build -ldflags "-X github.com/open-bot-gaming-league/league/poker/engine/league.stampedRevision=${OBGL_GIT_SHA}" -o /out/rankedtable ./cmd/rankedtable
+RUN go build -ldflags "-X github.com/open-bot-gaming-league/league/poker/engine/league.stampedRevision=${OBGL_GIT_SHA}" -o /out/ringtable ./cmd/ringtable
 # sessionplan draws a session's plan for the server (mcp/session_queue.py).
-RUN go build -o /out/sessionplan ./session/cmd/sessionplan
+RUN go build -ldflags "-X github.com/open-bot-gaming-league/league/poker/engine/league.stampedRevision=${OBGL_GIT_SHA}" -o /out/sessionplan ./session/cmd/sessionplan
 # sessionjob plays a queued session: the session job (session-job.yaml).
-RUN go build -o /out/sessionjob ./session/cmd/sessionjob
+RUN go build -ldflags "-X github.com/open-bot-gaming-league/league/poker/engine/league.stampedRevision=${OBGL_GIT_SHA}" -o /out/sessionjob ./session/cmd/sessionjob
 
 # ---- stage 1c: the house bots as wasm guests, for ranked tables ----------
 # (poker/arena/guests: the starters, and the house guest Turtle and Ox

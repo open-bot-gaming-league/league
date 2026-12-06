@@ -143,8 +143,10 @@ gcloud run deploy obgl-bot-poker \
 Without Docker, Cloud Build can run the same `docker build` step on an
 upload of the repo root (`gcloud builds submit`).
 
-- `--build-arg OBGL_GIT_SHA`: the sha `GET /version` reports. Without
-  it the service reports `unknown`.
+- `--build-arg OBGL_GIT_SHA`: the sha `GET /version` reports, also
+  stamped into every Go program the image builds, so the ranked and
+  session records they write name it. Without it the service reports
+  `unknown` and the records say `devel`.
 - `--cpu-boost`: extra CPU while an instance starts, when the mapped
   files are first read.
 - `--concurrency 80`: the Cloud Run default. Connections to the one
