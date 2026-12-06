@@ -59,7 +59,7 @@ async def test_a_killed_run_is_restarted_once_a_stale_period():
     store, clock = MemoryStore(), Clock()
     await queued(store, "s-1", clock.t)
     s, job, gave = sweep(store, clock)
-    assert await s.run() == {"restarted": 0, "given_up": 0, "closed": 0}  # fresh: left alone
+    assert await s.run() == {"restarted": 0, "given_up": 0, "closed": 0, "finished": 0}  # fresh: left alone
     clock.t += STALE
     assert (await s.run())["restarted"] == 1 and job.n == 1
     assert (await s.run())["restarted"] == 0 and job.n == 1  # counted from the restart
@@ -80,10 +80,10 @@ async def test_a_session_that_never_files_is_given_up_after_its_restarts():
     s, job, gave = sweep(store, clock)
     for n in range(RESTARTS):
         clock.t += STALE
-        assert await s.run() == {"restarted": 1, "given_up": 0, "closed": 0}
+        assert await s.run() == {"restarted": 1, "given_up": 0, "closed": 0, "finished": 0}
     assert job.n == RESTARTS and gave == []
     clock.t += STALE
-    assert await s.run() == {"restarted": 0, "given_up": 1, "closed": 0}
+    assert await s.run() == {"restarted": 0, "given_up": 1, "closed": 0, "finished": 0}
     assert gave == [("s-1", clock.t - STALE)] and job.n == RESTARTS and await store.get(KIND, OPEN) == {}
     assert (await store.get("sessions", "s-1"))["state"] == "failed"
 
@@ -120,9 +120,42 @@ async def test_a_run_that_files_after_the_sweep_looked_is_not_given_up():
         return await inner(sid, quiet_since)
 
     s.give_up = files_first
-    assert await s.run() == {"restarted": 0, "given_up": 0, "closed": 0}
+    assert await s.run() == {"restarted": 0, "given_up": 0, "closed": 0, "finished": 0}
     assert (await store.get("sessions", "s-1"))["state"] == "playing" and "s-1" in await store.get(KIND, OPEN)
     assert gave == [("s-1", clock.t - STALE)]
+
+
+@pytest.mark.asyncio
+async def test_a_result_filed_as_it_gives_up_counts_finished():
+    # fail() answers "finished": the result came meanwhile, nothing was
+    # given up; the session leaves the open record all the same.
+    store, clock = MemoryStore(), Clock()
+    await queued(store, "s-1", clock.t)
+    await store.update(KIND, OPEN, lambda r: {"s-1": {"restarts": RESTARTS, "at": clock.t}})
+
+    async def give_up(sid, quiet_since):
+        return "finished"
+
+    s = Sweep(store, Started(), give_up, clock=clock)
+    clock.t += STALE
+    assert await s.run() == {"restarted": 0, "given_up": 0, "closed": 0, "finished": 1}
+    assert await store.get(KIND, OPEN) == {}
+
+
+@pytest.mark.asyncio
+async def test_a_session_gone_as_it_gives_up_counts_closed():
+    # fail() answers False: the session went after the sweep read it.
+    store, clock = MemoryStore(), Clock()
+    await queued(store, "s-1", clock.t)
+    await store.update(KIND, OPEN, lambda r: {"s-1": {"restarts": RESTARTS, "at": clock.t}})
+
+    async def give_up(sid, quiet_since):
+        return False
+
+    s = Sweep(store, Started(), give_up, clock=clock)
+    clock.t += STALE
+    assert await s.run() == {"restarted": 0, "given_up": 0, "closed": 1, "finished": 0}
+    assert await store.get(KIND, OPEN) == {}
 
 
 @pytest.mark.asyncio

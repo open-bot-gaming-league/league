@@ -2,20 +2,23 @@
 the ones that never get one.
 
 A session is queued with its plan message published and one execution of
-the session job started (session_queue.py). Its run may still never come:
-the job may fail to start, the execution may die before it files anything,
-a publish whose outcome was unknown may not have landed. The sweep, called
-every few minutes (POST /sweep on the session worker, from a scheduler),
-looks at each session not yet done or failed and, if nothing has been
-filed for it for STALE seconds (its index's updated, or its queued_at,
-or the sweep's own last restart of it), starts one more execution of the
-session job, which takes any plan waiting. After RESTARTS restarts with
-still nothing filed, it gives the session up: give_up(session id, quiet
-since), the session worker's fail() (state failed, with the boards of
-whatever was filed, marked partial), as a dead-lettered plan is. quiet
-since is the time the sweep found nothing filed after; fail() checks it
-inside its own write, so a run that files after the sweep looked is not
-given up (fail() answers None, and the next sweep looks again).
+the session job started (session_queue.py). Its run may still never
+come: the job may fail to start, the execution may die before it files
+anything, a publish whose outcome was unknown may not have landed. The
+sweep (POST /sweep on the session worker) looks at each session not yet
+done or failed and, if nothing has been filed for it for STALE seconds
+(its index's updated, or its queued_at, or the sweep's own last restart
+of it), starts one more execution of the session job, which takes any
+plan waiting. After RESTARTS restarts with still nothing filed, it gives
+the session up: give_up(session id, quiet since), the session worker's
+fail() (state failed, with the boards of whatever was filed, marked
+partial), as a dead-lettered plan is. quiet since is the time the sweep
+found nothing filed after; fail() checks it inside its own write, so a
+run that files after the sweep looked is not given up (fail() answers
+None, and the next sweep looks again), and one whose result was filed
+meanwhile is finished, not given up (fail() answers "finished"); one
+gone meanwhile is closed (fail() answers False), as one gone at the
+first read is.
 
     store "session-sweep" "open"   {session id: {"restarts": n, "at": unix s}}
                                    the sessions not yet done or failed:
@@ -56,9 +59,10 @@ class Sweep:
         self.clock, self.stale, self.restarts = clock, stale, restarts
 
     async def run(self) -> dict[str, int]:
-        """One sweep: how many sessions it restarted, gave up and found
-        done (dropped from the open record)."""
-        counts = {"restarted": 0, "given_up": 0, "closed": 0}
+        """One sweep: how many sessions it restarted, gave up, found done,
+        failed or gone (closed) and found finished as it gave up (each of
+        the last three dropped from the open record)."""
+        counts = {"restarted": 0, "given_up": 0, "closed": 0, "finished": 0}
         now = self.clock()
         for sid, entry in sorted(((await self.store.get(KIND, OPEN)) or {}).items()):
             index = await self.store.get(SESSIONS, sid)
@@ -73,8 +77,14 @@ class Sweep:
                 gone = await self.give_up(sid, last)
                 if gone is None:  # the index kept moving: it is filing after all; look again next sweep
                     continue
-                log.warning("session %s given up after %d restarts with nothing filed", sid, entry.get("restarts", 0))
                 await self._drop(sid)
+                if gone is False:  # the session went meanwhile: closed, as one gone at the first read is
+                    counts["closed"] += 1
+                    continue
+                if gone == "finished":  # its result was filed meanwhile: nothing was given up
+                    counts["finished"] += 1
+                    continue
+                log.warning("session %s given up after %d restarts with nothing filed", sid, entry.get("restarts", 0))
                 counts["given_up"] += 1
                 continue
             if not await self._claim(sid, entry, now):
