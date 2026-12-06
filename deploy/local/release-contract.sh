@@ -26,10 +26,16 @@
 # heads-up-only release refuses, so the script must fail.
 #
 # Exit 0: the contract holds. Exit 1: it does not (the failing step says why).
-# Exit 2: bad arguments, or a commit this repository does not have.
-set -u
+# Exit 2: bad arguments, a commit this repository does not have, or GOFLAGS
+# set in the go env file.
+set -u -o pipefail
 
 die() { echo "release-contract: $*" >&2; exit 2; }
+# The builds are the documented ones and nothing else: a caller's GOFLAGS
+# (say -tags) must not reach them. One set with `go env -w` survives an
+# empty variable, so it is refused, not ignored.
+export GOFLAGS=
+[ -z "$(go env GOFLAGS)" ] || die "go env GOFLAGS is '$(go env GOFLAGS)' (set by go env -w): clear it with 'go env -u GOFLAGS', or run with GOENV=off"
 [ $# -eq 2 ] || die "usage: release-contract.sh <sha> <release-sha>"
 REPO=$(git -C "$(dirname "$0")" rev-parse --show-toplevel) || die "not in a git checkout"
 SHA=$(git -C "$REPO" rev-parse --verify -q "$1^{commit}") || die "no commit $1 here"
