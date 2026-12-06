@@ -123,9 +123,12 @@ class SessionStarter:
                              "did not say so): submit it again")
         files = entry["files"]
         url = lambda sha: f"gs://{self.bucket}/{bot_key(account, sha)}"  # noqa: E731
+        # Its memory as measured when it was checked (bots.Bots._memory), from
+        # which the session reserves its seats' memory; a version never
+        # measured has the whole seat limit (session.ChallengerReserve).
         challenger = Seat(label, entry["wasm"]["sha256"], url(entry["wasm"]["sha256"]),
                           data_sha(files) if files else "", {f["path"]: url(f["sha256"]) for f in files},
-                          sum(f["size"] for f in files))
+                          sum(f["size"] for f in files), int(entry.get("memory_bytes", 0)))
         index = await self.queue.add(account, challenger, self.pool)
         return {"session": index["plan"]["session"], "state": index["state"], "tables": index["plan"]["tables"]}
 

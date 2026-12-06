@@ -193,6 +193,12 @@ ENV OBGL_AUTH_STORE=firestore
 # (OBGL_BOT_STORE=gcs:<bucket>) is the deploy's to set, and until it does
 # the submission API answers 503.
 ENV OBGL_BOTCHECK=/app/arena/bin/botcheck
+# The check also measures a six-seat bot's memory at a short table against
+# the four animals (from the artifacts compiled above), and files it with
+# the version: its sessions reserve their memory from it. The paths are
+# the server's folder's (/app), as the ring table's pool is (entrypoint.sh).
+ENV OBGL_BOTCHECK_HOUSE="Badger=./arena/ring/tgen.wasm@./arena/ring/animals/badger Anglerfish=./arena/ring/tgen.wasm@./arena/ring/animals/anglerfish Jaguar=./arena/ring/tgen.wasm@./arena/ring/animals/jaguar Cheetah=./arena/ring/tgen.wasm@./arena/ring/animals/cheetah"
+ENV OBGL_BOTCHECK_NATIVE=./arena/ring/native
 # Sessions: how the server draws a plan, and the house pool. Where plans
 # go (OBGL_SESSION_PLANS_TOPIC) and the job it starts (OBGL_SESSION_JOB)
 # are the deploy's to set; until they are, no session is queued.

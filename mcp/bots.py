@@ -57,11 +57,13 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
 import re
 import secrets
 import subprocess
+import tempfile
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -114,15 +116,43 @@ HEADS_UP_NOTE = ("a heads-up bot: it plays ranked heads-up tables, but not sessi
                  "a bot built for six seats (a Go bot: build it with -tags obgl_ring)")
 
 
+# The memory measurement: a module and its data's folder (None: no data)
+# -> the most memory it used at the check's table (bytes), or why it has
+# no measurement (str).
+Measure = Callable[[bytes, "str | None"], "int | str"]
+# A bot whose data is larger than this is not measured: its data is staged
+# on the checker's disk, which on Cloud Run is memory.
+MEASURE_DATA_MAX = 128 << 20
+
+
 class GoBotCheck:
     """The wasm check as the arena does it: `botcheck` (poker/arena/cmd/botcheck)
     reads the module on stdin and exits 0 if it can run as a bot, saying its
     ABI version on stdout ("abi 2"), 1 with the
     reason on stderr if not. Any other ending is the checker's own failure,
-    raised rather than blamed on the module."""
+    raised rather than blamed on the module.
+    house (botcheck's -house specs) and native (its -native) are what
+    measure() measures against; with no house, measure() is not set up."""
 
-    def __init__(self, command: str, timeout: float = 120) -> None:
-        self.command, self.timeout = command, timeout
+    def __init__(self, command: str, timeout: float = 120, house: Sequence[str] = (), native: str = "") -> None:
+        self.command, self.timeout, self.house, self.native = command, timeout, list(house), native
+
+    def measure(self, wasm: bytes, data: str | None) -> int | str:
+        """The module's memory at botcheck's table against the house bots,
+        with its data (a folder): its peak in bytes, or why it has none.
+        RuntimeError if botcheck could not measure (a module it refuses
+        included: measure only a checked one)."""
+        if not self.house:
+            raise RuntimeError("no house bots to measure against")
+        args = [self.command] + [a for spec in self.house for a in ("-house", spec)]
+        args += (["-native", self.native] if self.native else []) + (["-data", data] if data else []) + ["-"]
+        done = subprocess.run(args, input=wasm, capture_output=True, timeout=self.timeout)
+        lines = done.stdout.decode(errors="replace").splitlines()
+        said = re.fullmatch(r"memory (\d+)|memory unmeasured: (.+)", lines[1]) if done.returncode == 0 and len(lines) == 2 else None
+        if said is None:
+            reason = done.stderr.decode(errors="replace").strip()
+            raise RuntimeError(f"botcheck could not measure (exit {done.returncode}): {reason[-500:]}")
+        return int(said.group(1)) if said.group(1) else said.group(2)
 
     def __call__(self, wasm: bytes) -> str | int | None:
         done = subprocess.run([self.command, "-"], input=wasm, capture_output=True, timeout=self.timeout)
@@ -217,12 +247,15 @@ class FinalizeQueue:
 class Bots:
     def __init__(self, store: AuthStore, files: BotFiles, check: WasmCheck,
                  limits: Limits = Limits(), clock: Callable[[], float] = time.time,
-                 ranked: Ranked | None = None, queue: FinalizeQueue | None = None) -> None:
+                 ranked: Ranked | None = None, queue: FinalizeQueue | None = None, measure: Measure | None = None) -> None:
         """ranked: files each version's ranked table in the transaction that
         files the version (ranked.py's RankedTables); None: versions get none.
         queue: where submissions wait to be checked (default: one in the
-        store that starts no job: a runner in this process checks them)."""
+        store that starts no job: a runner in this process checks them).
+        measure: how a checked module's memory is measured (GoBotCheck.measure);
+        None: versions are not measured."""
         self.store, self.files, self.wasm_check, self.limits, self.clock = store, files, check, limits, clock
+        self.measure = measure
         self.ranked = ranked
         self.queue = queue if queue is not None else FinalizeQueue(store, clock)
         self._locks: dict[str, anyio.Lock] = {}
@@ -418,6 +451,7 @@ class Bots:
         if problems:
             await self.reject(sid, sub, problems)
             return
+        memory = await anyio.to_thread.run_sync(lambda: self._memory(account, sid, sub))
         keys = [("account-bots", account), ("bot-submissions", sid), FINALIZE_QUEUE]
         if self.ranked is not None:
             keys += self.ranked.filing(account, sid)
@@ -435,7 +469,7 @@ class Bots:
                 version = 1 + max((v["version"] for v in i["versions"] if v["name"] == s["name"]), default=0)
                 entry = {"name": s["name"], "version": version, "submission": sid, "created_at": int(self.clock()),
                          "wasm": s["wasm"], "data_files": len(s["data"]),
-                         "data_bytes": sum(f["size"] for f in s["data"])} | ({"abi": abi} if abi is not None else {})
+                         "data_bytes": sum(f["size"] for f in s["data"])} | ({"abi": abi} if abi is not None else {}) | memory
                 i = {**i, "versions": [*i["versions"], entry]}
             s = {**_settled(s), "state": "finalized", "version": entry["version"],
                  "finalized_at": entry["created_at"], "bot": entry}
@@ -617,6 +651,42 @@ class Bots:
         for sha, key, generation in todo:
             self.files.promote(key, bot_key(account, sha), generation)
         return [], abi
+
+    def _memory(self, account: str, sid: str, sub: dict) -> dict:
+        """A checked submission's memory, for its version: {"memory_bytes":
+        its peak at the check's table}, or {"memory_unmeasured": why not}
+        (each logged, so how often bots go unmeasured can be counted); {}
+        where versions are not measured. Its files are the account's by now:
+        the module is read from there, and its data staged in a folder."""
+        if self.measure is None:
+            return {}
+        data = sub["data"]
+        size = sum(f["size"] for f in data)
+        why: int | str
+        if size > MEASURE_DATA_MAX:
+            why = f"its data, {size >> 20} MiB, is more than the {MEASURE_DATA_MAX >> 20} MiB a check stages"
+        else:
+            try:
+                module = b"".join(self.files.read(bot_key(account, sub["wasm"]["sha256"])))
+                with tempfile.TemporaryDirectory(prefix="obgl-measure-") as folder:
+                    for f in data:
+                        path = os.path.join(folder, *f["path"].split("/"))
+                        os.makedirs(os.path.dirname(path), exist_ok=True)
+                        with open(path, "wb") as out:
+                            for piece in self.files.read(bot_key(account, f["sha256"])):
+                                out.write(piece)
+                    why = self.measure(module, folder if data else None)
+            except subprocess.TimeoutExpired:
+                log.warning("submission %s: its memory measurement timed out", sid)
+                why = "its measurement timed out"
+            except Exception:
+                log.exception("submission %s: its memory could not be measured", sid)
+                why = "the league could not measure it"
+        if isinstance(why, int):
+            log.info("submission %s: bot memory measured, %d MiB", sid, why >> 20)
+            return {"memory_bytes": why}
+        log.info("submission %s: bot memory unmeasured: %s", sid, why)
+        return {"memory_unmeasured": why}
 
     async def _drop(self, sid: str, sub: dict | None, state: str) -> None:
         """End an open submission: its uploads removed, its record kept as `state`."""

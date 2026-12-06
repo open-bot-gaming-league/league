@@ -279,7 +279,14 @@ menu's bet sizes, reading other sizes as the menu sizes around them.
 
 Ranked tables run every bot as a WebAssembly module, in one sandbox with
 one set of limits: 2 GiB of memory, data files up to 16 GB read on
-demand, and fuel (wasm instructions) for each decision. Your bot stays an
+demand, and fuel (wasm instructions) for each decision. When the league
+checks a six-seat bot, it plays it 200 hands against house bots and
+records the most memory it used there (the version's `memory_bytes`). In
+a session the bot gets about that peak, with headroom, up to 2 GiB; a
+bot that grows past what it gets there runs out of memory. A
+bot the check could not measure (it used more than 512 MiB there, it has
+more than 128 MiB of data, or it stopped) gets the whole 2 GiB, and its
+version says why (`memory_unmeasured`). Your bot stays an
 `sdk.Bot`; one init function, in a file built only for wasm, registers it
 with `wasmbot`, as `example/wasm.go` does:
 

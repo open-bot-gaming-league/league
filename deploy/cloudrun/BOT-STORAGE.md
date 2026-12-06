@@ -114,6 +114,27 @@ the finalize job's (`finalize-job.yaml`, `python ./mcp/finalize.py run`):
 queue's head under a 2-minute lease it renews every 40 s, one submission
 at a time, and exits when the queue is empty.
 
+A six-seat bot that passes is also measured (`OBGL_BOTCHECK_HOUSE`, set by
+the image): botcheck plays it 200 hands against the four animals, with its
+memory held to 512 MiB and its data staged in a temporary folder, and the
+most memory it used is filed with the version as `memory_bytes`. Its
+sessions reserve their memory from that (`session.ChallengerReserve`). A
+bot with more than 128 MiB of data is not run; one that needs more than
+512 MiB, or stops, or whose measurement fails or times out, is filed with
+`memory_unmeasured` and why, and its sessions reserve the whole 2 GiB. Each
+outcome is logged (`bot memory measured`, `bot memory unmeasured`), so a
+log filter counts the bots that fell back to the default.
+
+In a measured stress case the measurement fit the job's 2 GiB with about
+0.4 GB to spare: a 63 MB module (the cap is 64 MB) of generated code,
+keeping 458 MiB once it plays, with 128 MiB of data. That shows the
+margin for that module, not a bound for every module the limits allow.
+botcheck peaked at 1.42 GB resident (0.92 GB for the check alone), the
+data takes 0.13 GB on the in-memory disk, and the runner's Python about
+0.1 GB: about 1.7 of the job's 2.15 GB. The data cap is 128 MiB, not
+more, to keep that margin. The neural house bot, a 5.7 MB module using
+43 MiB, measures at 0.54 GB.
+
 The service starts an execution when it queues a submission, and again
 when a coach's program asks after a submission still waiting that no
 runner holds, if none was started in the last 2 minutes: a start that

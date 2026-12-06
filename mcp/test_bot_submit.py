@@ -58,6 +58,27 @@ def test_botcheck_says_the_abi_version(tools, wasm):
     assert GoBotCheck(tools["botcheck"])(wasm) == 1
 
 
+def test_botcheck_measures_a_ring_bot_against_the_house_bots(tools, wasm, tmp_path):
+    """With house bots, botcheck measures a six-seat bot's memory at a table
+    against them, with its data (here the rules engine with an animal's,
+    and the SDK example with none); a heads-up bot has no measurement."""
+    def ring(pkg, cwd):
+        out = tmp_path / (pkg.rsplit("/", 1)[1] + ".wasm")
+        built = subprocess.run(["go", "build", "-buildmode=c-shared", "-tags", "obgl_ring", "-o", str(out), pkg], cwd=cwd,
+                               env={**os.environ, "GOOS": "wasip1", "GOARCH": "wasm"}, capture_output=True, text=True, timeout=600)
+        assert built.returncode == 0, built.stderr
+        return out
+
+    tgen, example = ring("./guests/tgen", ARENA), ring("./sdk/example", ENGINE)
+    animals = os.path.join(ARENA, "guests", "tgen", "animals")
+    check = GoBotCheck(tools["botcheck"], house=[f"{a.title()}={tgen}@{animals}/{a}" for a in ("badger", "jaguar")])
+    assert 0 < check.measure(tgen.read_bytes(), os.path.join(animals, "cheetah")) < 512 << 20
+    assert 0 < check.measure(example.read_bytes(), None) < 512 << 20
+    assert check.measure(wasm, None).startswith("a heads-up bot")
+    with pytest.raises(RuntimeError, match="no house"):
+        GoBotCheck(tools["botcheck"]).measure(example.read_bytes(), None)
+
+
 def _league(bot_site, tools, tmp_path, per_hour):
     def bots(base, store):
         return Bots(store, LocalFiles(str(tmp_path / "store"), base), GoBotCheck(tools["botcheck"]),

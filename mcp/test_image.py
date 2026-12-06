@@ -10,6 +10,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 
 MCP = os.path.dirname(os.path.abspath(__file__))
 DOCKERFILE = os.path.join(MCP, "..", "deploy", "cloudrun", "Dockerfile")
@@ -96,6 +97,26 @@ def test_the_image_copies_the_files_the_pages_are_served_from():
         copies = [l.split() for l in f if l.startswith("COPY ")]
     for folder in ("sessions", "site", "oauth"):
         assert ["COPY", f"mcp/{folder}/", f"./mcp/{folder}/"] in copies, folder
+
+
+def test_the_checks_house_bots_are_files_the_image_makes():
+    """OBGL_BOTCHECK_HOUSE (bots.GoBotCheck.measure's house bots) names
+    modules the image builds into ./arena/ring/ and precompiles into
+    OBGL_BOTCHECK_NATIVE, and animals' data it copies there."""
+    with open(DOCKERFILE, encoding="utf-8") as f:
+        text = f.read()
+    env = dict(tok.partition("=")[::2] for line in re.findall(r"^ENV (.+)$", text, re.M) for tok in shlex.split(line))
+    specs = env["OBGL_BOTCHECK_HOUSE"].split()
+    assert len(specs) == 4 and env["OBGL_BOTCHECK_NATIVE"] == "./arena/ring/native", env
+    assert "COPY --from=guestbuilder /out/ring/ ./arena/ring/" in text
+    assert "COPY poker/arena/guests/tgen/animals/ ./arena/ring/animals/" in text
+    for spec in specs:
+        _, _, place = spec.partition("=")
+        module, _, data = place.partition("@")
+        name = module.removeprefix("./arena/ring/")
+        assert f"-o /out/ring/{name} " in text and "precompile ./arena/ring/native" in text and f"./arena/ring/{name}" in text, spec
+        animal = data.removeprefix("./arena/ring/animals/")
+        assert os.path.isdir(os.path.join(MCP, "..", "poker", "arena", "guests", "tgen", "animals", animal)), spec
 
 
 def _image_py():

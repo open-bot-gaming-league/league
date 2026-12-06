@@ -117,6 +117,38 @@ async def test_a_six_seat_bot_is_queued_as_the_bots_bucket_keeps_it(sessionplan,
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("measured, tables, reserved", [(44 << 20, 8, 256 << 20), (900 << 20, 3, 1800 << 20),
+                                                        ("it stopped in the check (trap: x)", 2, 2 << 30), (None, 2, 2 << 30)])
+async def test_a_version_measured_at_its_check_packs_more_tables(sessionplan, pool_file, tmp_path, measured, tables, reserved):
+    """A version whose memory was measured when it was checked is reserved
+    from its peak (twice it, at least 256 MiB), so the 8 GiB job holds more
+    of its tables; one not measured (it has no peak, or versions are not
+    measured here) keeps the whole 2 GiB seat limit, and 2 tables. The
+    measurement is given the module and its data as files in a folder."""
+    seen = []
+
+    def measure(wasm, folder):
+        seen.append((wasm, {os.path.relpath(os.path.join(d, f), folder): open(os.path.join(d, f), "rb").read()
+                            for d, _, fs in os.walk(folder) for f in fs}))
+        return measured
+
+    store, pub = MemoryStore(), Published()
+    bots = Bots(store, LocalFiles(str(tmp_path / "bots"), "http://league.test"), lambda wasm: 2, Limits(per_hour=0),
+                measure=None if measured is None else measure)
+    await submit(bots, ME, data=DATA)
+    v = (await bots.list(ME))["bots"][0]
+    started = await _starter(sessionplan, store, bots, pool_file(), pub).start(ME, "mybot")
+    plan = json.loads(pub.messages[0][0])["plan"]
+    assert started["tables"] == plan["tables"] == tables and plan["challenger"]["memory_bytes"] == reserved
+    if measured is None:
+        assert "memory_bytes" not in v and "memory_unmeasured" not in v
+        return
+    assert len(seen) == 1 and seen[0][1] == DATA and seen[0][0].startswith(b"\0asm")
+    assert v.get("memory_bytes") == (measured if isinstance(measured, int) else None)
+    assert v.get("memory_unmeasured") == (measured if isinstance(measured, str) else None)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("bot, version, why", [("nobot", None, "no bot 'nobot'"), ("mybot", 2, "at version 2"),
                                                ("", None, "name one of your bots"), ("mybot", "1", "name one of your bots")])
 async def test_a_bot_it_cannot_find_is_refused(sessionplan, pool_file, tmp_path, bot, version, why):

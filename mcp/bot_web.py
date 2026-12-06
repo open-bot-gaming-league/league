@@ -29,6 +29,10 @@ Configuration (environment):
 
     OBGL_BOT_STORE            local:<dir> | gcs:<bucket>; unset: no bot submissions (the routes answer 503)
     OBGL_BOTCHECK             the botcheck binary (poker/arena/cmd/botcheck); required with a store
+    OBGL_BOTCHECK_HOUSE       house bots, Name=path.wasm@datadir separated by spaces: a version is then measured
+                              at a table against them (botcheck -house), its peak memory filed with it, which
+                              its sessions reserve; unset: versions are not measured
+    OBGL_BOTCHECK_NATIVE      the house bots' precompiled artifacts (botcheck -native: the image's)
     OBGL_BOT_SUBMITS_PER_HOUR finalized submissions an account may make in an hour (default 1; 0: no limit)
     OBGL_FINALIZE_JOB         the Cloud Run job that checks submissions (jobs.py); unset: this process checks
                               them (local runs only: in production the job does)
@@ -73,7 +77,8 @@ def bots_from_env(env: Mapping[str, str], store: AuthStore, public_url: str,
     if env.get("OBGL_BOT_SUBMITS_PER_HOUR"):
         limits = replace(limits, per_hour=int(env["OBGL_BOT_SUBMITS_PER_HOUR"]))
     queue = FinalizeQueue(store, starter=starter_from_env(env, "OBGL_FINALIZE_JOB"))
-    return Bots(store, files, GoBotCheck(command), limits, ranked=ranked, queue=queue)
+    check = GoBotCheck(command, house=env.get("OBGL_BOTCHECK_HOUSE", "").split(), native=env.get("OBGL_BOTCHECK_NATIVE", ""))
+    return Bots(store, files, check, limits, ranked=ranked, queue=queue, measure=check.measure if check.house else None)
 
 
 def with_url(table: dict) -> dict:

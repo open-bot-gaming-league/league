@@ -4,6 +4,7 @@ upload protocol. The HTTP routes and the SDK's client are test_bot_submit.py's."
 
 import hashlib
 import os
+import subprocess
 import sys
 import threading
 
@@ -15,6 +16,7 @@ import pytest
 
 from bot_files import UPLOAD_PATH, LocalFiles, bot_key
 from bot_web import bots_from_env
+import bots as bots_module
 from bots import BUSY_CHECKING, DAY, HOUR, Bots, Limits, Refused
 from finalize import Finalizer
 from oauth.store import MemoryStore
@@ -92,6 +94,33 @@ async def submit(bots: Bots, account: str, wasm=WASM, data=None, name="mybot") -
     sub = await bots.create(account, manifest(name, wasm, data))
     upload_all(bots, sub, by_sha(wasm, *(data or {}).values()))
     return await checked(bots, account, sub["id"])
+
+
+@pytest.mark.asyncio
+async def test_a_version_too_big_to_measure_or_that_the_league_could_not_measure_is_filed_unmeasured(tmp_path, monkeypatch, caplog):
+    """A bot whose data is over what a check stages is not measured (the
+    measurement is not run); one whose measurement fails or times out is
+    filed too, unmeasured, not rejected. Each is logged, so they can be counted."""
+    ran = []
+
+    def broken(wasm, folder):
+        ran.append(folder)
+        raise RuntimeError("botcheck could not measure (exit 2): no house")
+
+    monkeypatch.setattr(bots_module, "MEASURE_DATA_MAX", 10)
+    caplog.set_level("INFO", logger="obgl.bots")
+    store = MemoryStore()
+    bots = Bots(store, LocalFiles(str(tmp_path / "bots"), "http://league.test"), lambda wasm: 2, Limits(per_hour=0), measure=broken)
+    big = (await submit(bots, ALICE, data={"w.bin": b"x" * 11}))["bot"]
+    assert big["memory_unmeasured"] == "its data, 0 MiB, is more than the 0 MiB a check stages" and not ran
+    assert "memory_bytes" not in big
+    small = (await submit(bots, ALICE, data={"w.bin": b"x" * 10}, name="small"))["bot"]
+    assert small["memory_unmeasured"] == "the league could not measure it" and len(ran) == 1
+    bots.measure = lambda wasm, folder: (_ for _ in ()).throw(subprocess.TimeoutExpired("botcheck", 120))
+    slow = (await submit(bots, ALICE, data={"w.bin": b"x" * 10}, name="slow"))["bot"]
+    assert slow["memory_unmeasured"] == "its measurement timed out"
+    unmeasured = [r for r in caplog.records if "bot memory unmeasured" in r.getMessage()]
+    assert len(unmeasured) == 3
 
 
 @pytest.mark.asyncio
