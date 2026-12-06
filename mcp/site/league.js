@@ -1,5 +1,6 @@
 // The league's header: the same on every page of the site (the session
-// pages, the six-seat table, the heads-up table). Served by the league
+// pages, the tables, the ranked results, and the reading pages: landing,
+// docs, news, legal; pages.render). Served by the league
 // (table_web.py) at /table/site/league.js; the table pages get it from the
 // league's proxy, which adds it to their <head>, so the tables' own pages
 // stay the league's guests and know nothing of it.
@@ -9,7 +10,8 @@
 // shows: the league's mark, the nav (Sessions when the league has session
 // pages, the six-seat table when it has one, the heads-up table), the
 // account's last 7 days and latest session (from the session list), who is
-// signed in, Feedback, and Sign out. The script tag's data-here names the page it is on.
+// signed in, Feedback, and Sign out; signed out, the nav, Feedback and Sign
+// in. The script tag's data-here names the page it is on.
 // Feedback opens a box under the header: what is typed there is sent, with
 // the page's address, to /table/site/api/feedback (feedback.py), signed in
 // or not. The pages without the header link the feedback page instead,
@@ -23,7 +25,7 @@
   var SESSIONS = "/table/sessions";
   var REFRESH_MS = 60000;  // the stats, while the page is open (a session page sends its own list as it polls)
   var here = (document.currentScript && document.currentScript.dataset.here) || "";
-  var head = null, site = null, list = null;
+  var head = null, site = null, guest = null, list = null;  // guest: signed out, {signIn, nav}
 
   function esc(s) {
     return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
@@ -84,9 +86,9 @@
 
   function draw() {
     if (!head) build();
-    var nav = site ? site.nav : {};
+    var nav = site ? site.nav : guest ? guest.nav || {} : {};
     var who = site && site.account ? site.account.name : "";
-    put("brand", '<a class="lg-brand" data-key="brand" href="' + (nav.sessions ? SESSIONS + "/" : "/table/") + '">' +
+    put("brand", '<a class="lg-brand" data-key="brand" href="' + (guest ? "/" : nav.sessions ? SESSIONS + "/" : "/table/") + '">' +
       '<span class="lg-mark" aria-hidden="true"></span><span class="lg-name">OBGL</span></a>');
     put("nav", "<nav>" + (nav.sessions ? link("sessions", SESSIONS + "/", "Sessions") : "") +
       (nav.ring ? link("ring", "/table/ring/", 'Six-seat<span class="lg-long"> table</span>') : "") +
@@ -99,7 +101,8 @@
       (open() ? "true" : "false") + '" aria-controls="league-feedback"><span class="lg-fb-icon" aria-hidden="true"></span>' +
       '<span class="lg-fb-word">Feedback</span></button>');
     put("me", site ? '<span class="lg-who" title="' + esc(who) + '">' + esc(who) + "</span>" +
-      '<button type="button" id="league-signout" data-key="signout" data-href="' + esc(site.signOut) + '">Sign out</button>' : "");
+      '<button type="button" id="league-signout" data-key="signout" data-href="' + esc(site.signOut) + '">Sign out</button>' :
+      guest && guest.signIn ? '<a class="lg-signin" id="league-signin" data-key="signin" href="' + esc(guest.signIn) + '">Sign in</a>' : "");
   }
 
   function get(path) {
@@ -184,12 +187,19 @@
   function start() {
     draw();
     if (here === "feedback") show(true);
-    get(SITE).then(function (s) {
-      site = s;
-      draw();
-      if (!list) refresh();
-      setInterval(refresh, REFRESH_MS);
-    }, function () {});
+    fetch(SITE, { credentials: "same-origin" }).then(function (r) {
+      return r.json().then(function (b) {
+        if (r.ok) {
+          site = b;
+          draw();
+          if (!list) refresh();
+          setInterval(refresh, REFRESH_MS);
+        } else if (r.status === 401) {  // signed out: the nav, and Sign in
+          guest = b;
+          draw();
+        }
+      });
+    }).catch(function () {});
   }
   if (document.body) start(); else document.addEventListener("DOMContentLoaded", start);
 })();

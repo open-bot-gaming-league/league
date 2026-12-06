@@ -526,6 +526,7 @@ async def test_the_league_header_is_served_to_every_page_and_says_who_is_signed_
         async with httpx2.AsyncClient(base_url=site.base) as http:
             r = await http.get("/table/site/api/header")
             assert r.status_code == 401 and r.json()["signIn"].startswith("/table/signin")
+            assert r.json()["nav"] == {"sessions": False, "ring": False}  # signed out, the header still has its nav
             for name in league_header.SITE_FILES:
                 r = await http.get(f"/table/site/{name}")
                 assert r.status_code == 200 and r.content == league_header.SITE_FILES[name].read_bytes(), name
@@ -581,8 +582,10 @@ async def test_feedback_is_sent_from_any_page_signed_in_or_not(site_on, info_tab
             assert page.status_code == 200 and 'data-here="feedback"' in page.text
             assert "script-src" not in page.headers["content-security-policy"] and "default-src 'self'" in page.headers["content-security-policy"]
             assert (await http.get("/table/feedback")).status_code == 200
-            for path in ("/", "/docs/", "/docs/privacy", "/docs/terms", "/news"):  # the pages without the header link it
-                assert f'<a href="/table/feedback/?from={path}">Feedback</a>' in (await http.get(path)).text, path
+            for path, here in (("/", "home"), ("/docs/", "docs"), ("/docs/privacy", "legal"), ("/docs/terms", "legal"),
+                               ("/news", "news")):  # the reading pages: the league's header, with its Feedback
+                text = (await http.get(path)).text
+                assert f'data-here="{here}"' in text and "/table/feedback/" not in text, path
         async with site.browser(USER_A) as browser:
             assert (await browser.post("/table/site/api/feedback", json={"text": "the dock " + tag, "page": "p"})).status_code == 204
         got = sorted((r["text"], r["account"], r["page"]) for r in (await sent()).values() if r["text"].endswith(tag))

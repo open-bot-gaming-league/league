@@ -30,6 +30,10 @@ def header(page):
 # (dispatched, so Enter does not also leave the page).
 HEADER_KEYS = ["Enter", "r", "f", "c", "k", " "]
 
+# The site's public pages (no sign-in): each in the league's shell. (A ranked
+# table's page needs a Go table behind the league: test_table_results.py.)
+PUBLIC = ["/", "/news", "/docs/", "/docs/privacy", "/docs/terms", "/table/feedback/"]
+
 
 def press_on_header(page):
     """Focuses the header's last nav link and sends it HEADER_KEYS; returns the
@@ -219,18 +223,26 @@ def main():
             if shots:
                 page.screenshot(path=os.path.join(shots, "sessions-390.png"))
 
+        @step("HOME: signed in, the landing page's header says who, with Sign out")
+        def _():
+            page.set_viewport_size({"width": 1280, "height": 800})
+            page.goto(base + "/")
+            page.wait_for_selector("header.league-header .lg-who", timeout=10000)
+            got = page.evaluate("() => [document.querySelector('.lg-who').textContent, !!document.querySelector('#league-signout'), !!document.querySelector('#league-signin')]")
+            assert got == ["alice", True, False], got
+            page.go_back()
+
         @step("SIGNOUT: Sign out signs out: the page asks for sign-in again")
         def _():
             page.set_viewport_size({"width": 1280, "height": 800})
             page.locator("#league-signout").click()
             page.wait_for_url(lambda u: "/login" in u, timeout=10000)
 
-        @step("FEEDBACKPAGE: signed out, the docs' Feedback link opens the feedback page's box, which names the docs; Close goes back")
+        @step("FEEDBACKPAGE: signed out, the feedback page opens its box, which names the page it came from; Close goes back there")
         def _():
             page.unroute("**/table/site/api/header")  # CREDITS' answer, which would make a signed-out header signed in
             page.goto(base + "/docs/")
-            page.get_by_role("link", name="Feedback").click()  # the docs' footer link
-            page.wait_for_url(base + "/table/feedback/?from=/docs/", timeout=5000)
+            page.goto(base + "/table/feedback/?from=/docs/")  # as the sign-in page's link opens it, from the page before
             page.wait_for_selector("#league-feedback:not([hidden])", timeout=5000)
             focus = page.evaluate("() => document.activeElement.id")
             assert focus == "league-feedback-text", focus
@@ -243,6 +255,36 @@ def main():
                 page.screenshot(path=os.path.join(shots, "feedback-page-1280.png"))
             page.locator("#league-feedback-cancel").click()  # Close: back to the page it came from
             page.wait_for_url(base + "/docs/", timeout=5000)
+
+        @step("PUBLIC: signed out, every public page has the league's header first (nav, Feedback, Sign in) on the dark shell, and fits a phone")
+        def _():
+            for path in PUBLIC:
+                page.set_viewport_size({"width": 1280, "height": 800})
+                page.goto(base + path)
+                try:
+                    page.wait_for_selector("header.league-header #league-signin", timeout=10000)
+                except Exception as e:
+                    raise AssertionError(f"{path}: no header with Sign in") from e
+                got = page.evaluate("""() => { const h = document.querySelector('#league-header');
+  return { first: document.body.firstElementChild === h, feedback: !!h.querySelector('#league-feedback-open'),
+           signin: h.querySelector('#league-signin').getAttribute('href'), nav: h.querySelectorAll('nav a').length,
+           brand: h.querySelector('.lg-brand').getAttribute('href'), sessions: !!h.querySelector('nav a[href="/table/sessions/"]'),
+           bg: getComputedStyle(document.body).backgroundColor }; }""")
+                assert got["sessions"] and got["brand"] == "/", (path, got)  # with Sessions on, signed out the brand still goes home
+                assert got["first"] and got["feedback"] and got["signin"].startswith("/table/signin") and got["nav"] >= 1, (path, got)
+                assert got["bg"] == "rgb(13, 17, 23)", (path, got["bg"])  # the shell's dark page, not the plain white one
+                page.set_viewport_size({"width": 390, "height": 844})
+                page.wait_for_timeout(100)
+                fits = page.evaluate("""() => [...document.querySelectorAll('header.league-header nav a, #league-feedback-open, #league-signin')]
+  .every(e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.left >= 0 && r.right <= innerWidth; })""")
+                assert fits, (path, "the header is off a phone's screen")
+                if shots:
+                    page.screenshot(path=os.path.join(shots, "public" + path.replace("/", "_") + "-390.png"))
+            page.set_viewport_size({"width": 1280, "height": 800})
+            if shots:
+                page.goto(base + "/docs/privacy")
+                page.wait_for_selector("header.league-header #league-signin", timeout=10000)
+                page.screenshot(path=os.path.join(shots, "public-privacy-1280.png"))
 
         for name, fn in steps:
             try:

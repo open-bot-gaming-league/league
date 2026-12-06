@@ -1,10 +1,12 @@
-"""The one HTML page shell the server-rendered reading pages use (landing,
-docs index, legal pages). The sign-in page has its own look (oauth/web.py).
-Callers escape their own content."""
+"""The HTML page shell the server-rendered reading pages use (landing,
+docs index, legal pages, news, a ranked table's page without results): the
+league's shell where the league serves its header, else a plain page.
+The sign-in page has its own look (oauth/web.py). Callers escape their
+own content."""
 
 from urllib.parse import quote
 
-from league_header import FEEDBACK_PATH
+from league_header import FEEDBACK_PATH, SITE_PATH
 
 PAGE = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
@@ -47,5 +49,28 @@ def feedback_link(here: str) -> str:
     return f'<a href="{FEEDBACK_PATH}/?from={quote(here, safe="/")}">Feedback</a>'
 
 
-def render(title: str, body: str, style: str = "") -> str:
-    return PAGE.format(title=title, body=body, style=style)
+# The same page in the league's shell: the league's header (league.js:
+# nav, who is signed in, Feedback) and its dark reading style
+# (league.css, body.lg-page), the files /table/site/ serves.
+SHELL_PAGE = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title}</title>
+<link rel="stylesheet" href="{site}/league.css">
+<script src="{site}/league.js" data-here="{here}" defer></script>
+<style>{style}</style>
+</head><body class="lg-page">
+<main class="lg-main">
+{body}
+</main>
+</body></html>
+"""
+
+
+def render(title: str, body: str, style: str = "", here: str | None = None) -> str:
+    """A reading page. here: in the league's shell, `here` naming the page
+    for the header's nav; only where the league serves its header (the
+    table's routes, so with OAuth on). None: the plain page."""
+    if here is None:
+        return PAGE.format(title=title, body=body, style=style)
+    return SHELL_PAGE.format(title=title, body=body, style=style, here=here, site=SITE_PATH)

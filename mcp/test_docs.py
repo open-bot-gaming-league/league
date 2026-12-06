@@ -331,10 +331,13 @@ def test_news_entries_are_dated_newest_first_and_in_plain_words():
     assert all(bullets), bullets
 
 
-def test_the_pages_without_the_league_header_link_feedback_where_the_table_takes_it():
-    """With OAuth on (the league's table, which takes feedback) the landing
-    page and the docs index link the Feedback page, naming themselves;
-    without it there is no Feedback page to link."""
-    assert '<a href="/table/feedback/?from=/">Feedback</a>' in server_module.landing_html(True)
-    assert '<a href="/table/feedback/?from=/docs/">Feedback</a>' in server_module.docs_index_html(True)
-    assert "Feedback" not in server_module.landing_html(False) + server_module.docs_index_html(False)
+def test_the_reading_pages_are_in_the_league_shell_where_the_league_serves_its_header():
+    """With OAuth on (the league's table, which serves the header) the
+    landing page and the docs index carry the league's header (league.js,
+    naming the page) and its dark style; without it they are plain."""
+    for page, here in ((server_module.landing_html(True), "home"), (server_module.docs_index_html(True), "docs")):
+        assert f'<script src="/table/site/league.js" data-here="{here}" defer></script>' in page
+        assert '<link rel="stylesheet" href="/table/site/league.css">' in page and '<body class="lg-page">' in page
+        assert "/table/feedback/" not in page  # the header has Feedback
+    for page in (server_module.landing_html(False), server_module.docs_index_html(False)):
+        assert "league.js" not in page and "lg-page" not in page and "Feedback" not in page

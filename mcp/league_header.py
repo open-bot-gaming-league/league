@@ -1,11 +1,13 @@
 """The league's header: one component on every page of the site (the
 session pages, the six-seat table, the heads-up table, the ranked results,
-the feedback page). Its files are site/league.js and site/league.css
-(league.js says what it shows), served at /table/site/ with the league's
-mark (o13.svg) (table_web.py). The session and feedback pages name them in
-their own HTML; the tables' and results pages are the Go tables' own (or
-the league's), so the league's proxy adds them (with_league_header). Standard library only: the browser checks use
-it to serve the pages as the league does."""
+the feedback page, and the reading pages: landing, docs, news, legal). Its
+files are site/league.js and site/league.css (league.js says what it
+shows; league.css also styles a reading page, body.lg-page), served at
+/table/site/ with the league's mark (o13.svg) (table_web.py). The session,
+feedback and reading pages (pages.render) name them in their own HTML; the
+tables' and results pages are the Go tables' own, so the league's proxy
+adds them (with_league_header). Standard library only: the browser checks
+use it to serve the pages as the league does."""
 
 from pathlib import Path
 

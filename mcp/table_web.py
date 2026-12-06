@@ -12,7 +12,8 @@ or their program with a program token (programs.py).
     POST /table/site/api/feedback    {text, page}: the Feedback box (feedback.py), signed in or not: 204
     GET  /table/feedback/            the Feedback box on a page of its own (?from=<the page it was opened from>)
     GET  /table/site/api/header      for the header: {account: {name}, signOut, nav: {sessions, ring}[, credits]}:
-                                     credits, the account's balance, where sessions are queued here (credits.py)
+                                     credits, the account's balance, where sessions are queued here (credits.py);
+                                     signed out, 401 {signIn, nav}
     GET  /table/signin?next=<path>   sign in (GitHub or Google), then back to <path>
     GET  /table/signin/callback      where /login sends the browser back
     POST /table/signout
@@ -371,21 +372,21 @@ class TableWeb:
         if status == 404:
             table = await self.ranked.view(table_id) if self.ranked is not None else None
             if table is not None and table["state"] in ("queued", "running"):
-                return self._results_page(render(*_not_yet(table)))
+                return self._results_page(*_not_yet(table))
             if table is not None and table["state"] == "failed":
-                return self._results_page(render("Did not finish", "<h1>Did not finish</h1><p>This ranked table stopped before "
-                                                  "it finished, so it has no results.</p>"))
-            return self._results_page(render("No such table", "<h1>No such table</h1><p>There are no results for that ranked table.</p>"),
+                return self._results_page("Did not finish", "<h1>Did not finish</h1><p>This ranked table stopped before "
+                                          "it finished, so it has no results.</p>")
+            return self._results_page("No such table", "<h1>No such table</h1><p>There are no results for that ranked table.</p>",
                                       status=404)
         if status != 200:
             raise TableError(status, "the table did not serve the results")
-        return self._results_page(body, ctype)
+        return Response(with_league_header(body, "results"), media_type=ctype, headers=_PAGE_HEADERS)
 
     @staticmethod
-    def _results_page(page: str | bytes, ctype: str = "text/html; charset=utf-8", status: int = 200) -> Response:
-        """A results page as served: with the league's header in its head."""
-        body = page.encode() if isinstance(page, str) else page
-        return Response(with_league_header(body, "results"), status_code=status, media_type=ctype, headers=_PAGE_HEADERS)
+    def _results_page(title: str, body: str, status: int = 200) -> Response:
+        """A results page this server writes (no results yet, or none), in
+        the league's shell."""
+        return HTMLResponse(render(title, body, here="results"), status_code=status, headers=_PAGE_HEADERS)
 
     async def asset(self, name: str) -> Response:
         status, ctype, body = await anyio.to_thread.run_sync(lambda: self.client.asset(name))
@@ -500,8 +501,8 @@ class TableWeb:
         """/table/site/api/header: what the league's header shows of the
         signed-in browser, and which pages the site has."""
         account, fresh = await self.signed_in(request)
-        if account is None:
-            return JSONResponse({"error": "sign in first", "signIn": self.signin_url(TABLE_PATH + "/")},
+        if account is None:  # the nav too: the header is on public pages, for anyone
+            return JSONResponse({"error": "sign in first", "signIn": self.signin_url(TABLE_PATH + "/"), "nav": dict(self.nav)},
                                 status_code=401, headers={"Cache-Control": "no-store"})
         body = {"account": await self.who(account), "signOut": TABLE_PATH + "/signout", "nav": dict(self.nav)}
         if self.credits is not None:

@@ -28,6 +28,7 @@ header.league-header .lg-dot { display: inline-block; width: 8px; height: 8px; b
 @keyframes lg-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .25; } }
 header.league-header .lg-spacer { flex: 1; }
 header.league-header .lg-who { color: var(--lg-dim); max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+header.league-header a.lg-signin { border: 1px solid var(--lg-accent); border-radius: 6px; padding: 4px 10px; flex: none; }
 header.league-header button { font: inherit; background: none; border: 1px solid var(--lg-line); color: var(--lg-text); border-radius: 6px; padding: 4px 10px; cursor: pointer; flex: none; }
 /* Feedback: a box under the header, over the page (fixed: the header scrolls sideways on a phone) */
 header.league-header .lg-feedback { position: fixed; top: 56px; right: 20px; z-index: 1000; width: min(420px, calc(100vw - 16px));
@@ -47,10 +48,29 @@ header.league-header .lg-fb-icon { display: none; width: 16px; height: 16px; ver
 /* a phone: the mark, the nav and Sign out */
 @media (max-width: 760px) {
   header.league-header { gap: 6px; padding: 0 6px; min-height: 42px; }
-  header.league-header button { padding: 4px 6px; }
+  header.league-header button, header.league-header a.lg-signin { padding: 4px 6px; }
   header.league-header .lg-fb-icon { display: inline-block; }
   header.league-header .lg-fb-word { display: none; }
   header.league-header .lg-feedback { top: 48px; right: 8px; }
   header.league-header .lg-name, header.league-header .lg-stat, header.league-header .lg-who, header.league-header .lg-long { display: none; }
   header.league-header nav { gap: 8px; }
 }
+
+/* A reading page in the league's shell (pages.render with `here`: the
+   landing page, the docs, the news, the legal pages): the header's dark
+   colours for the page under it. */
+body.lg-page {
+  margin: 0; background: #0d1117; color: #d8dee6;
+  font: 16px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+body.lg-page .lg-main { max-width: 44rem; margin: 2rem auto 4rem; padding: 0 1rem; }
+body.lg-page h1, body.lg-page h2, body.lg-page h3 { color: #fff; line-height: 1.25; }
+body.lg-page a { color: #4fb3ff; }
+body.lg-page code, body.lg-page pre { background: #161b22; border: 1px solid #2a333e; border-radius: 4px; }
+body.lg-page code { padding: .1em .3em; }
+body.lg-page pre { padding: .75rem; overflow-x: auto; }
+body.lg-page pre code { border: 0; padding: 0; }
+body.lg-page table { border-collapse: collapse; }
+body.lg-page th, body.lg-page td { border: 1px solid #2a333e; padding: .3rem .6rem; }
+body.lg-page hr { border: 0; border-top: 1px solid #2a333e; }
+body.lg-page .small { font-size: .875rem; color: #8b96a3; }
