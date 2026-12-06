@@ -64,6 +64,7 @@ from __future__ import annotations
 
 import logging
 import os
+import socket
 import sys
 import time
 from collections.abc import Callable
@@ -799,7 +800,11 @@ def main() -> None:
         import uvicorn
 
         config = uvicorn.Config(app, host=host, port=port, log_level=server.settings.log_level.lower())
-        anyio.run(uvicorn.Server(config).serve)
+        # OBGL_LISTEN_FD: a socket already bound and listening, handed down by whoever started this process
+        # (the tests, which hold their ports from the moment they pick them); then HOST and PORT are not used.
+        listen = os.environ.get("OBGL_LISTEN_FD")
+        sockets = [socket.socket(fileno=int(listen))] if listen else None
+        anyio.run(uvicorn.Server(config).serve, sockets)
     else:
         build_server(base_url).run("stdio")
 

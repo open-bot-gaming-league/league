@@ -23,7 +23,7 @@ Two transports, one codebase: **stdio** (default, for Claude Desktop and local u
 - `pages.py` — the HTML page shell the landing, docs index and legal pages share, and the links to the legal pages. The sign-in page has its own self-contained look in `oauth/web.py`.
 - `markdown_lite.py` — the small markdown renderer behind `/docs/privacy` and `/docs/terms` (no markdown package; it refuses markdown it does not handle).
 - `oauth_testing.py` — a scripted OAuth client (register, PKCE, the sign-in buttons, `/token`), a browser signing in at `/table`, and `FakeIdP` (a fake GitHub/Google), for the tests and `deploy/local/smoke.py`. Not shipped in the image.
-- `conftest.py` — the `run_server` fixture (starts `server.py` over HTTP on a free or given port), `serve_asgi` (an in-process app on a real socket), and `site` (the server in-process with a fake GitHub, so a browser and an agent can sign in as the same account).
+- `conftest.py` — `Port` and the `free_port` fixture (a local port held, bound and listening, from the moment it is picked until the test ends, so no other process can take it before a server starts on it; each server is handed a copy of its socket), the `run_server` fixture (starts `server.py` over HTTP on such a port, its socket handed down as `OBGL_LISTEN_FD`), `serve_asgi` (an in-process app on such a port), `served_url` (where a Go server started on port 0 says it serves), and `site` (the server in-process with a fake GitHub, so a browser and an agent can sign in as the same account).
 - `test_oauth_provider.py` — the OAuth server in-process over ASGI: register, authorize, code, token, refresh, revoke, PKCE, single-use codes, resource binding, the sign-in page (what it offers, that guest is gone and retired guest tokens stop working, the CSP), expiry, the stores, env config. Our app is in-process; the fake GitHub is on a local socket.
 - `test_oauth_upstream.py` — GitHub and Google sign-in against a fake upstream IdP on a local socket.
 - `test_tables.py` — `tables.py` in-process: one table per account (made once, kept across a restart, an old account's newest session, a lost one replaced), reset, naming only the current table, presence with no store writes, the account's table read from the store once, the finished-hand cache.
@@ -53,6 +53,7 @@ Two transports, one codebase: **stdio** (default, for Claude Desktop and local u
 - `test_e2e_http.py` — the same over real Streamable HTTP (`OBGL_TRANSPORT=http`). Skips itself if no table is reachable.
 - `test_examples.py` — the onboarding examples in `examples/` (Python, JavaScript, TypeScript) each playing three hands of the account's table with a program token. JavaScript and TypeScript skip without node (TypeScript: 22.18+).
 - `test_sdk_table.py` — the Go SDK's table client (`go run ./sdk/example -table`) playing the account's table with a program token made by the page. Skips without `go` or a table.
+- `test_ports.py` — `Port`: held from the pick (another bind is refused), still held between two servers on it (a restart), a bare number refused, and a port where nothing listens refusing connections.
 - `test_smoke.py` — `deploy/local/smoke.py --stay-on-base` against a server whose OAuth issuer is another origin: the table check's sign-in stays on the given URL. Skips without a table.
 
 ## Running it locally

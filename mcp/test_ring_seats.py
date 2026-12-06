@@ -31,7 +31,7 @@ import anyio.to_thread
 import httpx2
 import pytest
 
-from conftest import USER_A, _free_port, _site
+from conftest import USER_A, _site, served_url
 from oauth.store import MemoryStore
 
 CHECK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ring_ai_check.py")
@@ -45,13 +45,12 @@ def real_ring(tmp_path, monkeypatch):
     built = subprocess.run(["go", "build", "-o", binary, "./cmd/ringtable"], cwd=ARENA, capture_output=True, text=True,
                            timeout=600)
     assert built.returncode == 0, built.stderr
-    port = _free_port()
     bot = "Badger=" + os.path.join(ARENA, "guests", "tgen") + "@" + os.path.join(ARENA, "guests", "tgen", "animals", "badger")
     log = open(tmp_path / "ring.log", "w+")
-    proc = subprocess.Popen([binary, "-addr", f"127.0.0.1:{port}", "-bot", bot], stdout=log, stderr=subprocess.STDOUT)
-    url = f"http://127.0.0.1:{port}/"
+    proc = subprocess.Popen([binary, "-addr", "127.0.0.1:0", "-bot", bot], stdout=log, stderr=subprocess.STDOUT)
     try:
-        deadline = time.monotonic() + 300  # it builds the bot as a ring module, then compiles it
+        url = served_url(tmp_path / "ring.log", proc, 300)  # it builds the bot as a ring module, then compiles it
+        deadline = time.monotonic() + 30
         while True:
             try:
                 urllib.request.urlopen(url + "health", timeout=1)

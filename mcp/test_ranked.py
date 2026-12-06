@@ -12,7 +12,6 @@ import json
 import os
 import re
 import shutil
-import socket
 import subprocess
 import sys
 import tempfile
@@ -29,7 +28,7 @@ import pytest
 import oauth_testing as ot
 from bot_files import LocalFiles
 from bots import Bots, GoBotCheck, Limits
-from conftest import USER_A, USER_B, Wiring
+from conftest import USER_A, USER_B, Wiring, served_url
 from finalize import Finalizer
 from oauth.store import FileStore
 from badges import earned
@@ -78,12 +77,6 @@ def built(tmp_path_factory):
             "loop": _wasm(ARENA, "./testdata/guests/loop", d / "loop.wasm").read_bytes()}
 
 
-def _free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
 @pytest.fixture(scope="module")
 def go_table(built, tmp_path_factory):
     """The Go table with -records: (its URL, the records directory)."""
@@ -94,12 +87,12 @@ def go_table(built, tmp_path_factory):
                                               "abs": "category", "blueprint": "blueprint-1.bp"}]))
     records = d / "records"
     records.mkdir()
-    port = _free_port()
+    log = open(d / "table.log", "w+")
     proc = subprocess.Popen([built["table"], "-config", os.path.join(ENGINE, "configs", "table_50bb.json"),
-                             "-bots", str(d / "bots.json"), "-records", str(records), "-addr", f"127.0.0.1:{port}"],
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    url = f"http://127.0.0.1:{port}/"
+                             "-bots", str(d / "bots.json"), "-records", str(records), "-addr", "127.0.0.1:0"],
+                            stdout=log, stderr=subprocess.STDOUT)
     try:
+        url = served_url(d / "table.log", proc, 30)
         deadline = time.monotonic() + 30
         while True:
             try:
@@ -112,6 +105,7 @@ def go_table(built, tmp_path_factory):
     finally:
         proc.terminate()
         proc.wait(timeout=10)
+        log.close()
 
 
 def _league(built, tmp_path, records, in_process):

@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -80,8 +81,12 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	log.Printf("ringtable: %d bots in the pool, loaded in %d ms; serving on %s", len(pool), time.Since(start).Milliseconds(), *addr)
-	log.Fatal(http.ListenAndServe(*addr, s.handler(page)))
+	l, err := net.Listen("tcp", *addr) // the address bound, said below: with port 0, the one the system picked
+	if err != nil {
+		log.Fatal(err)
+	}
+	log.Printf("ringtable: %d bots in the pool, loaded in %d ms; serving on %s", len(pool), time.Since(start).Milliseconds(), l.Addr())
+	log.Fatal(http.Serve(l, s.handler(page)))
 }
 
 // load reads a -bot flag: session.LoadHouse with -native, else

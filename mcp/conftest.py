@@ -4,6 +4,7 @@ server in-process with a fake GitHub, for the browser table's tests; once
 on the memory store, and once on Firestore when an emulator is up)."""
 
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -34,29 +35,78 @@ USER_B = {"id": 2002, "login": "bob"}
 SERVER_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "server.py")
 
 
-def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+class Port(int):
+    """A local port the test holds from the moment it is picked: bound (and,
+    unless listen is False, listening) until close(), so no other process
+    can take it between the pick and a server's start, as a number picked,
+    released and bound again could be. A server is handed a copy of its
+    socket (sock()), so the port stays the test's between one server and
+    the next on it (a restart). Without listen, connecting is refused: a
+    port where nothing listens, which nothing else can take either. It is
+    its number, for URLs: f"http://127.0.0.1:{port}"."""
+
+    sock: socket.socket
+
+    def __new__(cls, listen: bool = True) -> "Port":
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+        if listen:
+            s.listen(128)
+        port = super().__new__(cls, s.getsockname()[1])
+        port.sock = s
+        return port
+
+    def socket(self) -> socket.socket:
+        """A copy of the port's listening socket, for one server to serve on and close."""
+        return self.sock.dup()
+
+    def close(self) -> None:
+        self.sock.close()
+
+
+def served_url(log_path, proc: subprocess.Popen, timeout: float) -> str:
+    """The URL a Go server started with -addr 127.0.0.1:0 serves on: it
+    binds before it says where ("serving on" / "listening on" the address
+    bound), so the port it read off its log is already its own."""
+    deadline = time.monotonic() + timeout
+    while True:
+        with open(log_path) as f:
+            m = re.search(r"(?:serving|listening) on (127\.0\.0\.1:\d+)", f.read())
+        if m:
+            return f"http://{m.group(1)}/"
+        if proc.poll() is not None or time.monotonic() > deadline:
+            with open(log_path) as f:
+                raise RuntimeError(f"the server did not say where it serves (exit {proc.poll()}):\n{f.read()[-2000:]}")
+        time.sleep(0.1)
+
+
+def _port(port: "Port | None") -> Port:
+    if port is not None and not isinstance(port, Port):
+        raise TypeError(f"a Port (the free_port fixture), not the number {port!r}: a number would be bound only "
+                        "when the server starts, and another process can take it first")
+    return port if port is not None else Port()
 
 
 @contextmanager
-def _running_server(port: int | None = None, **env_extra: str):
-    """Starts server.py (OBGL_TRANSPORT=http) bound to `port` (default: a
-    free local port) and yields its base URL (no path), e.g.
+def _running_server(port: Port | None = None, **env_extra: str):
+    """Starts server.py (OBGL_TRANSPORT=http) serving on `port`'s socket,
+    handed down to it (OBGL_LISTEN_FD; default: a new Port) and yields its base URL (no path), e.g.
     http://127.0.0.1:41234. Extra keyword arguments are added to the
     server's environment (OBGL_TABLE_URL is left at its default, the live
     table at localhost:9777/poker/, unless given). Pass the port to start
     a second server where a first one was (a restart), or to know the URL
     before start (OBGL_PUBLIC_URL). Waits for /mcp to answer before
     yielding; stops the process on exit."""
-    port = port or _free_port()
+    owned = port is None
+    port = _port(port)
+    sock = port.socket()
     env = dict(os.environ)
     env["OBGL_TRANSPORT"] = "http"
-    env["PORT"] = str(port)
+    env["OBGL_LISTEN_FD"] = str(sock.fileno())
     env["HOST"] = "127.0.0.1"
     env.update(env_extra)
-    proc = subprocess.Popen([sys.executable, SERVER_PATH], env=env)
+    proc = subprocess.Popen([sys.executable, SERVER_PATH], env=env, pass_fds=[sock.fileno()])
+    sock.close()  # the server's copy is its own now
     base = f"http://127.0.0.1:{port}"
     try:
         deadline = time.monotonic() + 10
@@ -83,37 +133,45 @@ def _running_server(port: int | None = None, **env_extra: str):
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             proc.kill()
+        if owned:
+            port.close()
 
 
 @contextmanager
-def _serving_asgi(app, port: int | None = None):
-    """Serves an ASGI app in-process (uvicorn on a thread) on `port`
-    (default: a free one); yields its base URL. For tests that need a
+def _serving_asgi(app, port: Port | None = None):
+    """Serves an ASGI app in-process (uvicorn on a thread) on `port`'s
+    socket (default: a new Port); yields its base URL. For tests that need a
     real socket but an app built in the test (the fake upstream IdP, a
     server wired to it)."""
     import threading
 
     import uvicorn
 
-    port = port or _free_port()
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="on"))
-    thread = threading.Thread(target=server.run, daemon=True)
+    owned = port is None
+    port = _port(port)
+    server = uvicorn.Server(uvicorn.Config(app, log_level="warning", lifespan="on"))
+    thread = threading.Thread(target=server.run, kwargs={"sockets": [port.socket()]}, daemon=True)
     thread.start()
-    deadline = time.monotonic() + 10
-    while not server.started:
-        if time.monotonic() > deadline or not thread.is_alive():
-            raise RuntimeError("in-process server did not start")
-        time.sleep(0.05)
     try:
+        deadline = time.monotonic() + 10
+        while not server.started:
+            if time.monotonic() > deadline or not thread.is_alive():
+                raise RuntimeError("in-process server did not start")
+            time.sleep(0.05)
         yield f"http://127.0.0.1:{port}"
     finally:
         server.should_exit = True
         thread.join(timeout=10)
+        if owned:
+            port.close()
 
 
 @pytest.fixture
 def free_port():
-    return _free_port()
+    """A Port, held until the test ends."""
+    port = Port()
+    yield port
+    port.close()
 
 
 @pytest.fixture

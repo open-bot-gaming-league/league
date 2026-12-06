@@ -27,6 +27,7 @@ import (
 	"io/fs"
 	"log"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -87,8 +88,12 @@ func main() {
 	for _, b := range bots {
 		log.Printf("table: bot %q: %s (%d iterations)", b.ID, b.Blueprint, b.bp.Header.Iterations)
 	}
-	log.Printf("table: %s, %d bb stacks, listening on %s", *config, s.g.Config.StackBB, *addr)
-	log.Fatal(http.ListenAndServe(*addr, s.handler()))
+	l, err := net.Listen("tcp", *addr) // the address bound, said below: with port 0, the one the system picked
+	if err != nil {
+		log.Fatal(err)
+	}
+	log.Printf("table: %s, %d bb stacks, listening on %s", *config, s.g.Config.StackBB, l.Addr())
+	log.Fatal(http.Serve(l, s.handler()))
 }
 
 // botInfo is what the page says about a bot. Every field is shown as

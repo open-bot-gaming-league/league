@@ -17,7 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import pytest
 
-from conftest import USER_A, _free_port, league_app
+from conftest import USER_A, Port, league_app
 import oauth_testing as ot
 from oauth.store import MemoryStore
 from table_client import TableClient
@@ -38,10 +38,14 @@ def _table_up() -> bool:
 def league(serve_asgi, free_port):
     """(base, issuer): our server on `base` signing in through a fake GitHub,
     its OAuth issuer a port where nothing listens."""
-    issuer = f"http://127.0.0.1:{_free_port()}"
-    with serve_asgi(ot.FakeIdP(USER_A).app) as idp_base:
-        with serve_asgi(league_app(issuer, idp_base, MemoryStore()), free_port) as base:
-            yield base, issuer
+    nothing = Port(listen=False)  # held, so nothing else listens there either
+    issuer = f"http://127.0.0.1:{nothing}"
+    try:
+        with serve_asgi(ot.FakeIdP(USER_A).app) as idp_base:
+            with serve_asgi(league_app(issuer, idp_base, MemoryStore()), free_port) as base:
+                yield base, issuer
+    finally:
+        nothing.close()
 
 
 def _smoke(base, *extra):
