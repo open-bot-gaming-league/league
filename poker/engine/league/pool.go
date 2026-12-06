@@ -71,10 +71,19 @@ func HouseVersion(id string) string {
 		bot.Blueprint, m.Files[bot.Blueprint].SHA256, bot.Buckets, m.Files[bot.Buckets].SHA256)
 }
 
-// RunnerVersion is this binary's source revision, from the build's VCS
-// stamp: the commit, with "+dirty" when the tree had changes; "devel" when
-// the build has no stamp (go run, go test).
+// stampedRevision is the source revision a build stamps in with
+// -ldflags "-X github.com/open-bot-gaming-league/league/poker/engine/league.stampedRevision=<sha>",
+// as the image's builds do: they build from a copy of the tree without
+// .git, so the toolchain has no VCS stamp to give.
+var stampedRevision string
+
+// RunnerVersion is this binary's source revision: the one stamped in at
+// build (stampedRevision), else the toolchain's VCS stamp (the commit, with
+// "+dirty" when the tree had changes), else "devel" (go run, go test).
 func RunnerVersion() string {
+	if stampedRevision != "" {
+		return stampedRevision
+	}
 	info, ok := debug.ReadBuildInfo()
 	if !ok {
 		return "devel"
