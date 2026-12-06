@@ -840,6 +840,10 @@ new ResizeObserver(layout).observe(felt);         // the window, and the dock ch
       if (!league.account) { signIn(); return; }
       $('league').hidden = false;                   // who is signed in, and Sign out: the league's header (league.js)
       if (league.ranked) showRanked();
+      if (league.ring) {                            // the same token plays at the six-seat table (/table/ring/)
+        $('token-plays').textContent = 'this table and the six-seat table';
+        $('token-anyone').textContent = 'at your tables';
+      }
     }
     net = true;
     let s = null;

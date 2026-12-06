@@ -726,6 +726,10 @@ def main():
                     if not programs.evaluate("d => d.open"):
                         programs.locator(":scope > summary").click()
                     page.wait_for_function("() => !document.getElementById('token-make-row').hidden", timeout=5000)
+                    # Where the six-seat table is on, the token plays it too, and the text says so.
+                    ring = page.evaluate("() => fetch('api/info').then(r => r.json()).then(i => !!(i.league && i.league.ring))")
+                    said = page.locator("#programs > p").first.inner_text()
+                    assert ("six-seat table" in said) == ring, (ring, said)
                     assert page.locator("#token-have").is_hidden(), "a token already shown before one was made"
                     page.locator("#token-label").fill(label)
                     with page.expect_download(timeout=5000) as dl:

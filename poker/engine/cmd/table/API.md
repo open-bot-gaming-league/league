@@ -149,7 +149,8 @@ Notes for a page:
   the page (mcp/league_header.py), as it does to every page of its site.
   The extra ids it uses:
   `#presence` (who is at the table), `#league` (the Programs box
-  `#programs`: with no token
+  `#programs`: its text names what the token plays, `#token-plays` and
+  `#token-anyone` (with `league.ring`, the six-seat table too); with no token
   `#token-make-row` (`#token-label`, `#token-make`), with one `#token-have`
   (`#token-name`, `#token-when`, `#token-regenerate`, `#token-revoke`); a
   token just made or regenerated is downloaded as `obgl-token.txt` (the

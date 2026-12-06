@@ -464,7 +464,8 @@ class TableWeb:
     async def info(self, request: Request, account: str | None, party: Party | None) -> dict:
         info = await self._call(self.client.info)
         info["league"] = {"account": await self.who(account), "signIn": self.signin_url(TABLE_PATH + "/"),
-                          "signOut": TABLE_PATH + "/signout", "ranked": self.ranked is not None}
+                          "signOut": TABLE_PATH + "/signout", "ranked": self.ranked is not None,
+                          "ring": self.nav["ring"]}
         return info
 
     async def header(self, request: Request) -> Response:

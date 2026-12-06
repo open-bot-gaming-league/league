@@ -479,6 +479,20 @@ async def test_a_browser_signed_in_before_keeps_its_sign_in_and_moves_to_the_sit
             assert _token_cookies(browser) == {}
 
 
+
+@pytest.mark.asyncio
+async def test_the_page_is_told_whether_the_token_plays_the_six_seat_table_too(site_on, info_table, monkeypatch):
+    """api/info's league.ring: where the six-seat table is on, the program
+    token plays it too, and the page's Programs text says so (table.js)."""
+    with site_on(info_table) as site:
+        async with site.browser(USER_A) as browser:
+            assert (await browser.get("/table/api/info")).json()["league"]["ring"] is False
+    monkeypatch.setenv("OBGL_RING_URL", "http://127.0.0.1:9/")  # never called by api/info
+    with site_on(info_table) as site:
+        async with site.browser(USER_A) as browser:
+            assert (await browser.get("/table/api/info")).json()["league"]["ring"] is True
+
+
 def test_every_file_the_page_imports_is_served():
     """table.js's imports are fetched through the league at /table/<file>:
     one missing from ASSETS is a 404 and a page that never starts."""
