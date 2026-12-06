@@ -1,8 +1,6 @@
 package arena
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"slices"
 	"strings"
@@ -24,12 +22,18 @@ type runtime struct {
 	linker *wasmtime.Linker
 }
 
-var shared = sync.OnceValues(func() (*runtime, error) {
+// engineConfig is the settings every bot's engine has, the shared one and
+// Precompile's alike: wasmtime refuses an artifact made with others.
+func engineConfig() *wasmtime.Config {
 	cfg := wasmtime.NewConfig()
 	cfg.SetConsumeFuel(true)
 	cfg.SetEpochInterruption(true)
 	cfg.SetWasmRelaxedSIMDDeterministic(true) // the same answers on every machine
-	e := wasmtime.NewEngineWithConfig(cfg)
+	return cfg
+}
+
+var shared = sync.OnceValues(func() (*runtime, error) {
+	e := wasmtime.NewEngineWithConfig(engineConfig())
 	l := wasmtime.NewLinker(e)
 	if err := defineImports(l); err != nil {
 		return nil, err
@@ -68,6 +72,15 @@ func Compile(wasm []byte) (*Program, error) {
 	if err != nil {
 		return nil, fmt.Errorf("arena: not a valid WebAssembly module: %w", err)
 	}
+	if err := checkModule(m); err != nil {
+		return nil, err
+	}
+	return &Program{module: m, sha256: sum(wasm)}, nil
+}
+
+// checkModule refuses a module that imports anything but the WASI preview
+// 1 functions and the ABI's, or does not export what the ABI asks.
+func checkModule(m *wasmtime.Module) error {
 	for _, imp := range m.Imports() {
 		name := ""
 		if imp.Name() != nil {
@@ -78,10 +91,10 @@ func Compile(wasm []byte) (*Program, error) {
 		case imp.Module() == wasiModule && wasi:
 		case imp.Module() == abi.ImportModule && name == abi.ImportRand:
 			if got := externSig(imp.Type()); got != "(i32, i32) -> (i32)" {
-				return nil, fmt.Errorf("arena: the module imports %s.%s as %s", imp.Module(), name, got)
+				return fmt.Errorf("arena: the module imports %s.%s as %s", imp.Module(), name, got)
 			}
 		default:
-			return nil, fmt.Errorf("arena: the module imports %s.%s; a bot may import only WASI preview 1 (%s) and %s.%s",
+			return fmt.Errorf("arena: the module imports %s.%s; a bot may import only WASI preview 1 (%s) and %s.%s",
 				imp.Module(), name, wasiModule, abi.ImportModule, abi.ImportRand)
 		}
 	}
@@ -96,7 +109,7 @@ func Compile(wasm []byte) (*Program, error) {
 	for _, exp := range m.Exports() {
 		if w, ok := want[exp.Name()]; ok {
 			if got := externSig(exp.Type()); got != w {
-				return nil, fmt.Errorf("arena: the module exports %s as %s, want %s", exp.Name(), got, w)
+				return fmt.Errorf("arena: the module exports %s as %s, want %s", exp.Name(), got, w)
 			}
 			delete(want, exp.Name())
 		}
@@ -113,10 +126,9 @@ func Compile(wasm []byte) (*Program, error) {
 		if slices.Contains(missing, "_initialize") {
 			hint = " (build a Go bot with -buildmode=c-shared: see package wasmbot)"
 		}
-		return nil, fmt.Errorf("arena: the module does not export %s%s", strings.Join(missing, ", "), hint)
+		return fmt.Errorf("arena: the module does not export %s%s", strings.Join(missing, ", "), hint)
 	}
-	sum := sha256.Sum256(wasm)
-	return &Program{module: m, sha256: hex.EncodeToString(sum[:])}, nil
+	return nil
 }
 
 // externSig is an export's type as "memory" or "(i32, i64) -> (i64)".
