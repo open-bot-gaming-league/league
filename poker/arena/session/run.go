@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/open-bot-gaming-league/league/poker/arena"
+	"github.com/open-bot-gaming-league/league/poker/engine/league"
 	"github.com/open-bot-gaming-league/league/poker/engine/sdk"
 )
 
@@ -110,7 +111,7 @@ func (r *runner) run() (TableRecord, error) {
 			}
 		}
 	}()
-	r.rec = TableRecord{V: Version, Session: r.p.Session, Table: r.tp.Table, PlanSHA: r.sha, Runner: r.p.Runner,
+	r.rec = TableRecord{V: Version, Session: r.p.Session, Table: r.tp.Table, PlanSHA: r.sha, Runner: league.RunnerVersion(),
 		Seed: r.tp.Seed, HandCap: r.p.HandCap, State: "loading", Entries: []EntryRecord{}}
 	r.write(false)
 	start := r.o.Clock.Now()

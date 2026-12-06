@@ -43,6 +43,10 @@ TINY = TableSettings(pool=("dove", "clam", "shark"), seats=3, hands=20, parallel
 pytestmark = pytest.mark.skipif(shutil.which("go") is None, reason="no go on PATH")
 
 
+STAMP = "-X github.com/open-bot-gaming-league/league/poker/engine/league.stampedRevision="
+REVISION = "ab12" * 10  # a source revision, as the image's build arg gives one
+
+
 def _go(cwd, *args, env=None):
     done = subprocess.run(["go", *args], cwd=cwd, capture_output=True, text=True, timeout=900, env=env)
     assert done.returncode == 0, done.stderr
@@ -61,7 +65,8 @@ def built(tmp_path_factory):
     d = tmp_path_factory.mktemp("built")
     tools = {name: str(d / name) for name in ("botcheck", "rankedtable", "bot", "table")}
     _go(ARENA, "build", "-o", tools["botcheck"], "./cmd/botcheck")
-    _go(ARENA, "build", "-o", tools["rankedtable"], "./cmd/rankedtable")
+    # As the image builds it, with its source revision stamped in (Dockerfile; the records name it).
+    _go(ARENA, "build", "-ldflags", STAMP + REVISION, "-o", tools["rankedtable"], "./cmd/rankedtable")
     _go(ENGINE, "build", "-o", tools["bot"], "./sdk/cmd/bot")
     _go(ENGINE, "build", "-o", tools["table"], "./cmd/table")
     guests = d / "guests"
@@ -210,6 +215,7 @@ async def test_submit_queue_play_list_and_read(bot_site, built, go_table, tmp_pa
 
         with open(os.path.join(records, table_id + ".json")) as f:
             rec = json.load(f)
+        assert rec["runner"] == REVISION  # the source revision stamped into the rankedtable that played it
         owner = rec["seats"][0]["owner"]
         assert owner["account"] == "github:1001" and (owner["bot"], owner["version"]) == ("mybot", 1) and owner["submission"]
         assert rec["seats"][0]["name"] == "mybot v1" and " data sha256:" in rec["seats"][0]["version"]

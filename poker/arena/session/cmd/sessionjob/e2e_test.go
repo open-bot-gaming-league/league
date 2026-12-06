@@ -36,7 +36,11 @@ func TestEmulatorKilledRunIsPlayedAgain(t *testing.T) {
 		project = "demo-obgl"
 	}
 	bin := filepath.Join(t.TempDir(), "sessionjob")
-	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
+	// Built as the image builds it, with its source revision stamped in
+	// (deploy/cloudrun/Dockerfile): the records name it.
+	const revision = "e2e0000000000000000000000000000000000001"
+	stamp := "-X github.com/open-bot-gaming-league/league/poker/engine/league.stampedRevision=" + revision
+	if out, err := exec.Command("go", "build", "-ldflags", stamp, "-o", bin, ".").CombinedOutput(); err != nil {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
 	ctx := context.Background()
@@ -180,6 +184,24 @@ func TestEmulatorKilledRunIsPlayedAgain(t *testing.T) {
 	json.Unmarshal(result.Data, &res)
 	if res.Hands != 2*hands {
 		t.Fatalf("the result counts %d hands", res.Hands)
+	}
+	if res.Runner != revision {
+		t.Fatalf("the result names runner %q, not the job's %q", res.Runner, revision)
+	}
+	seen := 0
+	for _, m := range got {
+		var rec struct {
+			Runner *string `json:"runner"`
+		}
+		if m.Attributes["kind"] != "record" {
+			continue
+		}
+		if seen++; json.Unmarshal(m.Data, &rec) != nil || rec.Runner == nil || *rec.Runner != revision {
+			t.Fatalf("a table record names runner %v, not %q", rec.Runner, revision)
+		}
+	}
+	if seen == 0 {
+		t.Fatal("no table records")
 	}
 	for table, lines := range runs[firstRun] {
 		if again := runs[secondRun][table]; len(lines) == 0 || !bytes.HasPrefix(again, lines) {
