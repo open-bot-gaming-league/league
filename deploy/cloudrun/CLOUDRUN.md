@@ -494,6 +494,17 @@ the pool takes the chair.
 The image build checks the weights' sha256 but plays no ring table:
 unlike the heads-up guests (`botcheck`, a ranked table at build), the ring
 modules are first exercised when the container starts.
+The build does compile the ring modules to machine code (`ringtable
+precompile`, into `./arena/ring/native/`, one file per module sha), and the
+entrypoint starts the ring table with `-native ./arena/ring/native`, so it
+loads its pool in milliseconds; compiling the two modules at start took
+about 15 s of a cold start on one vCPU. Only the ring table's house pool
+loads machine code this way; every other module (a coach's bot, a session
+job's) is compiled from its wasm. The ring table's log says, for each bot,
+`precompiled` or `compiled`. `compiled` for a module that has a file there
+comes with a line saying why the file was not used (made by another
+wasmtime, or changed): the start is then that much slower, and nothing else
+differs.
 Every hand is played inside the request that
 asks for it (`api/next`), so the table needs no CPU between requests. A seat gains 100 million fuel a decision, banked, with the
 arena's ceiling for any one decision; the neural player uses about 90

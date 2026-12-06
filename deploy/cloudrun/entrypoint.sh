@@ -93,7 +93,8 @@ if [ "${OBGL_RING:-}" = 1 ]; then
   for b in $RING_BOTS; do
     set -- "$@" -bot "$b"
   done
-  ./arena/bin/ringtable -addr "$RING_ADDR" -tables "${OBGL_RING_TABLES:-2}" "$@" &
+  # -native: the house modules the image compiled when it was built (Dockerfile).
+  ./arena/bin/ringtable -addr "$RING_ADDR" -tables "${OBGL_RING_TABLES:-2}" -native ./arena/ring/native "$@" &
   RING_PID=$!
   wait_healthy "$RING_ADDR" "$RING_PID" "ring table"
   export OBGL_RING_URL="http://$RING_ADDR/"
