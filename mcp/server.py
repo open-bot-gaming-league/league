@@ -567,8 +567,8 @@ def build_server(base_url: str | None = None, oauth: OAuthConfig | None = None, 
 
 
 def _register_ring_tools(server: MCPServer, ring: RingWeb, account: Callable[[], str | None], page_url: str) -> None:
-    """The six-seat table for an agent: its user's one table to play at
-    (the ring table's API.md), the same seat their page plays; or, with a
+    """The six-seat table for an agent: its user's one table (the ring
+    table's API.md), the same seat their page plays, if they sit in one; or, with a
     seat code, the chair at someone's table that its owner gave to this
     agent. Only with sign-in and a ring table."""
 
@@ -589,6 +589,14 @@ def _register_ring_tools(server: MCPServer, ring: RingWeb, account: Callable[[],
     def _error(e: ApiError) -> dict:
         return {"error": e.body["error"]}
 
+    # A table the user only watches is theirs, kept as it is: the agent has no chair there until the user sits down.
+    WATCHING = ("your user is only watching this table, so you have no chair at it and cannot play yet: ask them to "
+                "sit down in a chair at table_url (Change Player), or to give you a chair of your own with a seat code "
+                "(then ring_join)")
+
+    def _watching(s: dict, seat: str | None) -> bool:
+        return seat is None and s.get("you") is None
+
     def _gone(seat: str | None) -> dict:
         if seat is None:
             return {"error": "no table: call ring_table()"}
@@ -599,7 +607,9 @@ def _register_ring_tools(server: MCPServer, ring: RingWeb, account: Callable[[],
     async def ring_table(seat: str | None = None) -> dict:
         """Your user's six-seat table: you play the bottom seat against five
         bots, and your user can watch or play the same seat at table_url.
-        Opens a table if your user has none. Call this first; then
+        Opens a table if your user has none. If they only watch theirs,
+        you have no chair there (a note says so) until they sit down or
+        give you a seat code. Call this first; then
         ring_act() on your turn (your_turn, with legal), passing the
         state's table, hand and step, and ring_next() once a hand is over.
         Amounts are chips, 100 to a big blind.
@@ -619,6 +629,8 @@ def _register_ring_tools(server: MCPServer, ring: RingWeb, account: Callable[[],
             if seat is not None and e.status == 409:
                 return {"error": "join this chair first: ring_join(seat, name)"}
             return _error(e)
+        if _watching(s, seat):
+            note = WATCHING
         return {**({"note": note} if note else {}), **ring_view(s), "table_url": page_url}
 
     @server.tool()
@@ -669,6 +681,8 @@ def _register_ring_tools(server: MCPServer, ring: RingWeb, account: Callable[[],
             s = await _state(seat)
             if s is None:
                 return _gone(seat)
+            if _watching(s, seat):
+                return {"note": "nothing was played: " + WATCHING, **ring_view(s), "table_url": page_url}
             if table is None:
                 if s.get("legal") is None:
                     return {"note": "it is not your turn: nothing was played", **ring_view(s)}

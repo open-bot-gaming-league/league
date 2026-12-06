@@ -17,8 +17,8 @@ import (
 // checked or folded for them and the hand plays on; they still sit (and
 // see their cards) to the end of it, and from the next hand a bot from the
 // pool plays their chair. They keep the table: they deal its hands, which
-// never wait on that chair again, and see their old chair's cards only at
-// a showdown. Another bot for the chair, chosen again, still leaves them
+// never wait on that chair again; with no person left at the table they
+// only watch it, and see every seat's cards. Another bot for the chair, chosen again, still leaves them
 // standing.
 func TestStandUp(t *testing.T) {
 	_, ts, _ := seatServer(t, 40)
@@ -60,8 +60,10 @@ func TestStandUp(t *testing.T) {
 		if !st.Over || st.Legal != nil || !st.Stood || !slices.Contains(poolNames(), strings.TrimRight(s0.Name, " 0123456789")) {
 			t.Fatalf("hand %d after standing up: over %v, legal %+v, chair 0 %q", st.Hand, st.Over, st.Legal, s0.Name)
 		}
-		if shows := st.Showdown && !s0.Folded; shows != (len(s0.Cards) == 2) {
-			t.Fatalf("hand %d: the bot in the owner's old chair shows %v (showdown %v, folded %v)", st.Hand, s0.Cards, st.Showdown, s0.Folded)
+		for _, x := range st.Seats { // no person in the hand: the owner, only watching, sees every seat's cards
+			if len(x.Cards) != 2 {
+				t.Fatalf("hand %d after standing up: chair %d shows %v", st.Hand, x.Chair, x.Cards)
+			}
 		}
 	}
 }

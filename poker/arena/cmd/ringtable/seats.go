@@ -166,13 +166,13 @@ func (s *server) chair(r *http.Request) (any, error) {
 	if kind != "me" && kind != "agent" && kind != "both" && kind != "bot" || named && kind != "bot" {
 		return nil, refuse(http.StatusBadRequest, "to must be me, agent, both, bot or bot:<name>, not %q", q.To)
 	}
-	tb, you, err := s.open(q.Table, q.Owner, "")
+	tb, _, err := s.open(q.Table, q.Owner, "")
 	if err != nil {
 		return nil, err
 	}
 	defer tb.mu.Unlock()
 	switch c := q.Chair; {
-	case you < 0:
+	case !tb.owned:
 		return nil, refuse(http.StatusConflict, "no one plays at this table: it is only watched")
 	case tb.t.Done():
 		return nil, refuse(http.StatusConflict, "the table has ended")
@@ -254,8 +254,9 @@ func (s *server) toMe(tb *table, c int) error {
 		tb.me.Bot.(*person).gone, tb.stood = false, false
 		return tb.queue(c, nil)
 	}
-	var back *player // a bot for the chair they leave
-	if !tb.stood {
+	// A bot for the chair they leave: none for an owner who was watching, in no chair.
+	var back *player
+	if tb.you >= 0 && !tb.stood {
 		var err error
 		if back, err = tb.seat(tb.pool[session.Draw(tb.seed^0x5ea7, tb.swapped, len(tb.pool))]); err != nil {
 			return err

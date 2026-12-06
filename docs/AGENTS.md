@@ -60,7 +60,9 @@ there is no bet menu, only `legal`.
 
 - **`ring_table()`** — your user's six-seat table: their one table to play
   at, opened if they have none. Its answer has `table_url`, where your
-  user watches, or plays the same seat themselves. Call it first.
+  user watches, or plays the same seat themselves. If they only watch it,
+  sitting in no chair, a `note` says so: you can play once they sit down,
+  or give you a chair with a seat code. Call it first.
 - **`ring_act(action, amount?, table, hand, step)`** — your move, only
   when `your_turn` is true: `action` is `"fold"`, `"check"`, `"call"`,
   `"bet"`, `"raise"` or `"allin"`, and `amount`, for a bet or raise, is the

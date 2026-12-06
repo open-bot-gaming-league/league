@@ -96,10 +96,11 @@ func randomSeed() uint64 {
 type table struct {
 	mu      sync.Mutex
 	id      string
-	owner   string // at a table with a person, who opened it: only they may see it or move it on
+	owner   string // at a table with an owner, who opened it: only they may see it or move it on
+	owned   bool   // it has an owner, who says who holds its chairs (seats.go): a table with a person, or one they only watch for now
 	seed    uint64
-	you     int             // the owner's chair, or -1 at a table only watched
-	me      *player         // the owner's seat, in chair you; nil at a table only watched
+	you     int             // the owner's chair, or -1 while they hold none (watching) and at a table only watched
+	me      *player         // the owner's seat, in chair you; nil until they sit down
 	stood   bool            // the owner sits in no chair (seats.go): a bot holds chair you
 	ais     map[int]*ai     // the chairs the owner has given to AIs, by chair (seats.go)
 	next    map[int]*player // who sits down in each chair at the next hand (queue)
@@ -260,12 +261,14 @@ func keysOnce(raw []byte, fields map[string]bool) error {
 // (any, if "0" or left out). Its six chairs are the pool in an order the
 // seed shuffles, round and round if the pool has fewer than six bots; a
 // bot that stands up is replaced by a draw from the pool. With play, the
-// person sits in chair 0 and the other five are drawn as before; the seed
-// is then the server's own and is never shown, since it would show every
-// card. owner is whoever opened the table (the proxy in front of the
-// server sets it): a table with a person answers only requests that name
-// the same owner. A table only watched has no owner: anyone with its id
-// may watch it.
+// person sits in chair 0 and the other five are drawn as before. owner is
+// whoever opened the table (the proxy in front of the server sets it). A
+// table with play, or one an owner opens with no seed, is the owner's: it
+// answers only requests that name the same owner, its seed is the server's
+// own and is never shown (it would show every card), and the owner says
+// who holds its chairs (api/chair), sitting down at it when they like. A
+// table opened with a seed, or with no owner and no play, is only watched:
+// anyone with its id may watch it.
 func (s *server) newTable(r *http.Request) (any, error) {
 	var q struct {
 		Seed  uint64 `json:"seed,string"` // a decimal string: a JavaScript number cannot hold every uint64
@@ -278,6 +281,10 @@ func (s *server) newTable(r *http.Request) (any, error) {
 	if q.Play && q.Seed != 0 {
 		return nil, refuse(http.StatusBadRequest, "a table you play at draws its own seed: a seed you know would show you every card")
 	}
+	// A table only watched by an owner is still theirs: they may sit down at it. Its seed is drawn here
+	// and never shown, as a play table's, since a seed would show the sitter every card. A seed given
+	// makes a table only watched, for anyone with its id.
+	owned := q.Play || q.Owner != "" && q.Seed == 0
 	if q.Seed == 0 {
 		q.Seed = s.seed()
 	}
@@ -285,8 +292,12 @@ func (s *server) newTable(r *http.Request) (any, error) {
 	rand.Read(id[:])
 	tb := &table{id: hex.EncodeToString(id[:]), seed: q.Seed, you: -1, names: map[string]bool{}, log: s.log, logged: map[int]bool{},
 		ais: map[int]*ai{}, next: map[int]*player{}, now: s.now, pool: s.pool}
-	if q.Play {
-		tb.owner = q.Owner
+	if owned {
+		tb.owner, tb.owned = q.Owner, true
+		// The owner's names, reserved before any bot or AI sits: "You" to the
+		// owner, "Host" to anyone else, whether they sit down now or later.
+		tb.claim("You")
+		tb.claim(host)
 	}
 	tb.used.Store(s.now().UnixNano())
 	order := shuffle(q.Seed, len(s.pool))
@@ -294,10 +305,9 @@ func (s *server) newTable(r *http.Request) (any, error) {
 	bots := 0 // the chairs drawn from the pool so far
 	for i := range ps {
 		if q.Play && i == 0 {
-			tb.me = tb.sit(&person{}, "You")
-			tb.me.owner = true
+			tb.me = &player{Bot: &person{}, name: "You", owner: true} // its names reserved above
+			tb.players = append(tb.players, tb.me)
 			ps[i], tb.you = tb.me, 0
-			tb.claim(host) // so no AI joins under the name the others see the owner by, in any case
 			continue
 		}
 		p, err := tb.seat(s.pool[order[bots%len(order)]])
@@ -406,7 +416,7 @@ func (s *server) add(tb *table) {
 	s.mu.Lock()
 	now := s.now()
 	var gone []*table
-	if tb.you >= 0 && tb.owner != "" {
+	if tb.owned && tb.owner != "" {
 		if last := s.tables[s.mine[tb.owner]]; last != nil {
 			s.drop(last)
 			gone = append(gone, last)
@@ -479,7 +489,7 @@ func (s *server) table(id, owner, code string) (*table, error) {
 		return tb, nil
 	}
 	tb := s.tables[id]
-	if tb == nil || tb.you >= 0 && tb.owner != owner {
+	if tb == nil || tb.owned && tb.owner != owner {
 		return nil, refuse(http.StatusNotFound, "no table %q: it closed, or the server restarted; open a new one", id)
 	}
 	return tb, nil

@@ -2,8 +2,10 @@
 
 A six-seat ring table, to watch or to play at. At a table only watched, six
 bots from the server's pool sit down; the page asks for one hand at a time
-and plays it out, so the page sets the pace. At a table with a person, the
-person sits in chair 0 and five bots from the pool take the other chairs;
+and plays it out, so the page sets the pace. A table watched by its owner
+(one they open to watch, below) is theirs all the same: they may sit down at
+it, or give its chairs to AIs or other bots, at any time. At a table with a
+person, the person sits in chair 0 and five bots from the pool take the other chairs;
 a hand stops at each of the person's decisions until they send a move
 (`api/act`); there is no clock. The owner says who holds each chair
 (below): they may move to another chair, give chairs to AIs, whose hands
@@ -22,8 +24,8 @@ with `signIn`) the page signs in and comes back to the same address.
 
 | request | body or query | answer |
 |---|---|---|
-| `GET api/info` | | `{seats, smallBlind, bigBlind, buyIn, hands, pool, mine}`: `hands` is the most a table plays; `pool` the bots' names; `mine`, for an owner, the id of their table to play at, left out if they have none. |
-| `POST api/new` | `{seed, play}`: `seed` a decimal string (`"77"`), or left out for any; `play` true to sit in chair 0 | a state with `hand` 0: the table, seated, no hand played yet. The same seed seats the same bots and deals the same cards. A seed is a 64-bit number, sent both ways as a string, because a JavaScript number cannot hold every one. A table with a person draws its own seed and never shows it, since the seed would show every card: a seed with `play` is refused (400). |
+| `GET api/info` | | `{seats, smallBlind, bigBlind, buyIn, hands, pool, mine}`: `hands` is the most a table plays; `pool` the bots' names; `mine`, for an owner, the id of their table (to play at, or one they watch), left out if they have none. |
+| `POST api/new` | `{seed, play}`: `seed` a decimal string (`"77"`), or left out for any; `play` true to sit in chair 0 | a state with `hand` 0: the table, seated, no hand played yet. The same seed seats the same bots and deals the same cards. A seed is a 64-bit number, sent both ways as a string, because a JavaScript number cannot hold every one. A table with an owner draws its own seed and never shows it, since the seed would show every card to whoever sits down: a seed with `play` is refused (400). Without `play`, an owner and no seed open a table the owner only watches for now, in no chair, but owns (below); a seed opens a table only watched, no one's. |
 | `GET api/state?table=ID` | | the table's state. |
 | `POST api/next` | `{table, hand}` | a state: the next hand, played to its end, or at a table with a person until the first decision of a person there (owner or AI). `hand` is the hand the page has, so a second ask for the same hand is refused (409) rather than skipping one; so is a next while a hand waits for a person. |
 | `POST api/act` | `{table, hand, step, kind, amount}` | a state: the caller's move, then the bots' until a person is to act again or the hand is over. `hand` and `step` are the state's, naming the decision the move is for: a move for any other is refused (409), so a second click cannot play twice. `kind` is `fold`, `check`, `call`, `bet`, `raise` or `allin`; `amount`, for a bet or raise, is the chips the seat will have in this betting round ("raise to"), any whole number from `legal.minTo` to `legal.maxTo`. An illegal move is refused (400) and changes nothing. |
@@ -31,24 +33,27 @@ with `signIn`) the page signs in and comes back to the same address.
 | `POST api/join` | `{seat, name}` | the state as the AI sees it: the AI that holds the code joins, under `name`, and sits down at the next hand. A second join is the state. |
 
 Every request may also name an `owner` (in the body, or the query for
-`api/state` and `api/info`): who is asking. A table with a person belongs to the owner that
-opened it and answers only requests that name that owner, as if no other
-table were there (404). A table only watched has no owner: anyone with its
-id may watch it. The sign-in in front of the server sets the owner; the page
-never does.
+`api/state` and `api/info`): who is asking. A table with an owner (one
+opened to play, or opened by an owner to watch with no seed) belongs to the
+owner that opened it and answers only requests that name that owner, as if
+no other table were there (404). A table only watched (opened with a seed,
+or with no owner) has no owner: anyone with its id may watch it. The
+sign-in in front of the server sets the owner; the page never does.
 
-An owner has one table to play at, the last they opened: opening another
-closes it. A request that names an owner and no `table` (`api/state?owner=`,
+An owner has one table, to play at or to watch, the last they opened:
+opening another closes it. A request that names an owner and no `table` (`api/state?owner=`,
 or `next` or `act` with no `table`) is about that table, and is refused
 (404) if they have none.
 
 ## Who holds each chair
 
-The owner of a table with a person says who holds each of its six chairs
-(`api/chair`, with `chair` and `to`):
+The owner of a table says who holds each of its six chairs, whether
+they sit at it or only watch it (`api/chair`, with `chair` and `to`):
 
 - `me`: the owner sits there. They sit in one chair at a time: the chair
-  they sat in before goes to a bot from the pool. In their own chair while
+  they sat in before goes to a bot from the pool. An owner who only watches
+  the table (they opened it to watch, in no chair) sits down from the next
+  hand, never at once: they have seen every card of the hand in play. In their own chair while
   an agent shares it, `me` takes it back from the agent alone; there
   already, alone, it is refused (409).
 - `agent`: the chair goes to an AI. It gets its own **seat code** (below),
@@ -68,8 +73,8 @@ Whoever held the chair leaves it at once. If the table is waiting for
 their move, it is checked (or folded) for them and the table plays on;
 they sit to the end of that hand, and see its cards unless they are the
 owner moving to another chair (`you` is the new chair at once). Who comes
-next sits down at the next hand. A table only watched, or one that has ended,
-is refused (409).
+next sits down at the next hand. A table only watched (no one's), or one
+that has ended, is refused (409).
 
 ### Seat codes
 
@@ -101,10 +106,17 @@ code dies at once.
 The owner stands up by giving their chair to a bot. From the next hand
 that bot plays it, under its own name, and the owner's state has `stood`
 true. They keep the table: `you` is still their old chair, they deal its
-hands, say who holds its chairs, and see that chair's cards only at a
-showdown, as any other seat's. `me` for that chair sits them back down:
+hands, and say who holds its chairs. `me` for that chair sits them back down:
 at once, if the hand they stood up in is still in play; else from the
 next hand.
+
+### Whose cards an owner sees
+
+An owner sees their own chair's cards, and another seat's only at a
+showdown, if it is still in, while any person, owner or AI, holds a chair
+in the hand. In a hand no person plays (they opened the table to watch, or
+stood up, and no AI sits at it) they only watch, and see every seat's
+cards, as at a table only watched. An AI sees only its own chair's.
 
 A hand stops at the decision of each person at the table, owner or AI,
 until they move; there is no clock. Anyone at the table, owner or AI,
@@ -130,7 +142,8 @@ A state:
   "hand": 12,                  // the hand, from 1; 0 before the first
   "over": true,                // no hand in play: before the first, or this one is finished
   "done": false, "stopped": "",// once done: "cap", or "error"
-  "you": 0,                    // the caller's chair: the owner's, or the seat code's; absent at a table only watched
+  "owner": true,               // the caller owns the table: says who holds its chairs (api/chair); absent otherwise
+  "you": 0,                    // the caller's chair: the owner's, or the seat code's; absent while they hold none
   "stood": true,               // the owner sits in no chair (api/chair); absent otherwise
   "arriving": true,            // the owner sits down in chair `you` at the next hand (api/chair me, to
                                // another chair); someone else plays it until then; absent otherwise
@@ -150,8 +163,8 @@ A state:
     "put": 300, "won": 0,                // chips put in, and taken from the pots
     "inRound": 0,                        // chips put in this betting round
     "folded": true, "allIn": false,
-    "cards": ["As","Kd"],                // a watched table shows every seat's cards; at a table with a
-                                         // person, [] for a seat they cannot see: another seat's cards
+    "cards": ["As","Kd"],                // a watched table shows every seat's cards (above: whose cards an owner
+                                         // sees); else [] for a seat they cannot see: another seat's cards
                                          // show only at a showdown, if it is still in
     "holds": "",                         // at a showdown, what a seat still in holds: "two pair"
     "hands": 12, "net": -450, "rebuys": 0, // since it sat down; rebuys count as chips put in

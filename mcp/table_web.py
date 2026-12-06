@@ -711,12 +711,13 @@ class RingWeb:
     arena's cmd/ringtable and its API.md). Its page and API are proxied as
     the heads-up table's are, behind the same sign-in: any signed-in account
     may open tables there from the page. Every API call names the signed-in
-    account as the owner, replacing any owner the caller sent: a table with
-    a person belongs to the account that opened it, and to another account
-    is no table at all (404); a table only watched is open to whoever has
-    its id. An account has one table to play at, the last it opened.
+    account as the owner, replacing any owner the caller sent: a table the
+    account opens, to play at or to watch, belongs to it (it may sit down at
+    one it watches), and to another account is no table at all (404); a
+    table only watched (one opened with a seed) is open to whoever has its
+    id. An account has one table, the last it opened.
 
-    From the page only, the owner says who holds each chair of their play
+    From the page only, the owner says who holds each chair of their
     table (chair): themselves, an AI, both, or a bot; a chair given to an
     AI gets a seat code (API.md). A request
     whose bearer token is a seat code is that AI's, and needs no sign-in:
@@ -733,7 +734,7 @@ class RingWeb:
     table. Naming no table means that table; naming another (one that has
     closed since, because the owner opened a new one, or a table only
     watched) is no table (404), so a move decided at an old table is never
-    played at its successor. It cannot open a table only watched (403).
+    played at its successor. It cannot open a table to watch (403).
     The MCP tools reach the same table through play().
 
         GET  /table/ring/                the page (sign-in first if needed)
@@ -855,7 +856,7 @@ class RingWeb:
                     if program and name in ("state", "next", "act") and table is not None \
                             and table != (await self.play(account, "GET", "info")).get("mine"):
                         raise ApiError(404, "no such table to play at: a program token plays its owner's table, "
-                                            "api/info's mine (the table named has closed, or is only watched)")
+                                            "api/info's mine (the table named has closed, or was opened with a seed, only to watch)")
                     result = await self.play(account, method, name, body, table)
                 response = JSONResponse(result, headers=headers)
             except ApiError as e:

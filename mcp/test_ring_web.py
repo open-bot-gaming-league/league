@@ -112,7 +112,8 @@ class FakeRing(BaseHTTPRequestHandler):
         the big blind, and it is over."""
         tb = FakeRing.tables[t]
         play, h = tb["owner"] is not None, tb["hand"]
-        waits = play and not tb["over"]
+        watching = tb.get("watching", False)  # the owner's own table, which they only watch: no chair is theirs
+        waits = play and not tb["over"] and not watching
         names = ["You" if play else "Dove", "Badger", "Orca", "Jaguar", "Cheetah", "Anglerfish"]
         s = {"table": t, "hand": h, "over": tb["over"], "done": tb.get("done", False), "round": 0, "toAct": 0 if waits else -1,
              "step": tb["step"], "button": 5, "board": [], "showdown": False, "pots": [], "moves": tb["moves"],
@@ -121,7 +122,7 @@ class FakeRing(BaseHTTPRequestHandler):
              "seats": [{"chair": c, "name": n, "start": 20000, "stack": 20000, "put": 0, "won": 0, "inRound": 0,
                         "folded": False, "allIn": False, "cards": ["As", "Kd"] if c == 0 or not play else [],
                         "hands": h, "net": 0, "rebuys": 0} for c, n in enumerate(names)]}
-        if play:
+        if play and not watching:
             s["you"] = 0
         if waits:
             s["legal"] = {"fold": True, "check": False, "call": 100, "wager": "raise", "minTo": 200, "maxTo": 20000}
@@ -532,3 +533,20 @@ async def test_an_agent_plays_a_chair_someone_gave_it(ring_site):
             assert "no longer reaches a table" in out["error"], tool
         out = _payload(await mcp.call_tool("ring_join", {"seat": "seat_gone", "name": "x"}))
         assert "no longer reaches a table" in out["error"]
+
+
+@pytest.mark.asyncio
+async def test_the_agent_at_a_table_its_user_only_watches(ring_site):
+    """A table the user opened to watch is theirs, and the agent is given
+    it, not a new one: with no chair to play, a note says how to get one,
+    and a move is not played."""
+    token = await ring_site.agent_token(USER_A)
+    async with ot.mcp_client(f"{ring_site.base}/mcp", token) as mcp:
+        mine = _payload(await mcp.call_tool("ring_table", {}))["table"]
+        FakeRing.tables[mine]["watching"] = True  # the user stood up: they watch their table, in no chair
+        opened = sum(1 for x in FakeRing.seen if x[:2] == ("POST", "/api/new"))
+        s = _payload(await mcp.call_tool("ring_table", {}))
+        assert s["table"] == mine and "your_seat" not in s and s["note"].startswith("your user is only watching")
+        assert sum(1 for x in FakeRing.seen if x[:2] == ("POST", "/api/new")) == opened  # kept, not replaced
+        s = _payload(await mcp.call_tool("ring_act", {"action": "call"}))
+        assert s["note"].startswith("nothing was played: your user is only watching") and FakeRing.tables[mine]["moves"] == 0

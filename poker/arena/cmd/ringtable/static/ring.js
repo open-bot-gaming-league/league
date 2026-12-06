@@ -357,13 +357,14 @@ async function send(path, body) {                // a request that moves the tab
     take(await call('POST', path, { table: tableId, ...body }));
   } catch (e) {
     if (e.status === 409) take(await stateOf(tableId));   // another page moved it on
-    else if (e.status === 404) other = (playing() && await mine()) || await newTable(playing());
+    else if (e.status === 404) other = (owned() && await mine()) || await newTable(playing());
     else { console.error(e); paused = true; showPaused(); $('turn').textContent = e.message; }
   } finally { asking = false; }
   if (other) adopt(other); else ui();
 }
 function take(s) {
   st = s;
+  showMode(s);
   waitedAt = Date.now() - 1000 * (s.waited || 0);
   showAIs(s); showHelp(s);
   queue(s);
@@ -377,7 +378,7 @@ function showHand(n) { $('hand-label').innerHTML = `Hand <b id="hand-number">${n
 // asks nothing. If the table is gone, it follows the user's current one.
 const POLL = 2000;
 async function poll() {
-  if (asleep || !playing() || asking || switching || M.busy || st.over && !paused) return;
+  if (asleep || !owned() || asking || switching || M.busy || st.over && !paused) return;
   let s = null;
   try { s = await stateOf(tableId); } catch (e) {
     if (e.status !== 404) return;
@@ -396,7 +397,8 @@ async function poll() {
 // any). Whoever held it leaves at once (a move the table waits for from them is checked or folded); who
 // comes next sits down at the next hand. Each plate says whose chair it is under its name.
 let waitedAt = 0;                                 // when the decision waiting began, by this browser's clock
-const owning = () => playing() && !st.done;
+const owned = () => !!(st && st.owner);            // the user's own table: they say who holds its chairs
+const owning = () => owned() && !st.done;
 // Chair i as the owner sees it: is it theirs (and are they in it), and does an agent hold or share it.
 function holder(s, i) {
   const mine = i === s.you && !s.stood;
@@ -454,7 +456,7 @@ function changeSeat(i) {
     d.append(b);
   };
   const shared = h.mine && h.agent;
-  if (!h.mine) choice('Sit here yourself', 'You play this chair from the next hand' + (st.stood ? '' : ', and a bot takes the one you sit in now'), 'me');
+  if (!h.mine) choice('Sit here yourself', 'You play this chair from the next hand' + (st.stood || st.you == null ? '' : ', and a bot takes the one you sit in now'), 'me');
   else if (shared) choice('Just you', 'Your agent leaves this chair; you keep playing it', 'me');
   if (!h.mine && !(h.agent && h.agent.status === 'invited')) choice('Give it to your agent', 'You get a link to give your agent; it sits down at the next hand', 'agent');
   if (!shared) choice('You and your agent', 'You share this chair: either of you can play it' + (h.mine ? '' : ', from the next hand'), 'both');
@@ -699,14 +701,20 @@ async function newTable(play) {
   $('log').innerHTML = '';
   return s;
 }
+// Playing (a chair is the user's) or watching, and what the note under the table says of it.
+function showMode(s) {
+  document.body.classList.toggle('playing', playing());
+  $('note').textContent = playing()
+    ? 'You sit at the bottom; the other five seats are bots, or AIs you give a chair to. Change Player on any chair says who plays it: you, your agent, both of you, or a bot. You see your own cards, and the others\u2019 only at a showdown. If you or an AI run out of chips, you buy in again for 200 bb; a bot that runs out stands up and another sits down.'
+    : owned()
+      ? 'You are watching your own table. While every seat is a bot you see all their cards. Change Player on any chair sits you down there from the next hand, or gives it to your agent or a bot you pick; once you or an AI sit down, you see your own cards, and the others\u2019 only at a showdown.'
+      : 'Every seat is a bot, and a watched table shows every seat\u2019s cards. A bot that runs out of chips, or stops, stands up and another sits down with 200 bb.';
+}
 function show(s) {                                // a table as it stands: its seats, and a hand in play from its deal
   clearHand();
   st = s;
   useTable(s.table);
-  document.body.classList.toggle('playing', playing());
-  $('note').textContent = playing()
-    ? 'You sit at the bottom; the other five seats are bots, or AIs you give a chair to. Change Player on any chair says who plays it: you, your agent, both of you, or a bot. You see your own cards, and the others\u2019 only at a showdown. If you or an AI run out of chips, you buy in again for 200 bb; a bot that runs out stands up and another sits down.'
-    : 'Every seat is a bot, and a watched table shows every seat\u2019s cards. A bot that runs out of chips, or stops, stands up and another sits down with 200 bb.';
+  showMode(s);
   Object.assign(shown, { hand: s.over ? s.hand : 0, n: 0, round: 0, board: 0, ended: s.over });
   seatPlates(s);
   s.seats.forEach((x, i) => { V.stack[i] = x.stack; showStack(i); });

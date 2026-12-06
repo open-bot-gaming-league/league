@@ -14,12 +14,13 @@ import (
 // cards until a showdown.
 type state struct {
 	Table    string          `json:"table"`
-	Seed     uint64          `json:"seed,string,omitempty"` // a decimal string; absent at a table with a person
+	Seed     uint64          `json:"seed,string,omitempty"` // a decimal string; absent at a table with an owner
 	Hand     int             `json:"hand"`                  // the hand, from 1; 0 before the first
 	Over     bool            `json:"over"`                  // no hand is in play: before the first, or this one is finished
 	Done     bool            `json:"done"`
 	Stopped  string          `json:"stopped,omitempty"`  // once done: "cap", or "error"
-	You      *int            `json:"you,omitempty"`      // the caller's chair; absent at a table only watched
+	Owner    bool            `json:"owner,omitempty"`    // the caller owns the table: they say who holds its chairs (api/chair)
+	You      *int            `json:"you,omitempty"`      // the caller's chair; absent while they hold none
 	Stood    bool            `json:"stood,omitempty"`    // the owner sits in no chair (api/chair): a bot plays chair you from the next hand
 	Arriving bool            `json:"arriving,omitempty"` // the owner sits down in chair you at the next hand: someone else plays it until then
 	Round    int             `json:"round"`              // 0 before the flop, then 1, 2, 3
@@ -67,8 +68,11 @@ type seat struct {
 func (tb *table) view(you int, owner bool) state {
 	st := state{Table: tb.id, Seed: tb.seed, Done: tb.t.Done(), Over: true, ToAct: -1,
 		Board: []string{}, Seats: []seat{}, Events: []session.Event{}, Pots: []session.Pot{}, Blinds: []session.Blind{}}
-	if tb.you >= 0 {
-		st.Seed, st.You = 0, &you
+	if tb.owned {
+		st.Seed, st.Owner = 0, owner
+	}
+	if you >= 0 {
+		st.You = &you
 		st.Stood = owner && tb.stood
 		st.Arriving = owner && !tb.stood && tb.t.Seated(tb.you).Player != tb.me
 	}
@@ -121,7 +125,7 @@ func (tb *table) chair(c int, h *engine.RingHand, you int, owner bool) seat {
 		s.Won = won[c]
 	}
 	s.Start = session.Start(h, c)
-	if tb.sees(c, h, you) {
+	if tb.sees(c, h, you, owner) {
 		s.Cards = session.Cards(r.Hole[:])
 	}
 	if h.Showdown() && !r.Folded {
@@ -131,10 +135,23 @@ func (tb *table) chair(c int, h *engine.RingHand, you int, owner bool) seat {
 }
 
 // sees says whether the person in chair you sees chair c's cards in h: at
-// a table only watched, every seat's; at a table with a person, their own,
-// and at a showdown those of every seat still in. An AI that has joined
-// but not yet sat down (the bot in its chair finishes the hand) does not
-// see the bot's cards.
-func (tb *table) sees(c int, h *engine.RingHand, you int) bool {
-	return tb.you < 0 || c == you && tb.sitting(c) || h.Showdown() && !h.Seats[c].Folded
+// a table only watched, every seat's; at a table with an owner, their own,
+// and at a showdown those of every seat still in. The owner also sees every
+// seat's cards in a hand no person plays, owner or AI (they only watch it):
+// never once anyone sits, so neither they nor an agent of theirs can play
+// knowing another seat's cards. An AI that has joined but not yet sat down
+// (the bot in its chair finishes the hand) does not see the bot's cards.
+func (tb *table) sees(c int, h *engine.RingHand, you int, owner bool) bool {
+	return !tb.owned || c == you && tb.sitting(c) || h.Showdown() && !h.Seats[c].Folded || owner && !tb.people()
+}
+
+// people says whether a person, the owner or an AI, holds a chair in the
+// hand in play or the last one, even one who has left it this hand.
+func (tb *table) people() bool {
+	for c := range seats {
+		if _, ok := tb.t.Seated(c).Player.(*player).Bot.(*person); ok {
+			return true
+		}
+	}
+	return false
 }

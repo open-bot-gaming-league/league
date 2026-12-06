@@ -7,7 +7,9 @@ out the AI's moves as they come, and a bot takes the chair back. Then the
 owner gives their own chair to a bot they pick, sits down in another chair,
 and shares it with an agent, whose name joins theirs once it acts. Add AI
 help (the header's button) shares the owner's chair in one press, and goes
-while an agent is in it. Run by mcp/test_ring_browser.py; not shipped.
+while an agent is in it. Watch opens a table of the owner's, and Sit here
+yourself sits them down at that same table. Run by
+mcp/test_ring_seats.py; not shipped.
 
     <python with playwright> ring_ai_check.py RING_URL
 
@@ -328,6 +330,33 @@ def main():
             wait(lambda: plate(3).locator(".n").inner_text() == "You & GPT", 30,
                  "the shared chair reads " + plate(3).locator(".n").inner_text())
             assert "with your agent" in plate(3).locator(".ai").inner_text(), plate(3).locator(".ai").inner_text()
+
+        @step("WATCH-SIT: Watch opens a table of the owner's: every chair has Change Player; Sit here yourself on "
+              "chair 4 sits the owner down at that SAME table from the next hand")
+        def _():
+            table_of = lambda: urllib.parse.parse_qs(urllib.parse.urlparse(page.url).query).get("table", [""])[0]
+            played = table_of()
+            page.locator("#watch").click()
+            wait(lambda: table_of() not in ("", played) and page.locator("body.playing").count() == 0, 20,
+                 "Watch opened no table to watch")
+            watched = table_of()
+            wait(lambda: all(plate(i).locator(".ai button", has_text="Change Player").count() == 1 for i in range(6)), 10,
+                 "a chair of the watched table has no Change Player")
+            assert "watching your own table" in page.locator("#note").inner_text(), page.locator("#note").inner_text()
+            plate(4).locator(".ai button", has_text="Change Player").click()
+            wait(lambda: page.locator("#chair").is_visible(), 10, "no Change Player dialog for chair 4")
+            sit = page.locator('#chair-choices button[data-to="me"]')
+            assert sit.inner_text().startswith("Sit here yourself") and "a bot takes" not in sit.inner_text(), sit.inner_text()
+            sit.click()
+            wait(lambda: page.locator("body.playing").count() == 1, 20, "sitting down did not make the page a table played")
+            assert table_of() == watched, (table_of(), watched)
+            def sat():
+                owner_moves()
+                return plate(4).locator(".n").inner_text() == "You"
+            wait(sat, 60, "chair 4 never became the owner's: " + plate(4).locator(".n").inner_text())
+            assert table_of() == watched, (table_of(), watched)
+            status, _, raw = forward(ring, "GET", "api/info?" + urllib.parse.urlencode({"owner": OWNER}))
+            assert status == 200 and json.loads(raw).get("mine") == watched, raw
 
         for name, fn in steps:
             try:

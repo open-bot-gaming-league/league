@@ -51,8 +51,8 @@ def state(table, hand, you=None, decide=False):
     s = {"table": table, "seed": "1", "hand": hand, "over": True, "done": False, "stopped": "", "round": 0,
          "toAct": -1, "step": 0, "button": 0, "blinds": [], "board": [], "showdown": False, "seats": seats,
          "events": [], "pots": []}
-    if you is not None:
-        s["you"] = you
+    if you is not None:  # a table the person plays at is theirs: they say who holds its chairs
+        s["you"], s["owner"] = you, True
     if hand == 0:
         return s
     if you is not None and hand == 1 and decide:

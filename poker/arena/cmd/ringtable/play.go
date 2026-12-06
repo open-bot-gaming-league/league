@@ -47,6 +47,9 @@ func (s *server) act(r *http.Request) (any, error) {
 	}
 	defer tb.mu.Unlock()
 	if you < 0 {
+		if tb.owned {
+			return nil, refuse(http.StatusConflict, "you sit in no chair at this table: sit down in one first (api/chair, to me)")
+		}
 		return nil, refuse(http.StatusConflict, "no one plays at this table: it is only watched")
 	}
 	h, n := tb.t.Hand()
