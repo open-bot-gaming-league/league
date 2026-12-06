@@ -843,6 +843,7 @@ new ResizeObserver(layout).observe(felt);         // the window, and the dock ch
       if (league.ring) {                            // the same token plays at the six-seat table (/table/ring/)
         $('token-plays').textContent = 'this table and the six-seat table';
         $('token-anyone').textContent = 'at your tables';
+        $('token-ring-help').hidden = false;
       }
     }
     net = true;

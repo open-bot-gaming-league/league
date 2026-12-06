@@ -31,7 +31,8 @@ on stdout ("OK ..." or "FAIL ..."):
     CATCHUP <h> <s>  the page (busy with a backlog of moves) gets to hand h at step s and settles, within 40 s
     EXPECT <h> <s>   within 2.5 s the page shows hand h at step s (a move someone else made), and settles
     PRESENCE <words> within 5 s the presence line (who is at the table) contains <words>
-    TOKEN <label>    in the side panel's Programs box (no token yet: only Make a token), make the token named
+    TOKEN <label>    in the side panel's Programs box (no token yet: only Make a token; where the six-seat table is
+                     on, a line pointing to its Add AI help), make the token named
                      <label>: it downloads as obgl-token.txt (the token and a newline), the box says to save it in
                      the coding agent's workspace folder, the token as text (opened) Copies to the clipboard (or
                      selects with no clipboard), and the box shows <label> with Regenerate and Revoke, no Make;
@@ -730,6 +731,13 @@ def main():
                     ring = page.evaluate("() => fetch('api/info').then(r => r.json()).then(i => !!(i.league && i.league.ring))")
                     said = page.locator("#programs > p").first.inner_text()
                     assert ("six-seat table" in said) == ring, (ring, said)
+                    # ... and points to Add AI help there, the way in for an agent that has no token yet.
+                    help_ = page.locator("#token-ring-help")
+                    assert help_.is_visible() == ring, (ring, help_.inner_text())
+                    if ring:
+                        assert "Add AI help" in help_.inner_text(), help_.inner_text()
+                        href = help_.locator("a").evaluate("a => new URL(a.href).pathname")
+                        assert href == "/table/ring/", href
                     assert page.locator("#token-have").is_hidden(), "a token already shown before one was made"
                     page.locator("#token-label").fill(label)
                     with page.expect_download(timeout=5000) as dl:

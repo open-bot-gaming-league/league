@@ -11,7 +11,8 @@ table): from the Change seat dialog the owner gives a chair to their agent
 and gets one link, an AI joins with its code, the page waits for it and
 plays its moves, and a bot takes the chair back; the owner gives their own
 chair to a bot they pick, sits down in another, and shares it with an
-agent, whose name joins theirs once it acts.
+agent, whose name joins theirs once it acts; Add AI help shares the
+owner's chair in one press.
 Skips unless OBGL_BROWSER_PYTHON names a python with Playwright.
 """
 

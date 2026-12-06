@@ -5,8 +5,9 @@ AI joins with that link's code over the API and plays its chair; the page
 shows the AI by the name it gave, says the table is waiting for it, plays
 out the AI's moves as they come, and a bot takes the chair back. Then the
 owner gives their own chair to a bot they pick, sits down in another chair,
-and shares it with an agent, whose name joins theirs once it acts. Run by
-mcp/test_ring_browser.py; not shipped.
+and shares it with an agent, whose name joins theirs once it acts. Add AI
+help (the header's button) shares the owner's chair in one press, and goes
+while an agent is in it. Run by mcp/test_ring_browser.py; not shipped.
 
     <python with playwright> ring_ai_check.py RING_URL
 
@@ -159,6 +160,25 @@ def main():
             code["c"] = link_code(2)
             assert not page.locator("#chair").is_visible(), "the Change seat dialog stayed open"
             assert "Invited" in plate(2).locator(".ai").inner_text()
+
+        @step("HELP: Add AI help shares the owner's chair: the same link twice; the AI joins it at once as the "
+              "owner's chair, the button goes; Just you ends it, the code dies and the button is back")
+        def _():
+            help_ = page.locator("#ai-help")
+            wait(help_.is_visible, 10, "no Add AI help for the owner")
+            help_.click()
+            c = link_code(0)
+            assert "Invited" in plate(0).locator(".ai").inner_text(), plate(0).locator(".ai").inner_text()
+            assert "nothing else" in page.locator("#invite-reach").inner_text()
+            help_.click()  # invited, not yet joined: the same link again, no new code
+            assert link_code(0) == c
+            status, s = ai(ring, c, "join", {"name": "Gemini"})
+            assert status == 200 and s["you"] == 0 and s["seats"][0]["ai"] == {"status": "seated"}, s
+            wait(help_.is_hidden, 10, "Add AI help still shown with an agent in the owner's chair")
+            change(0, "me")  # Just you
+            wait(help_.is_visible, 10, "no Add AI help once the agent left")
+            status, s = ai(ring, c, "state")
+            assert status != 200, (status, s)
 
         @step("JOIN: the AI joins over the API; it sits down at a later hand under its name")
         def _():

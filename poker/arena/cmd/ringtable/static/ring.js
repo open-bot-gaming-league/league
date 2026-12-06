@@ -365,7 +365,7 @@ async function send(path, body) {                // a request that moves the tab
 function take(s) {
   st = s;
   waitedAt = Date.now() - 1000 * (s.waited || 0);
-  showAIs(s);
+  showAIs(s); showHelp(s);
   queue(s);
   if (s.done) $('hand-label').textContent = `Table ended after ${s.hand} hands`;
 }
@@ -387,7 +387,7 @@ async function poll() {
   }
   if (asleep || asking || switching || M.busy || s.table !== tableId) return;
   if (s.hand !== st.hand || s.step !== st.step || s.over !== st.over) { lastActive = Date.now(); take(s); ui(); }
-  else if (JSON.stringify(s.seats.map(x => x.ai || null)) !== JSON.stringify(st.seats.map(x => x.ai || null))) { st = s; showAIs(s); }   // an AI joined
+  else if (JSON.stringify(s.seats.map(x => x.ai || null)) !== JSON.stringify(st.seats.map(x => x.ai || null))) { st = s; showAIs(s); showHelp(s); }   // an AI joined
 }
 
 /* ---------- who holds each chair (API.md): the owner's Change seat dialog ---------- */
@@ -416,6 +416,18 @@ function showAIs(s) {
     if (!owning()) return;
     link(box, 'Change seat', 'Who sits in this chair: you, your agent, both of you, or a bot', () => changeSeat(i));
   });
+}
+// Add AI help: the owner shares their own chair with an agent (Change seat's "You and your agent") in one
+// press, and gets the link to give it. Shown while the owner sits at the table with no agent in their chair;
+// once one is invited, the button shows its link again.
+function showHelp(s) {
+  const h = owning() && s.you !== undefined ? holder(s, s.you) : null;
+  $('ai-help').hidden = !(h && h.mine && (!h.agent || h.agent.status === 'invited'));
+}
+async function addHelp() {
+  const i = st.you, a = st.seats[i].ai;
+  if (!(a && a.status === 'invited')) await send('api/chair', { chair: i, to: 'both' });
+  showInvite(i);
 }
 function link(box, label, title, onclick) {
   const b = document.createElement('button');
@@ -695,7 +707,7 @@ function show(s) {                                // a table as it stands: its s
   showHand(s.hand);
   showScore(s);
   waitedAt = Date.now() - 1000 * (s.waited || 0);
-  showAIs(s);
+  showAIs(s); showHelp(s);
   queue(s);
   ui();
 }
@@ -740,6 +752,7 @@ async function boot() {
   addEventListener('keydown', onKey);
   $('resume').onclick = resume;
   $('invite-close').onclick = closeInvite;
+  $('ai-help').onclick = addHelp;
   $('chair-close').onclick = closeChair;
   $('invite-copy').onclick = async () => {
     $('invite-text').select();
