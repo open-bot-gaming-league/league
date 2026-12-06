@@ -4,8 +4,10 @@
 //
 //	botcheck bot.wasm     (or - for standard input)
 //
-// Exit 0: it can. Exit 1: it cannot, and why, in one line on standard
-// error. Exit 2: botcheck itself failed (no file, bad arguments).
+// Exit 0: it can, and standard output says its ABI version in one line,
+// "abi 1" (a heads-up bot) or "abi 2" (one that plays at a ring table
+// too). Exit 1: it cannot, and why, in one line on standard error. Exit
+// 2: botcheck itself failed (no file, bad arguments).
 package main
 
 import (
@@ -30,8 +32,10 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
-	if err := check(wasm); err != nil {
+	v, err := check(wasm)
+	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+	fmt.Printf("abi %d\n", v)
 }

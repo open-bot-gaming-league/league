@@ -8,6 +8,7 @@ import (
 
 	"github.com/open-bot-gaming-league/league/poker/engine/sdk"
 	"github.com/open-bot-gaming-league/league/poker/engine/sdk/bots"
+	"github.com/open-bot-gaming-league/league/poker/engine/sdk/wasmbot/abi"
 )
 
 // A module of abi.VersionHeadsUp, as a default build of a Go bot is,
@@ -66,17 +67,24 @@ func TestCheckABI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if f, err := p.CheckABI(true); err != nil || f == nil || f.Kind != FaultABI || !strings.Contains(f.Detail, "heads-up") {
-		t.Fatalf("version 1 at a ring: %v, %v", f, err)
+	if v, f, err := p.CheckABI(true); err != nil || v != 1 || f == nil || f.Kind != FaultABI || !strings.Contains(f.Detail, "heads-up") {
+		t.Fatalf("version 1 at a ring: version %d, %v, %v", v, f, err)
 	}
-	if f, err := p.CheckABI(false); err != nil || f != nil {
-		t.Fatalf("version 1 heads-up: %v, %v", f, err)
+	if v, f, err := p.CheckABI(false); err != nil || v != 1 || f != nil {
+		t.Fatalf("version 1 heads-up: version %d, %v, %v", v, f, err)
+	}
+	p2, err := Compile(watModule(t, abi.Version, 0, checkReply, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, f, err := p2.CheckABI(false); err != nil || v != abi.Version || f != nil {
+		t.Fatalf("version %d heads-up: version %d, %v, %v", abi.Version, v, f, err)
 	}
 	p, err = Compile(watModuleStart(t, "unreachable"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if f, err := p.CheckABI(false); err != nil || f != nil {
+	if _, f, err := p.CheckABI(false); err != nil || f != nil {
 		t.Fatalf("a trap in obgl_start, checked: %v, %v", f, err)
 	}
 	b, err := p.Start(Config{})

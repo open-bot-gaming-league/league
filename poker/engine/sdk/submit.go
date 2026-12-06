@@ -83,6 +83,7 @@ type Submission struct {
 	RequestedAt int64       `json:"requested_at"` // when it was finalized (asked to be checked), unix seconds
 	Problems    []string    `json:"problems"`     // rejected: why
 	Bot         *BotVersion `json:"bot"`          // finalized: the version
+	Note        string      `json:"note"`         // finalized: anything the coach should know about it
 	Table       *struct {
 		ID       string `json:"id"`
 		State    string `json:"state"`

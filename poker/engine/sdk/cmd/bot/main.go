@@ -129,6 +129,9 @@ func status(ctx context.Context, args []string) error {
 		fmt.Printf("submission %s (%s): checking, since %s\n", s.ID, s.Name, time.Unix(s.RequestedAt, 0).UTC().Format("2006-01-02 15:04 UTC"))
 	case "finalized":
 		fmt.Printf("submission %s: accepted: %v\n", s.ID, s.Bot)
+		if s.Note != "" {
+			fmt.Printf("note: %s\n", s.Note)
+		}
 		if s.Table != nil {
 			fmt.Printf("ranked table %s: %s\n", s.Table.ID, s.Table.State)
 		}

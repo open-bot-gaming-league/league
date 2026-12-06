@@ -72,6 +72,21 @@ async def test_a_finalize_is_checked_by_the_runner_and_files_the_version_and_its
     assert await ranked.queue() == [table_id(sid)] and await bots.queue.submissions() == []
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("said, abi, note", [(2, 2, False), (1, 1, True), (None, None, False)])
+async def test_the_version_keeps_the_abi_the_check_said(tmp_path, said, abi, note):
+    """A six-seat bot's version says abi 2; a heads-up bot's says 1, and its
+    submission's status says why it plays no sessions; a check that says no
+    version (an older botcheck) leaves it out."""
+    bots, _, _ = _league(tmp_path, check=lambda wasm: said)
+    sid = await _asked(bots, ALICE)
+    await Finalizer(bots).drain()
+    done = await bots.status(ALICE, sid)
+    assert done["state"] == "finalized" and done["bot"].get("abi") == abi
+    assert (await bots.list(ALICE))["bots"][0].get("abi") == abi
+    assert ("note" in done) == note and (not note or "obgl_ring" in done["note"])
+
+
 class Failing(MemoryStore):
     """A memory store whose transactions fail as they write their n-th
     record (fail_at, counted from the next transaction), as a store that

@@ -52,6 +52,12 @@ def wasm(tmp_path_factory):
     return out.read_bytes()
 
 
+def test_botcheck_says_the_abi_version(tools, wasm):
+    """The SDK example's default build is a heads-up bot: botcheck passes
+    it and says abi 1."""
+    assert GoBotCheck(tools["botcheck"])(wasm) == 1
+
+
 def _league(bot_site, tools, tmp_path, per_hour):
     def bots(base, store):
         return Bots(store, LocalFiles(str(tmp_path / "store"), base), GoBotCheck(tools["botcheck"]),

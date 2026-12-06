@@ -133,14 +133,15 @@ func (p *Program) Start(cfg Config) (*Bot, error) {
 // CheckABI loads the module as Start does, but only as far as the ABI asks
 // before the bot is built: it instantiates the module, runs _initialize,
 // and reads obgl_abi and obgl_buffer, under the default start limits and
-// no data. Its answer is the fault Start would stop the bot with there
-// (a version this host does not load at a ring or heads-up, per ring; a
-// buffer outside memory; a trap), or nil. It does not call obgl_start, so
-// a bot that needs its data to build passes without it.
-func (p *Program) CheckABI(ring bool) (*Fault, error) {
+// no data. Its answer is the module's ABI version (0 if it was not read)
+// and the fault Start would stop the bot with there (a version this host
+// does not load at a ring or heads-up, per ring; a buffer outside memory;
+// a trap), or nil. It does not call obgl_start, so a bot that needs its
+// data to build passes without it.
+func (p *Program) CheckABI(ring bool) (int32, *Fault, error) {
 	rt, err := shared()
 	if err != nil {
-		return nil, err
+		return 0, nil, err
 	}
 	lim := Limits{}.Filled()
 	box := newSandbox(nil, lim)
@@ -150,7 +151,7 @@ func (p *Program) CheckABI(ring bool) (*Fault, error) {
 	b := &Bot{lim: lim, store: store, box: box}
 	defer b.Close()
 	b.start(rt, p, ring, true)
-	return b.rep.Fault, nil
+	return b.abi, b.rep.Fault, nil
 }
 
 // start loads the bot; abiOnly stops it once the ABI's version and buffer

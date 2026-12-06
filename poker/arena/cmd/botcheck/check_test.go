@@ -11,19 +11,19 @@ import (
 )
 
 // A bot built the way the SDK says (wasmbot.Register, -buildmode=c-shared)
-// passes, by default (ABI 1, heads-up) and with -tags obgl_ring (ABI 2,
-// which the heads-up host loads too); a module that is valid wasm but not
+// passes with its ABI version, by default 1 (heads-up) and with -tags
+// obgl_ring 2 (which the heads-up host loads too); a module that is valid wasm but not
 // a bot, bytes that are not wasm, and a module the host would refuse at
 // load (a version it does not speak, a buffer outside memory, a trap in
 // obgl_abi) are refused with a one-line reason.
 func TestCheck(t *testing.T) {
-	for _, tags := range [][]string{nil, {"-tags", "obgl_ring"}} {
+	for want, tags := range map[int32][]string{1: nil, 2: {"-tags", "obgl_ring"}} {
 		wasm, err := arena.Build("../../../engine/sdk/example", tags...)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := check(wasm); err != nil {
-			t.Errorf("the SDK example %v: %v", tags, err)
+		if v, err := check(wasm); err != nil || v != want {
+			t.Errorf("the SDK example %v: ABI %d, %v; want %d", tags, v, err, want)
 		}
 	}
 	for _, c := range []struct {
@@ -40,7 +40,7 @@ func TestCheck(t *testing.T) {
 		{"obgl_abi traps", guest(t, "unreachable", 0), "wasm trap: "},
 		{"buffer outside memory", guest(t, "(i32.const 1)", 0x10001), "the buffer at 0x10001 is not inside memory"},
 	} {
-		err := check(c.wasm)
+		_, err := check(c.wasm)
 		if err == nil || !strings.HasPrefix(err.Error(), c.reason) || strings.Contains(err.Error(), "\n") {
 			t.Errorf("%s: %v, want %q...", c.name, err, c.reason)
 		}

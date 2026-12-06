@@ -104,22 +104,30 @@ class Refused(Exception):
         self.extra = extra
 
 
-WasmCheck = Callable[[bytes], "str | None"]
+# The wasm check: a str is why the module cannot run as a bot; an int, the
+# ABI version of one that can (1 heads-up only, 2 at a ring table too);
+# None, one that can, its version not said.
+WasmCheck = Callable[[bytes], "str | int | None"]
+HEADS_UP = 1  # the ABI version of a heads-up bot (abi.VersionHeadsUp)
+HEADS_UP_NOTE = ("a heads-up bot: it plays ranked heads-up tables, but not sessions or the six-seat table, which need "
+                 "a bot built for six seats (a Go bot: build it with -tags obgl_ring)")
 
 
 class GoBotCheck:
     """The wasm check as the arena does it: `botcheck` (poker/arena/cmd/botcheck)
-    reads the module on stdin and exits 0 if it can run as a bot, 1 with the
+    reads the module on stdin and exits 0 if it can run as a bot, saying its
+    ABI version on stdout ("abi 2"), 1 with the
     reason on stderr if not. Any other ending is the checker's own failure,
     raised rather than blamed on the module."""
 
     def __init__(self, command: str, timeout: float = 120) -> None:
         self.command, self.timeout = command, timeout
 
-    def __call__(self, wasm: bytes) -> str | None:
+    def __call__(self, wasm: bytes) -> str | int | None:
         done = subprocess.run([self.command, "-"], input=wasm, capture_output=True, timeout=self.timeout)
         if done.returncode == 0:
-            return None
+            said = re.fullmatch(r"abi (\d+)\s*", done.stdout.decode(errors="replace"))
+            return int(said.group(1)) if said else None
         reason = done.stderr.decode(errors="replace").strip()
         if done.returncode == 1 and reason:
             return reason
@@ -405,7 +413,7 @@ class Bots:
         if not self.pending(sub):
             return
         account = sub["account"]
-        problems = await anyio.to_thread.run_sync(lambda: self._verify(account, sid, sub))
+        problems, abi = await anyio.to_thread.run_sync(lambda: self._verify(account, sid, sub))
         if problems:
             await self.reject(sid, sub, problems)
             return
@@ -426,7 +434,7 @@ class Bots:
                 version = 1 + max((v["version"] for v in i["versions"] if v["name"] == s["name"]), default=0)
                 entry = {"name": s["name"], "version": version, "submission": sid, "created_at": int(self.clock()),
                          "wasm": s["wasm"], "data_files": len(s["data"]),
-                         "data_bytes": sum(f["size"] for f in s["data"])}
+                         "data_bytes": sum(f["size"] for f in s["data"])} | ({"abi": abi} if abi is not None else {})
                 i = {**i, "versions": [*i["versions"], entry]}
             s = {**_settled(s), "state": "finalized", "version": entry["version"],
                  "finalized_at": entry["created_at"], "bot": entry}
@@ -516,20 +524,23 @@ class Bots:
         for k in ("version", "problems", "expires_at", "requested_at", "bot", "table"):
             if k in sub:
                 out[k] = sub[k]
+        if sub.get("bot", {}).get("abi") == HEADS_UP:
+            out["note"] = HEADS_UP_NOTE
         return out
 
-    def _verify(self, account: str, sid: str, sub: dict) -> list[str]:
+    def _verify(self, account: str, sid: str, sub: dict) -> tuple[list[str], int | None]:
         """Read back every uploaded file (sizes first, then the module, then
-        the data); promote them if all is well. The problems, or []. Each
+        the data); promote them if all is well. The problems, or [], and the
+        module's ABI version if the check said it. Each
         upload is read and promoted as the generation its size was checked
         at, so bytes written to it since (another upload session) are not
         what is kept."""
         try:
             return self._verify_pinned(account, sid, sub)
         except Changed:
-            return ["a file was uploaded again while the league checked it: submit the bot again"]
+            return ["a file was uploaded again while the league checked it: submit the bot again"], None
 
-    def _verify_pinned(self, account: str, sid: str, sub: dict) -> list[str]:
+    def _verify_pinned(self, account: str, sid: str, sub: dict) -> tuple[list[str], int | None]:
         names = {sub["wasm"]["sha256"]: "wasm"}
         for f in sub["data"]:
             names.setdefault(f["sha256"], f"data file {f['path']!r}")
@@ -546,17 +557,18 @@ class Bots:
             else:
                 todo.append((sha, key, got[1]))
         if problems:
-            return problems
+            return problems, None
         wasm_sha = sub["wasm"]["sha256"]
         upload = next((t for t in todo if t[0] == wasm_sha), None)
         module = b"".join(self.files.read(upload[1], upload[2]) if upload else self.files.read(bot_key(account, wasm_sha)))
         if hashlib.sha256(module).hexdigest() != wasm_sha:
-            return ["wasm: its sha256 is not the one declared (the file changed, or the upload was damaged)"]
+            return ["wasm: its sha256 is not the one declared (the file changed, or the upload was damaged)"], None
         if not module.startswith(WASM_MAGIC):
-            return ["wasm: not a WebAssembly module (it does not start with \\0asm)"]
-        reason = self.wasm_check(module)
-        if reason:
-            return [f"wasm: {reason}"]
+            return ["wasm: not a WebAssembly module (it does not start with \\0asm)"], None
+        checked = self.wasm_check(module)
+        if isinstance(checked, str):
+            return [f"wasm: {checked}"], None
+        abi = checked
         for sha, key, generation in todo:
             if sha == wasm_sha:
                 continue
@@ -566,10 +578,10 @@ class Bots:
             if h.hexdigest() != sha:
                 problems.append(f"{names[sha]}: its sha256 is not the one declared (the file changed, or the upload was damaged)")
         if problems:
-            return problems
+            return problems, None
         for sha, key, generation in todo:
             self.files.promote(key, bot_key(account, sha), generation)
-        return []
+        return [], abi
 
     async def _drop(self, sid: str, sub: dict | None, state: str) -> None:
         """End an open submission: its uploads removed, its record kept as `state`."""
