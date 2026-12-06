@@ -30,22 +30,32 @@ type Faulter interface {
 	Fault() *arena.Fault
 }
 
+// NoChallenger is Config.Challenger for a table that is for no one bot:
+// every chair is a defender.
+const NoChallenger = -1
+
 // Config is one table.
 type Config struct {
 	Seed    uint64
 	Players []sdk.Bot // 2 to 9; a seat's index is its chair
-	// Challenger is the chair of the bot the table is for. If it faults
-	// the table ends after that hand; every other seat is a defender, and a
-	// defender that faults stands up and Replace fills its chair.
+	// Challenger is the chair of the bot the table is for, or NoChallenger.
+	// If it faults the table ends after that hand; every other seat is a
+	// defender, and a defender that faults stands up and Replace fills its
+	// chair.
 	Challenger int
 	// Replace is the kth replacement defender, from 1. It should depend only
 	// on k (and the table's seed), so that a replay seats the same bots. A
-	// table whose defenders may fault needs it.
+	// table whose defenders may fault, or that replaces the busted, needs it.
 	Replace func(k int) (sdk.Bot, error)
 	// Retire, if set, is given each player that stands up, once it has
 	// played its last hand and before anything takes its chair: whatever
 	// it holds (a sandbox's memory) can go before its replacement starts.
 	Retire func(sdk.Bot)
+	// ReplaceBusted: a defender left with no chips stands up and Replace
+	// fills its chair, unless its moves come by Submit (a person, or an
+	// agent playing a seat), which rebuys in place. Without it every seat
+	// with no chips rebuys in place.
+	ReplaceBusted bool
 	// HandCap is the most hands the table plays.
 	HandCap int
 	// Stop, if set, is asked before every hand after the first whether to
@@ -170,14 +180,19 @@ func NewTable(cfg Config) (*Table, error) {
 	if cfg.HandCap < 1 {
 		return nil, fmt.Errorf("session: hand cap %d", cfg.HandCap)
 	}
-	if cfg.Challenger < 0 || cfg.Challenger >= n {
+	if cfg.Challenger != NoChallenger && (cfg.Challenger < 0 || cfg.Challenger >= n) {
 		return nil, fmt.Errorf("session: challenger chair %d of %d", cfg.Challenger, n)
+	}
+	if cfg.ReplaceBusted && cfg.Replace == nil {
+		return nil, fmt.Errorf("session: a table that replaces the busted needs Replace")
 	}
 	t := &Table{cfg: cfg, chair: make([]int, n), rands: make([]*rand.Rand, n)}
 	for i, p := range cfg.Players {
 		t.sit(i, p)
 	}
-	t.res.Entries[cfg.Challenger].Challenger = true
+	if cfg.Challenger != NoChallenger {
+		t.res.Entries[cfg.Challenger].Challenger = true
+	}
 	t.button = stream(cfg.Seed, "button", 0).IntN(n)
 	t.res.Stopped = "cap"
 	return t, nil
@@ -262,24 +277,33 @@ func (t *Table) fail(err error) error {
 func (t *Table) Result() Result { return t.result() }
 
 // between runs the table between hands: the hand cap ends it; then a
-// faulted challenger; then the cutoff; then faulted defenders stand up and are
-// replaced, every seat with no chips rebuys, and the next hand is dealt.
+// faulted challenger; then the cutoff; then busted defenders stand up and
+// are replaced, if the table replaces the busted, and then faulted ones
+// (a replacement that faulted at load included); every seat with no chips
+// left rebuys, and the next hand is dealt.
 func (t *Table) between() error {
 	k := t.k + 1
 	if k > t.cfg.HandCap {
 		t.done = true
 		return nil
 	}
-	if c := t.entry(t.cfg.Challenger); faulted(c.Player) != nil {
-		c.Fault = faulted(c.Player)
-		t.res.Stopped, t.done = "fault", true
-		return nil
+	if t.cfg.Challenger != NoChallenger {
+		if c := t.entry(t.cfg.Challenger); faulted(c.Player) != nil {
+			c.Fault = faulted(c.Player)
+			t.res.Stopped, t.done = "fault", true
+			return nil
+		}
 	}
 	if k > 1 && t.cfg.Stop != nil && t.cfg.Stop(k-1) {
 		t.res.Stopped, t.done = "stop", true
 		return nil
 	}
 	t.swap()
+	// The busted first, so that a replacement that faulted at load is stood
+	// up by standUp's bounded check, like any other, before the deal.
+	if err := t.replaceBusted(); err != nil {
+		return err
+	}
 	if err := t.standUp(k); err != nil {
 		return err
 	}
@@ -402,6 +426,32 @@ func (t *Table) retire(chair int) {
 	if t.cfg.Retire != nil {
 		t.cfg.Retire(t.entry(chair).Player)
 	}
+}
+
+// replaceBusted, between hands, stands up each defender with no chips whose
+// moves do not come by Submit and seats Replace's next bot, if the table
+// replaces the busted.
+func (t *Table) replaceBusted() error {
+	if !t.cfg.ReplaceBusted {
+		return nil
+	}
+	for i := range t.chair {
+		e := t.entry(i)
+		if i == t.cfg.Challenger || e.Stack > 0 {
+			continue
+		}
+		if s, ok := e.Player.(Submitter); ok && s.Submits() {
+			continue
+		}
+		t.retire(i)
+		t.replaced++
+		p, err := t.cfg.Replace(t.replaced)
+		if err != nil {
+			return fmt.Errorf("session: replacement %d: %w", t.replaced, err)
+		}
+		t.sit(i, p)
+	}
+	return nil
 }
 
 // faulted is p's Fault, if p can fault.

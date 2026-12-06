@@ -2,6 +2,7 @@ package session
 
 import (
 	"errors"
+	"math/rand/v2"
 	"reflect"
 	"testing"
 
@@ -533,4 +534,134 @@ func TestSwapRetires(t *testing.T) {
 	if len(retired) != 1 || retired[0] != old || tb.Seated(3).Player != (Caller{}) {
 		t.Fatalf("retired %v; chair 3 holds %v", retired, tb.Seated(3).Player)
 	}
+}
+
+// A table that replaces the busted stands up a bot left with no chips and
+// seats Replace's next bot with a buy-in; a seat whose moves come by Submit
+// rebuys in place, and so does the challenger's bot. With no challenger,
+// every bot's chair is a defender's.
+func TestReplaceBusted(t *testing.T) {
+	for _, challenger := range []int{NoChallenger, 0} {
+		var asked, retired int
+		next := func(k int) (sdk.Bot, error) {
+			if retired != asked+1 {
+				t.Fatalf("replacement %d asked for with %d retired", k, retired)
+			}
+			asked++
+			return Random{}, nil
+		}
+		ps := six(Random{})
+		ps[2] = &person{here: true}
+		tb, err := NewTable(Config{Seed: 7, Players: ps, Challenger: challenger, Replace: next, ReplaceBusted: true, HandCap: 1500,
+			Retire: func(sdk.Bot) { retired++ }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := rand.New(rand.NewPCG(7, 2))
+		for !tb.Done() {
+			if err := tb.Advance(); err != nil {
+				t.Fatal(err)
+			}
+			if c, ok := tb.Waiting(); ok {
+				h, k := tb.Hand()
+				if err := tb.Submit(c, k, len(h.Log), Random{}.Act(sdk.RingState(h, k, c, BigBlind, r))); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		res := tb.Result()
+		per := map[int][]Entry{}
+		for _, e := range res.Entries {
+			per[e.Chair] = append(per[e.Chair], e)
+		}
+		if asked == 0 || len(res.Entries) != 6+asked {
+			t.Fatalf("challenger %d: %d replacements, %d entries", challenger, asked, len(res.Entries))
+		}
+		for c, es := range per {
+			keeps := c == 2 || c == challenger // rebuys in place: one entry all along
+			if keeps && (len(es) != 1 || es[0].Rebuys == 0) {
+				t.Fatalf("challenger %d: chair %d should rebuy in place: %+v", challenger, c, es)
+			}
+			for i, e := range es {
+				if !keeps && e.Rebuys != 0 {
+					t.Fatalf("challenger %d: chair %d's bot %d rebought: %+v", challenger, c, i, e)
+				}
+				if i < len(es)-1 && (e.Stack != 0 || e.Fault != nil || es[i+1].From != e.To+1 || es[i+1].Bought != BuyIn) {
+					t.Fatalf("challenger %d: chair %d's bot %d stood up with %d chips (%v), next %+v", challenger, c, i, e.Stack, e.Fault, es[i+1])
+				}
+			}
+		}
+		if challenger == NoChallenger && len(per[0]) < 2 {
+			t.Fatalf("with no challenger chair 0's bot was never replaced: %+v", per[0])
+		}
+		netsAddUp(t, res)
+	}
+	if _, err := NewTable(Config{Players: six(Random{}), ReplaceBusted: true, HandCap: 1}); err == nil {
+		t.Fatal("a table that replaces the busted with no Replace")
+	}
+}
+
+// With no challenger a bot in any chair that faults stands up and is
+// replaced, chair 0's included, and the table plays on.
+func TestNoChallengerFaultStandsUp(t *testing.T) {
+	r := &replacements{bots: []sdk.Bot{Caller{}}}
+	ps := six(Random{})
+	ps[0] = &dies{name: "d", at: 5}
+	res, err := Play(Config{Seed: 3, Players: ps, Challenger: NoChallenger, Replace: r.next, HandCap: 40})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Hands != 40 || res.Stopped != "cap" || len(res.Entries) != 7 || res.Entries[6].Chair != 0 || res.Entries[0].Fault == nil {
+		t.Fatalf("%d hands (%s), %d entries", res.Hands, res.Stopped, len(res.Entries))
+	}
+	for _, e := range res.Entries {
+		if e.Challenger {
+			t.Fatalf("an entry marked the challenger's: %+v", e)
+		}
+	}
+	netsAddUp(t, res)
+}
+
+// A bust replacement that faulted at load is stood up before the deal, as
+// any faulted defender is: it plays no hand, and the next draw does.
+func TestBustReplacementFaultedAtLoad(t *testing.T) {
+	draws := []sdk.Bot{doa{}, Caller{}}
+	next := func(k int) (sdk.Bot, error) {
+		if k > len(draws) {
+			return Caller{}, nil
+		}
+		return draws[k-1], nil
+	}
+	ps := six(Caller{})
+	ps[2] = shoveOnce{}
+	res, err := Play(Config{Seed: 7, Players: ps, Challenger: NoChallenger, Replace: next, ReplaceBusted: true, HandCap: 200})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dead, after *Entry
+	for i := range res.Entries {
+		e := &res.Entries[i]
+		if _, ok := e.Player.(doa); ok && dead == nil {
+			dead = e
+		} else if dead != nil && after == nil && e.Chair == dead.Chair {
+			after = e
+		}
+	}
+	if dead == nil {
+		t.Fatal("no seat went bust: the test covers nothing")
+	}
+	if dead.To >= dead.From || dead.Fault == nil || after == nil || after.Chair != dead.Chair || after.Player != (Caller{}) || after.To < after.From {
+		t.Fatalf("the dead draw %+v, then %+v", dead, after)
+	}
+	netsAddUp(t, res)
+}
+
+// shoveOnce goes all in at every chance, so it goes bust early.
+type shoveOnce struct{}
+
+func (shoveOnce) Act(s sdk.State) sdk.Action {
+	if s.Legal.CanRaise() {
+		return sdk.Action{Kind: sdk.Raise, To: s.Legal.MaxTo}
+	}
+	return s.CheckOrCall()
 }
