@@ -5,7 +5,9 @@ stack (deploy/local/run.sh) builds the image by replaying the Dockerfile
 with deploy/local/image.py: every instruction must be one it replays."""
 
 import ast
+import glob
 import importlib.util
+import json
 import os
 import re
 
@@ -36,6 +38,28 @@ def test_the_image_copies_every_module_the_server_and_the_job_import():
             needed.add(name)
             todo.extend(_local_imports(name))
     assert "badges" in needed and needed <= copied, sorted(needed - copied)
+
+
+def test_the_image_has_what_every_job_runs():
+    """Each job (deploy/cloudrun/*-job.yaml) runs a command from the
+    service's image: a script of mcp/'s that the image copies and the
+    module test above follows, or a Go binary that a builder stage builds
+    and the runtime stage copies to that path."""
+    with open(DOCKERFILE, encoding="utf-8") as f:
+        text = f.read()
+    built = set(re.findall(r"^RUN go build -o /out/(\w+) ", text, re.M))
+    copied = {"/app/" + dest.removeprefix("./"): out
+              for out, dest in re.findall(r"^COPY --from=\w+ /out/(\w+) (\S+)$", text, re.M)}
+    jobs = sorted(glob.glob(os.path.join(MCP, "..", "deploy", "cloudrun", "*-job.yaml")))
+    assert len(jobs) >= 3, jobs  # the finalize, ranked and session jobs
+    for path in jobs:
+        with open(path, encoding="utf-8") as f:
+            command = json.loads(re.search(r"^\s*command: (\[.*\])$", f.read(), re.M).group(1))
+        if command[0] == "python":
+            script = re.fullmatch(r"\./mcp/(\w+)\.py", command[1])
+            assert script and script.group(1) in ENTRY and f"mcp/{script.group(1)}.py" in text, (path, command)
+        else:
+            assert copied.get(command[0]) in built, (path, command[0])
 
 
 def test_the_image_copies_the_files_the_pages_are_served_from():

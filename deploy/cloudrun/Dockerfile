@@ -48,6 +48,8 @@ RUN go build -o /out/rankedtable ./cmd/rankedtable
 RUN go build -o /out/ringtable ./cmd/ringtable
 # sessionplan draws a session's plan for the server (mcp/session_queue.py).
 RUN go build -o /out/sessionplan ./session/cmd/sessionplan
+# sessionjob plays a queued session: the session job (session-job.yaml).
+RUN go build -o /out/sessionjob ./session/cmd/sessionjob
 
 # ---- stage 1c: the house bots as wasm guests, for ranked tables ----------
 # (poker/arena/guests: the starters, and the house guest Turtle and Ox
@@ -101,6 +103,7 @@ COPY mcp/session_worker.py mcp/session_wire.py mcp/session_blobs.py ./mcp/
 COPY mcp/sessions/ ./mcp/sessions/
 COPY --from=arenabuilder /out/botcheck ./arena/bin/botcheck
 COPY --from=arenabuilder /out/sessionplan ./arena/bin/sessionplan
+COPY --from=arenabuilder /out/sessionjob ./arena/bin/sessionjob
 # Checking submissions (mcp/finalize.py): the same image, run as the Cloud
 # Run job `python ./mcp/finalize.py run`, which the service starts
 # (mcp/jobs.py). Ranked tables (mcp/ranked.py; RANKED-TABLES.md): queued

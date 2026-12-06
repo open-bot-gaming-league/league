@@ -43,6 +43,37 @@ restarts.
    - env `OBGL_SESSION_HANDS_BUCKET=<the hand-log bucket>` on the server, which turns the session pages on, read from the store and that bucket (do not also set `OBGL_SESSIONS_DIR`: the server refuses both);
    - its service account gains `roles/storage.objectViewer` on the hand-log bucket only: the pages build a playing session's boards from its chunks, and the owner downloads its hand logs through the server.
 
+## The session job
+
+The worker files what the session job plays. The job is `session-job.yaml`:
+the server's image, command `/app/arena/bin/sessionjob`, one task per
+execution, 8 GiB and 4 vCPU, no Cloud Run retries (a plan that is not
+acked is delivered again by Pub/Sub), and a 900 s task timeout. It needs:
+
+1. **Topic** `session-plans`, where the server publishes each plan, and
+   **pull subscription** `session-plans-job` on it, for the job:
+   - ack deadline 60 s (the job leases the plan while it plays, renewing
+     at a third of `OBGL_SESSION_LEASE`);
+   - a dead-letter policy: the plans' dead-letter topic (the worker's
+     `sessions-plan-dead` subscription, above), max delivery attempts 5.
+     Pub/Sub's own service agent needs publish on that topic and
+     subscribe on this subscription, as dead-lettering requires.
+2. **Service account** `obgl-session`, the job's:
+   - `roles/pubsub.subscriber` on `session-plans-job` only;
+   - `roles/pubsub.publisher` on `session-records` only;
+   - `roles/storage.objectViewer` on the bots' bucket (BOT-STORAGE.md),
+     to fetch each seat's module and data.
+3. **The web server**, which queues the sessions:
+   - env `OBGL_SESSION_PLANS_TOPIC=projects/<p>/topics/session-plans`;
+     unset, no session is queued and the server is as before;
+   - env `OBGL_SESSION_JOB=projects/<p>/locations/<r>/jobs/obgl-session`,
+     the job it starts for each session queued;
+   - env `OBGL_SESSION_MEMORY=8589934592`, the job's memory in bytes. The
+     server sizes each session's tables to it, so it must be what
+     `session-job.yaml` gives the job;
+   - its service account gains `roles/pubsub.publisher` on
+     `session-plans` and `roles/run.invoker` on the job.
+
 ## Answers it gives Pub/Sub
 
 | Status | Meaning |

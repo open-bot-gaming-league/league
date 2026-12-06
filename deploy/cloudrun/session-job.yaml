@@ -1,0 +1,56 @@
+# session-job.yaml: the Cloud Run job that plays queued sessions
+# (poker/arena/session/cmd/sessionjob), from the service's own image.
+# SESSION-WORKER.md (The session job) says what it needs around it. Not
+# deployed.
+#
+#   gcloud run jobs replace deploy/cloudrun/session-job.yaml --project PROJECT --region REGION
+#
+# Fill in IMAGE (the service's image, the same tag), PROJECT, and the
+# subscription and topic names if they differ.
+apiVersion: run.googleapis.com/v1
+kind: Job
+metadata:
+  name: obgl-session
+  annotations:
+    run.googleapis.com/launch-stage: GA
+spec:
+  template:
+    spec:
+      # One task plays one session: it pulls one plan, plays it, publishes
+      # what it played and exits. The server starts one execution for each
+      # session it queues (OBGL_SESSION_JOB).
+      taskCount: 1
+      parallelism: 1
+      template:
+        spec:
+          # A task that dies is not retried by Cloud Run: its plan is not
+          # acked, so Pub/Sub delivers it again to the next execution, and
+          # the plans' dead-letter policy ends it after its attempts.
+          maxRetries: 0
+          # A session plays for at most its setup, table and grace seconds
+          # (80 s, session.Plan) after its bots are fetched and loaded; this
+          # bounds a task that hangs anyway.
+          timeoutSeconds: 900
+          serviceAccountName: obgl-session@PROJECT.iam.gserviceaccount.com
+          containers:
+            - image: IMAGE
+              command: ["/app/arena/bin/sessionjob"]
+              resources:
+                limits:
+                  # The server sizes each session to this memory: its
+                  # OBGL_SESSION_MEMORY must be the same, 8589934592 bytes
+                  # (session.Tables: a table reserves the challenger's whole
+                  # seat limit and each defender's reservation, after 1 GiB
+                  # for the job itself and the bots' data).
+                  cpu: "4"
+                  memory: 8Gi
+              env:
+                - name: GOOGLE_CLOUD_PROJECT
+                  value: PROJECT
+                # The plans' subscription, with a dead-letter policy: the
+                # session worker's /dead marks a plan given up on as failed.
+                - name: OBGL_SESSION_PLANS
+                  value: session-plans-job
+                # The topic the session worker's push subscription reads.
+                - name: OBGL_SESSION_RECORDS
+                  value: session-records
