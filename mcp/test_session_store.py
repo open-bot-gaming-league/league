@@ -10,6 +10,8 @@ import gzip
 import hashlib
 import json
 import shutil
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -295,3 +297,77 @@ def test_a_live_read_that_fails_partway_counts_no_hand_twice(tmp_path):
     with pytest.raises(TimeoutError):
         cloud.stats("s-1")
     assert cloud.stats("s-1") == SessionDir(d.parent).stats("s-1")
+
+
+def test_a_slow_live_read_does_not_hold_up_another_sessions(tmp_path):
+    """While one session's live boards wait on a slow chunk read, another
+    session's are read (the cache's lock is not held over bucket reads)."""
+    import threading
+
+    store, blobs = MemoryStore(), Counting()
+    for i in range(2):
+        file_all(asyncio.run, store, blobs, directory(tmp_path, f"s-{i}", "github:1001"), last=False, playing=True)
+    entered, release = threading.Event(), threading.Event()
+    real = blobs.get
+
+    def get(name):
+        if name.startswith("sessions/s-0/"):
+            entered.set()
+            assert release.wait(10), "s-1 never got its boards while s-0 was reading"
+        return real(name)
+
+    blobs.get = get
+    cloud = CloudSessions(store, blobs)
+    slow = threading.Thread(target=cloud.stats, args=("s-0",))
+    slow.start()
+    assert entered.wait(10)
+    done = []
+    other = threading.Thread(target=lambda: done.append(cloud.stats("s-1")["hands"]))
+    other.start()
+    other.join(5)
+    release.set()
+    slow.join(10)
+    assert done and done[0] > 0
+
+
+def test_eviction_does_not_split_a_sessions_read_lock(monkeypatch):
+    """A reader waits on a session's read lock while the cache evicts that
+    session: a later reader of the same session must wait on the same lock,
+    not take a new one and read alongside."""
+    monkeypatch.setattr(session_store, "LIVE_KEPT", 1)
+    cloud = session_store.CloudSessions(None, None)
+    monkeypatch.setattr(cloud, "_index", lambda sid: {"attempt": 1, "started": 1})
+    waiting, resume, early = threading.Event(), threading.Event(), threading.Event()
+
+    class HeldLock:  # the session's read lock, held until resume
+        def __init__(self):
+            self.lock = threading.Lock()
+
+        def __enter__(self):
+            waiting.set()
+            assert resume.wait(3)
+            self.lock.acquire()
+
+        def __exit__(self, *args):
+            self.lock.release()
+
+    def read(self, sid, *args):
+        if sid == "s-a" and not resume.is_set():
+            early.set()
+        return {"hands": 1}
+
+    monkeypatch.setattr(session_store._Live, "read", read)
+    cloud.stats("s-a")
+    early.clear()  # that read was before any lock was held
+    cloud._reading["s-a"] = [HeldLock(), 0]  # as a first reader leaves it
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(cloud.stats, "s-a")
+        try:
+            assert waiting.wait(2)
+            cloud.stats("s-b")  # evicts s-a's boards while the first reader waits on its lock
+            later = pool.submit(cloud.stats, "s-a")
+            assert not early.wait(0.25), "a read of s-a began while its lock was held"
+        finally:
+            resume.set()
+        assert first.result(timeout=2) == later.result(timeout=2) == {"hands": 1}
+    assert cloud._reading == {}  # no lock outlives its readers

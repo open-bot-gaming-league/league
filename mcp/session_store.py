@@ -63,8 +63,9 @@ class CloudSessions:
     def __init__(self, store: AuthStore, blobs: Blobs, call: Callable[..., Any] = anyio.from_thread.run,
                  clock: Callable[[], float] = time.time) -> None:
         self.store, self.blobs, self.call, self.clock = store, blobs, call, clock
-        self._lock = threading.Lock()
+        self._lock = threading.Lock()  # the cache's dicts only; never held while chunks are read
         self._live: collections.OrderedDict[str, _Live] = collections.OrderedDict()
+        self._reading: dict[str, list] = {}  # session -> [lock, readers holding or waiting for it]; gone at 0
 
     def _index(self, session_id: str) -> dict | None:
         if not _ID.match(session_id):
@@ -100,14 +101,25 @@ class CloudSessions:
                 self._live.pop(session_id, None)
             return ix["stats"]
         with self._lock:
-            kept = self._live.pop(session_id, None)
-            if kept is None or kept.run != _run(ix):
-                kept = _Live(_run(ix))
-            out = kept.read(session_id, ix, self.blobs, points)  # if it raises, kept is let go: it may hold part of a read
-            self._live[session_id] = kept
-            while len(self._live) > LIVE_KEPT:
-                self._live.popitem(last=False)
-            return out
+            entry = self._reading.setdefault(session_id, [threading.Lock(), 0])
+            entry[1] += 1
+        try:
+            with entry[0]:  # one read of a session's chunks at a time; other sessions' views go on meanwhile
+                with self._lock:
+                    kept = self._live.pop(session_id, None)
+                if kept is None or kept.run != _run(ix):
+                    kept = _Live(_run(ix))
+                out = kept.read(session_id, ix, self.blobs, points)  # if it raises, kept is let go: it may hold part of a read
+                with self._lock:
+                    self._live[session_id] = kept
+                    while len(self._live) > LIVE_KEPT:
+                        self._live.popitem(last=False)
+                return out
+        finally:  # the lock lives while anyone holds or waits for it, whatever the cache evicts
+            with self._lock:
+                entry[1] -= 1
+                if entry[1] == 0:
+                    del self._reading[session_id]
 
     def download(self, session_id: str) -> Iterator[bytes] | None:
         """The run's hand logs as one .jsonl.gz: its chunks (each a gzip
