@@ -638,8 +638,9 @@ class RingWeb:
     is no table at all (404); a table only watched is open to whoever has
     its id. An account has one table to play at, the last it opened.
 
-    The owner may give bot chairs of their play table to AIs, from the
-    page only (seat, unseat): each gets a seat code (API.md). A request
+    From the page only, the owner may stand up from their chair (stand),
+    and give bot chairs of their play table to AIs (seat, unseat): each
+    chair given gets a seat code (API.md). A request
     whose bearer token is a seat code is that AI's, and needs no sign-in:
     the code is its authority, passed to the ring table as `seat` in place
     of an owner, and the ring table lets it act for its own chair at its
@@ -666,6 +667,7 @@ class RingWeb:
         POST /table/ring/api/act         {table, hand, step, kind, amount}
         POST /table/ring/api/seat        {table, chair}   the owner's page: give a bot chair to an AI
         POST /table/ring/api/unseat      {table, chair}   the owner's page: take it back
+        POST /table/ring/api/stand       {table}          the owner's page: stand up from their chair
         POST /table/ring/api/join        {name}           a seat code's (Authorization: Bearer seat_...)
     """
 
@@ -750,8 +752,9 @@ class RingWeb:
                         raise ApiError(403, "only the ring table page or a program token can do this")
                     if name == "join":
                         raise ApiError(400, "join with the seat code your user gave you: Authorization: Bearer seat_...")
-                    if program and name in ("seat", "unseat"):
-                        raise ApiError(403, "only the ring table page gives chairs to AIs and takes them back")
+                    if program and name in ("seat", "unseat", "stand"):
+                        raise ApiError(403, "only the ring table page gives chairs to AIs, takes them back, "
+                                            "and stands its owner up")
                     body = await self.web.json_body(request) if method == "POST" else None
                     if program and name == "new" and not (body or {}).get("play"):
                         raise ApiError(403, "a program token plays its owner's table: open one with play, "
@@ -776,6 +779,6 @@ def register_ring_routes(server: MCPServer, ring: RingWeb) -> None:
     for path in (RING_PATH, RING_PATH + "/"):
         server.custom_route(path, methods=["GET"])(ring.page)
     for method, name in (("GET", "info"), ("GET", "state"), ("POST", "new"), ("POST", "next"), ("POST", "act"),
-                         ("POST", "seat"), ("POST", "unseat"), ("POST", "join")):
+                         ("POST", "seat"), ("POST", "unseat"), ("POST", "stand"), ("POST", "join")):
         server.custom_route(f"{RING_PATH}/api/{name}", methods=[method])(ring.api(method, name))
     server.custom_route(RING_PATH + "/{name:path}", methods=["GET"])(ring.asset)

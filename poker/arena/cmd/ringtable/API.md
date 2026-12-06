@@ -28,6 +28,7 @@ with `signIn`) the page signs in and comes back to the same address.
 | `POST api/seat` | `{table, chair}`, the owner's | the owner's state, where `seats[chair].ai` has the new seat code: the chair, one of their table's bot chairs, given to an AI. A chair already given is refused (409). |
 | `POST api/join` | `{seat, name}` | the state as the AI sees it: the AI that holds the code joins, under `name`, and sits down at the next hand. A second join is the state. |
 | `POST api/unseat` | `{table, chair}`, the owner's | the owner's state: the chair taken back from its AI. |
+| `POST api/stand` | `{table}`, the owner's | the owner's state, with `stood` true: the owner stands up from their chair (below). A second stand is refused (409). |
 
 Every request may also name an `owner` (in the body, or the query for
 `api/state` and `api/info`): who is asking. A table with a person belongs to the owner that
@@ -64,6 +65,16 @@ back (`api/unseat`): the code dies at once; if the table is waiting for
 the AI's move, it is checked (or folded) for it and the table plays on;
 and a bot from the pool sits down at the next hand.
 
+## Standing up
+
+The owner can stand up from their own chair (`api/stand`). If the table is
+waiting for their move, it is checked (or folded) for them and the table
+plays on; they sit, and see their cards, to the end of that hand. From the
+next hand a bot from the pool plays their chair, under its own name, and
+the owner's state has `stood` true. They keep the table: `you` is still
+their old chair, they deal its hands, give its other chairs to AIs, and
+see that chair's cards only at a showdown, as any other seat's.
+
 A hand stops at the decision of each person at the table, owner or AI,
 until they move; there is no clock. Anyone at the table, owner or AI,
 may deal the next hand once the last is over.
@@ -89,6 +100,7 @@ A state:
   "over": true,                // no hand in play: before the first, or this one is finished
   "done": false, "stopped": "",// once done: "cap", or "error"
   "you": 0,                    // the caller's chair: the owner's, or the seat code's; absent at a table only watched
+  "stood": true,               // the owner has stood up (api/stand); absent otherwise
   "round": 3,                  // 0 before the flop, then flop, turn, river
   "toAct": -1,                 // the chair to act; -1 when no hand is in play
   "step": 14,                  // the actions in the hand so far: act's step

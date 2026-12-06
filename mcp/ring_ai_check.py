@@ -229,6 +229,26 @@ def main():
             wait(bot_back, 60, "no bot sat down in chair 2")
             assert "Give to an AI" in plate(2).locator(".ai").inner_text()
 
+        @step("STAND UP: at the owner's turn, Stand up (confirmed) checks or folds for them, and a bot plays their chair next hand")
+        def _():
+            def my_turn():
+                return page.locator("#actions button").count() > 0
+            wait(my_turn, 60, "the owner never came to act")
+            asked = []
+            page.once("dialog", lambda d: (asked.append(d.message), d.dismiss()))
+            plate(0).locator(".ai button", has_text="Stand up").click()
+            wait(lambda: asked, 5, "Stand up asked no confirmation")
+            assert my_turn() and "Stand up" in plate(0).locator(".ai").inner_text(), "a dismissed Stand up stood up"
+            page.once("dialog", lambda d: d.accept())
+            plate(0).locator(".ai button", has_text="Stand up").click()
+            wait(lambda: not my_turn() and "You st" in plate(0).locator(".ai").inner_text(), 10,
+                 "Stand up did not move the table on: " + plate(0).locator(".ai").inner_text())
+            wait(lambda: plate(0).locator(".n").inner_text() not in ("You", ""), 60, "no bot sat down in the owner's chair")
+            assert "You stood up" in plate(0).locator(".ai").inner_text()
+            assert page.locator("#seats .seat.you").count() == 0, "the owner's old chair still looks like theirs"
+            hand = page.locator("#hand-number").inner_text()
+            wait(lambda: page.locator("#hand-number").inner_text() != hand, 30, "the table stopped dealing after the owner stood up")
+
         for name, fn in steps:
             try:
                 fn()

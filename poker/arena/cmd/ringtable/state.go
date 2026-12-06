@@ -20,6 +20,7 @@ type state struct {
 	Done     bool            `json:"done"`
 	Stopped  string          `json:"stopped,omitempty"` // once done: "cap", or "error"
 	You      *int            `json:"you,omitempty"`     // the caller's chair; absent at a table only watched
+	Stood    bool            `json:"stood,omitempty"`   // the owner has stood up from their chair (api/stand): a bot plays it from the next hand
 	Round    int             `json:"round"`             // 0 before the flop, then 1, 2, 3
 	ToAct    int             `json:"toAct"`             // the chair to act; -1 when the hand is over
 	Step     int             `json:"step"`              // the actions in the hand so far: act's step
@@ -64,6 +65,7 @@ func (tb *table) view(you int) state {
 		Board: []string{}, Seats: []seat{}, Events: []session.Event{}, Pots: []session.Pot{}, Blinds: []session.Blind{}}
 	if tb.you >= 0 {
 		st.Seed, st.You = 0, &you
+		st.Stood = you == tb.you && tb.stood
 	}
 	if st.Done {
 		st.Stopped = tb.t.Result().Stopped

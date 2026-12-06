@@ -97,6 +97,8 @@ type table struct {
 	owner   string // at a table with a person, who opened it: only they may see it or move it on
 	seed    uint64
 	you     int         // the owner's chair, or -1 at a table only watched
+	me      *player     // the owner, while they sit in their chair (stand.go); nil at a table only watched
+	stood   bool        // the owner has stood up (stand.go)
 	ais     map[int]*ai // the chairs the owner has given to AIs, by chair (seats.go)
 	since   time.Time   // when the decision waiting for a person began
 	now     func() time.Time
@@ -131,6 +133,7 @@ func (s *server) handler(page fs.FS) http.Handler {
 	m.HandleFunc("POST /api/seat", s.api(s.invite))
 	m.HandleFunc("POST /api/join", s.api(s.join))
 	m.HandleFunc("POST /api/unseat", s.api(s.unseat))
+	m.HandleFunc("POST /api/stand", s.api(s.stand))
 	return m
 }
 
@@ -290,7 +293,8 @@ func (s *server) newTable(r *http.Request) (any, error) {
 	bots := 0 // the chairs drawn from the pool so far
 	for i := range ps {
 		if q.Play && i == 0 {
-			ps[i], tb.you = tb.sit(&person{}, "You"), 0
+			tb.me = tb.sit(&person{}, "You")
+			ps[i], tb.you = tb.me, 0
 			tb.names[host] = true // so no AI joins under the name the others see the owner by
 			continue
 		}

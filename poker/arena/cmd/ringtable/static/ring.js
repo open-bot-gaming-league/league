@@ -146,7 +146,7 @@ function seatPlates(s) {
     plates[i].tag.textContent = x.rebuys ? `rebuys ${x.rebuys}` : '';
     plates[i].el.title = `${x.name}: ${x.hands} hands since sitting down, ${signed(x.net)}`;
     plates[i].el.classList.remove('folded', 'won', 'acting');
-    plates[i].el.classList.toggle('you', i === s.you);
+    plates[i].el.classList.toggle('you', i === s.you && !s.stood);
     plates[i].said.textContent = '';
   });
 }
@@ -390,7 +390,8 @@ async function poll() {
 /* ---------- AIs at the table (API.md): chairs the owner gives to an AI ---------- */
 // At their own table the owner can give any bot chair to an AI. The chair gets a seat code to paste to the
 // agent, which joins and sits down at the next hand; until then the bot plays on. Each plate says whose
-// chair it is, with Take back (the AI stands up, a bot sits down) for the owner.
+// chair it is, with Take back (the AI stands up, a bot sits down) for the owner. The owner's own plate has Stand up
+// (API.md): a bot from the pool plays their chair from the next hand, and they watch their table.
 let waitedAt = 0;                                 // when the decision waiting began, by this browser's clock
 function showAIs(s) {
   const owner = playing() && !s.done;
@@ -398,13 +399,17 @@ function showAIs(s) {
     const box = plates[i].ai, a = x.ai;
     box.replaceChildren();
     plates[i].el.classList.toggle('isai', !!(a && a.status === 'seated'));
-    if (i === s.you) return;
     const note = text => { const n = document.createElement('span'); n.textContent = text; box.append(n); };
     const link = (label, title, onclick) => {
       const b = document.createElement('button');
       b.type = 'button'; b.className = 'link'; b.textContent = label; b.title = title; b.onclick = onclick;
       box.append(b);
     };
+    if (i === s.you) {
+      if (s.stood) note(x.name !== 'You' ? 'You stood up' : s.over ? 'A bot takes your seat from the next hand' : 'You stand up after this hand');
+      else if (owner) link('Stand up', 'Leave your seat: a bot plays it from the next hand, and you watch the table', standUp);
+      return;
+    }
     if (!a) {
       if (owner) link('Give to an AI', 'Give this chair to an AI: you get a code to paste to it', () => giveChair(i));
       return;
@@ -420,6 +425,9 @@ function showAIs(s) {
     note(a.status === 'joining' ? 'an AI sits down next hand' : 'AI');
     if (owner) link('Take back', 'The AI stands up and a bot sits down at the next hand; a move the table waits for from it is checked or folded', () => send('api/unseat', { chair: i }));
   });
+}
+function standUp() {
+  if (confirm('Stand up from the table? A bot plays your seat from the next hand; if it is your turn now, you check or fold.')) send('api/stand', {});
 }
 async function giveChair(i) {
   await send('api/seat', { chair: i });

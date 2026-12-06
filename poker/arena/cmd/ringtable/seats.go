@@ -84,12 +84,13 @@ func (tb *table) byCode(code string) (int, *ai) {
 }
 
 // sitting says whether the person who holds chair c is sitting in it: the
-// owner in theirs; an AI once its hand has come.
+// owner in theirs, until a bot sits down there after they stand up; an AI
+// once its hand has come.
 func (tb *table) sitting(c int) bool {
 	if a := tb.ais[c]; a != nil {
 		return a.seated != nil && tb.t.Seated(c).Player == a.seated
 	}
-	return c == tb.you
+	return c == tb.you && tb.t.Seated(c).Player == tb.me
 }
 
 // aiSeat is chair c's AI as the person in chair you sees it: the code
@@ -111,12 +112,12 @@ func (tb *table) aiSeat(c, you int) *aiSeat {
 	return &aiSeat{Status: "joining"}
 }
 
-// name is the name of whoever sits in chair c.
 // name is chair c's name as the person in chair you sees it. The owner
 // sits as "You"; to anyone else, an AI holding a seat code or a watcher,
-// that chair is "Host": the table never shows the owner's account.
+// that chair is "Host": the table never shows the owner's account. Once
+// the owner has stood up, the bot in their chair goes by its own name.
 func (tb *table) name(c, you int) string {
-	if c == tb.you && you != tb.you {
+	if c == tb.you && you != tb.you && tb.sitting(c) {
 		return host
 	}
 	return tb.t.Seated(c).Player.(*player).name
@@ -226,7 +227,11 @@ func (tb *table) fromPool(c int) error {
 	if err != nil {
 		return err
 	}
-	return tb.t.Swap(c, p)
+	if err := tb.t.Swap(c, p); err != nil {
+		p.close() // its sandbox never sat down
+		return err
+	}
+	return nil
 }
 
 // cleanName is the name an AI gave itself as the table shows it.

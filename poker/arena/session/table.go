@@ -371,8 +371,11 @@ func (t *Table) Swap(chair int, p sdk.Bot) error {
 		delete(t.swaps, chair)
 		return nil
 	}
-	if chair < 0 || chair >= len(t.chair) || chair == t.cfg.Challenger {
-		return fmt.Errorf("session: chair %d cannot be swapped (the challenger's is %d of %d)", chair, t.cfg.Challenger, len(t.chair))
+	if chair < 0 || chair >= len(t.chair) {
+		return fmt.Errorf("session: no chair %d of %d to swap", chair, len(t.chair))
+	}
+	if chair == t.cfg.Challenger {
+		return fmt.Errorf("session: chair %d is the challenger's and cannot be swapped", chair)
 	}
 	if t.swaps == nil {
 		t.swaps = map[int]sdk.Bot{}

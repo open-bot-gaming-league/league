@@ -85,7 +85,7 @@ class FakeRing(BaseHTTPRequestHandler):
             s = self._state(t)
             s["seats"][body["chair"]]["ai"] = {"status": "invited", "code": code, "expires": 3600}
             return self._send(200, s)
-        if self.path in ("/api/join", "/api/unseat"):
+        if self.path in ("/api/join", "/api/unseat", "/api/stand"):
             return self._send(200, self._state(t))
         if self.path == "/api/next":
             if tb["hand"] != body.get("hand"):
@@ -455,7 +455,7 @@ async def test_a_seat_code_plays_its_chair_without_sign_in(ring_site):
         r = await http.post("/table/ring/api/act", json={"table": t, "hand": 1, "step": 0, "kind": "call"}, headers=auth)
         assert r.status_code == 200 and FakeRing.seen[-1] == ("POST", "/api/act", {"hand": 1, "step": 0, "kind": "call", "seat": code, "table": t})
         asked = len(FakeRing.seen)
-        for method, name in (("GET", "info"), ("POST", "new"), ("POST", "seat"), ("POST", "unseat")):
+        for method, name in (("GET", "info"), ("POST", "new"), ("POST", "seat"), ("POST", "unseat"), ("POST", "stand")):
             r = await http.request(method, f"/table/ring/api/{name}", json={"play": True, "table": t, "chair": 3} if method == "POST" else None,
                                    headers=auth)
             assert r.status_code == 403, (name, r.status_code)
@@ -466,13 +466,15 @@ async def test_a_seat_code_plays_its_chair_without_sign_in(ring_site):
     token = await _token(ring_site, USER_A)
     async with httpx2.AsyncClient(base_url=ring_site.base, timeout=10) as http:
         auth = {"Authorization": f"Bearer {token}"}
-        for name in ("seat", "unseat"):
+        for name in ("seat", "unseat", "stand"):
             r = await http.post(f"/table/ring/api/{name}", json={"table": t, "chair": 3}, headers=auth)
             assert r.status_code == 403, name
     async with ring_site.browser(USER_A) as alice:
         assert (await alice.post("/table/ring/api/join", json={"name": "me"})).status_code == 400
         r = await alice.post("/table/ring/api/unseat", json={"table": t, "chair": 2})
         assert r.status_code == 200 and FakeRing.seen[-1] == ("POST", "/api/unseat", {"table": t, "chair": 2, "owner": owner})
+        r = await alice.post("/table/ring/api/stand", json={"table": t})
+        assert r.status_code == 200 and FakeRing.seen[-1] == ("POST", "/api/stand", {"table": t, "owner": owner})
 
 
 @pytest.mark.asyncio
