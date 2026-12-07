@@ -63,7 +63,7 @@ func playRing(t *testing.T, bots []sdk.Bot, hands int, seed uint64) []int {
 }
 
 func TestSmallBookPlays(t *testing.T) {
-	b := mustLoad(t, "testdata/small.yaml")
+	b := mustLoad(t, "example/book.yaml")
 	bot := New(b)
 	var traces []string
 	bot.OnDecision = func(d *Decision) { traces = append(traces, d.String()) }

@@ -1,4 +1,5 @@
-# A small book for tests: the shapes a coach writes.
+# A starting book: a few rules of each kind, to edit and grow.
+# Check it with: go run ./sdk/rules/cmd/rulecheck sdk/rules/example/book.yaml
 labels:
   station: {vpip: "> 40% min 20"}
   nit: {vpip: "< 15% min 20"}

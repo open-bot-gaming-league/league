@@ -25,8 +25,9 @@ COPY poker/engine/cmd/table ./cmd/table
 # the sdk and its house bots.
 COPY poker/engine/sdk ./sdk
 COPY poker/engine/league ./league
-# go.mod declares zero external dependencies (stdlib only, no go.sum to
-# restore), so this build needs no network access. Every Go program the
+# The engine's one external dependency (go.yaml.in/yaml/v3) is used only by
+# sdk/rules, which the table server does not import, so this build needs
+# neither go.sum nor network access. Every Go program the
 # image builds has the source revision stamped in (league.RunnerVersion,
 # which records and plans carry): the build has no .git to stamp it from.
 ARG OBGL_GIT_SHA

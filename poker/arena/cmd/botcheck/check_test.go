@@ -83,6 +83,34 @@ func TestMeasureLine(t *testing.T) {
 	}
 }
 
+// The SDK's rules bot, built the way a coach builds it (its rule file
+// embedded, -tags obgl_ring), passes as a ring bot and is measured
+// against house bots: the path every submitted bot takes.
+func TestRulesBot(t *testing.T) {
+	wasm, err := arena.Build("../../../engine/sdk/rules/example", "-tags", "obgl_ring")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, v, err := check(wasm)
+	if err != nil || v != 2 {
+		t.Fatalf("the rules bot: ABI %d, %v; want 2", v, err)
+	}
+	var house []*session.Module
+	for _, a := range []string{"badger", "jaguar"} {
+		m, err := session.LoadModule(a + "=../../guests/tgen@../../guests/tgen/animals/" + a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		house = append(house, m)
+	}
+	line, err := measure(p, v, "", house)
+	var peak uint64
+	if _, scanErr := fmt.Sscanf(line, "memory %d", &peak); err != nil || scanErr != nil || peak == 0 {
+		t.Fatalf("the rules bot: %q, %v; want a measured peak", line, err)
+	}
+	t.Logf("the rules bot: %d bytes of wasm, %s", len(wasm), line)
+}
+
 // guest is a module with every export the ABI asks for, whose obgl_abi
 // runs abi and whose buffer is at buffer.
 func guest(t *testing.T, abi string, buffer int) []byte {
