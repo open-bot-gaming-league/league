@@ -1,47 +1,231 @@
-# A starting book: a few rules of each kind, to edit and grow.
-# Check it with: go run ./sdk/rules/cmd/rulecheck sdk/rules/example/book.yaml
+# Regular: a starter rule book for a 6-max cash game regular.
+# Edit it, check it (go run ./sdk/rules/example), and build your bot from it.
+#
+# A comment naming a source points at the article below that the rule is based on; the
+# exact numbers are often our reading of it, and say so. Rules marked 'ours' are our own
+# starting numbers, there to be tuned. Sources:
+#   [polk-bluff] Doug Polk, "How Much Should You Bluff?", https://www.cardplayer.com/cardplayer-poker-magazines/66345-ocean-s-eleven-casino-30-1/articles/22963-how-much-should-you-bluff
+#   [polk-overpairs] Doug Polk, "Three Tips for Maximizing Your Winnings With Overpairs", https://www.cardplayer.com/cardplayer-poker-magazines/66397-venetian-deepstack-more-than-1-million-in-guaranteed-prize-pools-31-24/articles/23537-three-tips-for-maximizing-your-winnings-with-overpairs
+#   [polk-five-steps] Doug Polk, "Five Steps Towards Winning Consistently In Poker", https://www.cardplayer.com/poker-news/22758-poker-strategy-with-doug-polk-five-steps-towards-winning-consistently-in-poker
+#   [hanson-limped] Bart Hanson, "Tips for Mastering Limped Pots", https://crushlivepoker.com/articles/tips-for-mastering-limped-pots
+#   [hanson-turn] Bart Hanson, "Turn Bet Matrix", https://crushlivepoker.com/articles/turn-bet-matrix
+#   [hanson-multiway] Bart Hanson, "Playing Extremely Multiway From Out Of Position", https://crushlivepoker.com/articles/playing-extremely-multiway-from-out-of-position
+#   [tollerene] Ben Tollerene, "Generation Next (Card Player interview)", https://www.cardplayer.com/cardplayer-poker-magazines/65793-2010-november-nine-23-16/articles/19462-generation-next-ben-tollerene
+#   [fee-open] Ryan Fee, "My Unexploitable Preflop Opening Strategy Explained", https://upswingpoker.com/preflop-open-strategy-rfi-explained/
+#   [danb-3bet] Dan B., "This Is Why (And How) You Need to 3-Bet More Often", https://upswingpoker.com/3-bet-strategy-aggressive-preflop/
+#   [brady-4bet] Mike Brady, "What Top Poker Pros Already Know About 4-Betting", https://upswingpoker.com/4-bet-size-strategy/
+#   [danb-squeeze] Dan B., "The Ultimate Guide to Squeezing in No Limit Hold'em", https://upswingpoker.com/squeeze-play-poker/
+#   [brokos-turn] Andrew Brokos, "Principles of Turn Strategy", https://blog.gtowizard.com/principles-of-turn-strategy/
+#   [little-cash] Jonathan Little, "Cash Game Poker Strategy: 10 Tips to Win More Often", https://pokercoaching.com/blog/cash-game-strategy-tips/
+#
 labels:
-  station: {vpip: "> 40% min 20"}
-  nit: {vpip: "< 15% min 20"}
+  station: {vpip: "> 45% min 30"}   # ours
+  nit:     {vpip: "< 15% min 30"}   # ours
 settings:
   equity_samples: 300
 rules:
-  - name: open UTG
+  # --- Preflop: opening. Widen toward the button ([polk-five-steps]). ---
+  - name: open UTG                 # [fee-open] : UTG chart ~16% (our top-N% is an equity ranking, not his chart); 2.25bb = hybrid of his examples
     when: {street: preflop, position: UTG, action: unopened, hand: top 16%}
     play: raise 2.25bb
-  - name: open late
-    when: {street: preflop, position: [CO, BTN], action: unopened, hand: top 40%}
-    play: [raise 2.5bb 90%, raise 3bb]
-  - name: fold the rest unopened
-    when: {street: preflop, action: unopened, hand: not top 40%}
-    play: fold
-  - name: iso limpers
-    when: {street: preflop, action: limped, hand: "77+, ATs+, KQs, AJo+"}
-    play: raise 3bb +1bb/limper
-  - name: 3bet value
-    when: {street: preflop, action: open, hand: "QQ+, AK"}
+  - name: open HJ                  # ours (between Fee's UTG and CO)
+    when: {street: preflop, position: HJ, action: unopened, hand: top 20%}
+    play: raise 2.25bb
+  - name: open CO                  # ours
+    when: {street: preflop, position: CO, action: unopened, hand: top 27%}
+    play: raise 2.25bb
+  - name: open BTN                 # [fee-open] : BTN chart ~40.9% (approximated by top-N%); 2.5bb
+    when: {street: preflop, position: BTN, action: unopened, hand: top 41%}
+    play: raise 2.5bb
+  - name: open SB                  # ours
+    when: {street: preflop, position: SB, action: unopened, hand: top 40%}
+    play: raise 3bb
+  # --- Limpers ---
+  - name: iso one limper CO        # [hanson-limped] : normal range, 1bb over the open
+    when: {street: preflop, action: limped, limpers: 1, position: CO, hand: top 27%}
+    play: raise 3.25bb
+  - name: iso one limper BTN       # [hanson-limped] 
+    when: {street: preflop, action: limped, limpers: 1, position: BTN, hand: top 41%}
+    play: raise 3.5bb
+  - name: iso many limpers late    # [hanson-limped] : tighten to the UTG range. size: ours
+    when: {street: preflop, action: limped, limpers: ">= 2", position: [CO, BTN], hand: top 16%}
+    play: raise 3.5bb +1bb/limper
+  # --- Facing an open ---
+  - name: 3bet value IP            # [danb-3bet]: 3x in position
+    when: {street: preflop, action: open, in_position: true, hand: "QQ+, AK"}
     play: raise 3x
-  - name: defend BB
-    when: {street: preflop, action: open, position: BB, hand: [pair, suited_ace, suited_connector, top 30%]}
-    play: [call 80%, raise 3x 20%]
-  - name: cbet dry
-    when: {street: flop, aggressor: hero, action: unopened, board: dry}
-    play: [bet 1/3 pot 80%, check]
-  - name: value top pair+
-    when: {street: [flop, turn, river], hand: [top_pair_top_kicker, top_pair_good_kicker, overpair, strong]}
-    play: [bet 2/3 pot 70%, call]
-  - name: draws call the price
+  - name: 3bet value OOP           # [danb-3bet]: 4-4.5x out of position
+    when: {street: preflop, action: open, in_position: false, hand: "QQ+, AK"}
+    play: raise 4x
+  - name: 3bet light from the SB   # ours; size [danb-3bet]. The BB's own defend row mixes in raises.
+    when: {street: preflop, action: open, position: SB, hand: "A5s-A2s, KJs, QJs"}
+    play: [raise 4x 50%, fold]
+  - name: flat in position         # ours
+    when: {street: preflop, action: open, position: [CO, BTN], hand: "JJ-22, AQs-ATs, KQs, QJs, JTs, T9s, AQo"}
+    play: call
+  - name: defend BB                # ours
+    when: {street: preflop, action: open, position: BB, hand: ["pair and not QQ+", "suited_ace and not AKs", "top 25% and not QQ+ and not AK"]}   # QQ+/AK belong to the value 3-bet
+    play: [call 75%, raise 4x 25%]
+  # --- Facing a 3-bet ---
+  - name: 4bet value IP            # [brady-4bet]: 2.3x in his examples; range is ours
+    when: {street: preflop, action: 3bet, in_position: true, hand: "KK+, AKs"}
+    play: raise 2.3x
+  - name: 4bet value OOP           # [brady-4bet]: 2.5-2.6x in his examples; range is ours
+    when: {street: preflop, action: 3bet, in_position: false, hand: "KK+, AKs"}
+    play: raise 2.5x
+  - name: call 3bet in position    # ours
+    when: {street: preflop, action: 3bet, in_position: true, hand: "QQ-99, AKo, AQs, KQs"}   # AKo: AKs always 4-bets
+    play: call
+  # --- Flop as preflop raiser ---
+  - name: cbet dry heads-up        # ours (frequency unsourced; [tollerene] says c-bet most flops)
+    when: {street: flop, aggressor: hero, action: unopened, players: 2, board: dry}
+    play: [bet 1/3 pot 85%, check]
+  - name: check into a crowd OOP   # [hanson-multiway]: OOP, 4+ callers, check a large part of the range
+    when: {street: flop, aggressor: hero, in_position: false, players: ">= 5", action: unopened}
+    play: [check 75%, bet 1/3 pot]   # 75/25 is ours
+  # --- Value ---
+  - name: value two pair+          # ours
+    when: {street: [flop, turn, river], hand: strong}
+    play: [bet 2/3 pot 80%, call]
+  - name: overpair in 3bet pot     # [polk-overpairs]: ~60% pot on three streets gets the stacks in at 100 bb effective
+    when: {pot_type: 3bet, hand: overpair, action: unopened}
+    play: bet 60% pot
+  - name: medium hands check turn  # our adaptation of [brokos-turn]; the 80/20 mix is ours
+    when: {street: turn, action: unopened, hand: [middle_pair, top_pair_weak_kicker]}
+    play: [check 80%, bet 1/3 pot]
+  # --- Facing a c-bet: pairs and draws continue (folding to every c-bet and later bets is the costly leak) ---
+  - name: pairs and draws call the flop   # ours
+    when: {street: flop, action: bet, hand: [top_pair, middle_pair, overpair, flush_draw, oesd, combo_draw]}
+    play: [call 85%, raise 3x 15%]
+  - name: top pair calls the turn   # ours
+    when: {street: turn, action: bet, hand: [top_pair, overpair, flush_draw, oesd]}
+    play: call
+  # --- Draws ---
+  - name: semibluff strong draws   # ours
+    when: {street: [flop, turn], hand: [flush_draw, oesd, combo_draw], action: unopened}
+    play: [bet 2/3 pot 50%, check]
+  - name: draws call the price     # pot odds (equity here is vs ONE random hand, not their betting range)
     when: {action: bet, hand: draw, equity: "> price"}
     play: call
-  - name: semibluff combo draws
-    when: {street: flop, hand: combo_draw}
-    weight: 3
-    play: [raise 3x 60%, call]
-  - name: vs small bets raise more
+  # --- River ---
+  - name: bluff air sometimes      # ours. [polk-bluff] gives 1 bluff per 2 value for a POT-size
+    #   betting range; our value rule bets 2/3 pot, so this 25% is a starting number, not Polk's ratio.
+    when: {street: river, action: unopened, hand: air}
+    play: [bet 2/3 pot 25%, check]
+  - name: showdown value mostly checks  # [polk-bluff]: don't BLUFF with showdown value (thin value still allowed)
+    when: {street: river, action: unopened, hand: [weak_pair, middle_pair]}
+    play: [check 85%, bet 1/3 pot]
+  # --- Backstops: with no rule matching, the bot plays the odds (calls whenever its equity against
+  #     a random hand beats the price), which pays off tight players. These rules fold the rest. ---
+  # Fold the rest unopened, one complement per seat. The BB checks for free.
+  - name: UTG folds the rest       # ours
+    when: {street: preflop, action: unopened, position: UTG, hand: not top 16%}
+    play: fold
+  - name: HJ folds the rest        # ours
+    when: {street: preflop, action: unopened, position: HJ, hand: not top 20%}
+    play: fold
+  - name: CO folds the rest        # ours
+    when: {street: preflop, action: unopened, position: CO, hand: not top 27%}
+    play: fold
+  - name: BTN folds the rest       # ours
+    when: {street: preflop, action: unopened, position: BTN, hand: not top 41%}
+    play: fold
+  - name: SB folds the rest        # ours
+    when: {street: preflop, action: unopened, position: SB, hand: not top 40%}
+    play: fold
+  # Limped pots: each iso branch gets its exact complement; seats with no iso rule fold
+  # (no overlimping on the odds). Ours.
+  - name: iso limpers HJ/SB        # ours (UTG never faces a limp)
+    when: {street: preflop, action: limped, position: [HJ, SB], hand: top 16%}
+    play: raise 3.5bb +1bb/limper
+  - name: HJ/SB limped rest folds  # ours
+    when: {street: preflop, action: limped, position: [HJ, SB], hand: not top 16%}
+    play: fold
+  - name: CO one limper rest folds # ours
+    when: {street: preflop, action: limped, limpers: 1, position: CO, hand: not top 27%}
+    play: fold
+  - name: BTN one limper rest folds  # ours
+    when: {street: preflop, action: limped, limpers: 1, position: BTN, hand: not top 41%}
+    play: fold
+  - name: late many limpers rest folds  # ours
+    when: {street: preflop, action: limped, limpers: ">= 2", position: [CO, BTN], hand: not top 16%}
+    play: fold
+  # Fold the rest facing an open: exact complements of each seat's continue rows.
+  - name: HJ flats a UTG open      # ours: a starting flat range, to be tuned
+    when: {street: preflop, action: open, position: HJ, villain_position: UTG, hand: "JJ-99, AQo"}
+    play: call
+  - name: UTG folds the rest facing an open   # ours (only the value 3-bet continues; UTG faces an open after limping)
+    when: {street: preflop, action: open, position: UTG, hand: "not QQ+ and not AK"}
+    play: fold
+  - name: HJ folds the rest facing an open    # ours (value 3-bet, and HJ's flat vs UTG, continue)
+    when: {street: preflop, action: open, position: HJ, hand: "not QQ+ and not AK and not JJ-99 and not AQo"}
+    play: fold
+  - name: HJ folds JJ-99/AQo to a non-UTG open  # ours (complement of the HJ flat)
+    when: {street: preflop, action: open, position: HJ, villain_position: [HJ, CO, BTN, SB, BB], hand: "JJ-99, AQo"}
+    play: fold
+  - name: CO/BTN fold the rest facing an open   # ours
+    when: {street: preflop, action: open, position: [CO, BTN], hand: "not QQ+ and not AK and not JJ-22 and not AQs-ATs and not KQs and not QJs and not JTs and not T9s and not AQo"}
+    play: fold
+  - name: SB folds the rest facing an open      # ours
+    when: {street: preflop, action: open, position: SB, hand: "not QQ+ and not AK and not A5s-A2s and not KJs and not QJs"}
+    play: fold
+  - name: BB folds the rest facing an open   # ours: without it, the BB would call on the odds
+    #   with everything outside 'defend BB'.
+    when: {street: preflop, action: open, position: BB, hand: [not pair and not suited_ace and not top 25%]}
+    play: fold
+  - name: IP folds the rest facing a 3bet   # ours (complement of 4bet value IP + call 3bet in position)
+    when: {street: preflop, action: 3bet, in_position: true, hand: "not KK+ and not AK and not QQ-99 and not AQs and not KQs"}
+    play: fold
+  - name: OOP folds the rest facing a 3bet  # ours (complement of 4bet value OOP)
+    when: {street: preflop, action: 3bet, in_position: false, hand: "not KK+ and not AKs"}
+    play: fold
+  # --- Facing a 4-bet / 5-bet+. Without these, every such spot would be played on the odds,
+  #     which calls with almost any hand. Each spot is an exact partition:
+  #     facing a 4bet = {jam QQ+/AK} + {3bettor calls JJ-88} + {others fold JJ-88} + {fold the rest};
+  #     facing a 5bet+ = {all-in KK+/AK} + {fold the rest}. No other base or modifier matches these spots.
+  - name: jam value facing a 4bet          # [danb-squeeze] is for a 100 bb squeezer facing a 4-bet;
+    #   jamming QQ+/AK from every role and depth is our starter choice
+    when: {street: preflop, action: 4bet, hand: "QQ+, AK"}
+    play: allin
+  - name: 3bettor calls a 4bet with JJ-88  # starter choice inspired by [danb-squeeze] (pocket pairs usually call
+    #   as a 100 bb squeezer); the JJ-88 cut and every-3bettor scope are ours
+    when: {street: preflop, action: 4bet, hero_was: 3bettor, hand: "JJ-88"}
+    play: call
+  - name: cold or opener folds JJ-88 to a 4bet  # ours (complement of the rule above)
+    when: {street: preflop, action: 4bet, hero_was: [limper, opener, caller, 4bettor, none], hand: "JJ-88"}
+    play: fold
+  - name: fold the rest facing a 4bet      # starter default inspired by [little-cash] (KQ/AQ can fold to a
+    #   PASSIVE player who suddenly 4-bets); not a universal sourced rule; the
+    #   suited semi-bluff calls in [danb-squeeze] are left out (frequency unsourced)
+    when: {street: preflop, action: 4bet, hand: "not QQ+ and not AK and not JJ-88"}
+    play: fold
+  - name: all-in KK+/AK facing a 5bet+     # ours (unsourced; continues AKo too, though we only 4-bet AKs;
+    #   KK+/AKs is what this book 4-bets for value)
+    when: {street: preflop, action: 5bet, hand: "KK+, AK"}
+    play: allin
+  - name: fold the rest facing a 5bet+     # ours
+    when: {street: preflop, action: 5bet, hand: "not KK+ and not AK"}
+    play: fold
+  - name: no pair no draw folds to a bet   # ours
+    when: {street: [flop, turn, river], action: bet, hand: air}
+    play: fold
+  - name: weak hands fold to big bets   # ours
+    when: {street: [turn, river], action: bet, bet: large, hand: [weak_pair, middle_pair, top_pair_weak_kicker]}
+    play: [fold 70%, call]
+  # --- Adjustments (modifiers) ---
+  - name: respect the betting      # ours: judging the betting is the rules' job; equity is against a random hand
     kind: modifier
-    when: {bet: small}
-    adjust: {raise: x1.5}
-  - name: no bluffs vs stations
+    when: {street: [turn, river], action: raise}
+    adjust: {call: x0.6, raise: x0.5}   # facing a turn/river raise: continue less; fold rescales up
+  - name: cbet folders             # ours (threshold); the exploit itself is standard
+    kind: modifier
+    when: {street: flop, aggressor: hero, villain.fold_to_cbet: "> 60% min 30"}
+    adjust: {bet: x1.5}
+  - name: double barrel good turns # our adaptation of [hanson-turn] (barrel high, disconnected turns); the board test and x1.4 are ours
+    kind: modifier
+    when: {street: turn, aggressor: hero, board: [new_overcard and not connected]}
+    adjust: {bet: x1.4}
+  - name: no bluffs vs stations    # ours
     kind: override
     when: {villain: station, hand: air}
     play: [check, fold]
