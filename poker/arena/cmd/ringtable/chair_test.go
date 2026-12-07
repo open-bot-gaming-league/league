@@ -199,6 +199,32 @@ func TestOwnerTakesAnotherChair(t *testing.T) {
 	}
 }
 
+// The owner moves to chair 3 and, before the next hand seats them there,
+// on to chair 5: chair 3 keeps the bot that sat in it all along (they
+// never sat down there, so nothing of theirs is left to fill), and they
+// sit in chair 5 from the next hand.
+func TestOwnerMovesOnBeforeArriving(t *testing.T) {
+	_, ts, _ := seatServer(t, 40)
+	owner := "github:1"
+	st := toOwnersTurn(t, ts, openPlay(t, ts, owner), owner, 0)
+	bot3 := st.Seats[3].Name
+	st = chairTo(t, ts, st, owner, 3, "me")
+	if !st.Arriving || *st.You != 3 {
+		t.Fatalf("after moving to chair 3: arriving %v, you %d", st.Arriving, *st.You)
+	}
+	st = chairTo(t, ts, st, owner, 5, "me")
+	if !st.Arriving || *st.You != 5 || st.Seats[3].Name != bot3 {
+		t.Fatalf("after moving on to chair 5: arriving %v, you %d, chair 3 %q", st.Arriving, *st.You, st.Seats[3].Name)
+	}
+	st = toOwnersTurn(t, ts, st, owner, 5)
+	if st.Seats[5].Name != "You" || st.Seats[3].Name != bot3 {
+		t.Fatalf("hand %d: chair 5 %q, chair 3 %q (was %q)", st.Hand, st.Seats[5].Name, st.Seats[3].Name, bot3)
+	}
+	if n := st.Seats[0].Name; n == "You" || !slices.Contains(poolNames(), strings.TrimRight(n, " 0123456789")) {
+		t.Fatalf("the owner's first chair in hand %d: %q", st.Hand, n)
+	}
+}
+
 // Standing up and sitting back down in the same hand: nothing changes at
 // the next hand. After a bot has sat down there, sitting back down takes
 // the chair from the next hand.

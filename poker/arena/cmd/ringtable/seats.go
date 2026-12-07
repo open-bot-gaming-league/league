@@ -240,8 +240,9 @@ func (s *server) toBot(tb *table, c int, name string, named bool) error {
 // toMe sits the owner in chair c from the next hand. Owner and an agent
 // sharing their chair: the agent leaves. The chair they sat in before, if
 // another, goes to a bot from the pool, which is made first: if it can't
-// start, nothing changes. Their own chair, left this hand: they sit back
-// down at once.
+// start, nothing changes. A chair they were still arriving in (not sat
+// down in yet) keeps the sitter it has. Their own chair, left this hand:
+// they sit back down at once.
 func (s *server) toMe(tb *table, c int) error {
 	switch {
 	case c == tb.you && !tb.stood:
@@ -254,11 +255,19 @@ func (s *server) toMe(tb *table, c int) error {
 		tb.me.Bot.(*person).gone, tb.stood = false, false
 		return tb.queue(c, nil)
 	}
-	// A bot for the chair they leave: none for an owner who was watching, in no chair.
-	var back *player
-	if tb.you >= 0 && !tb.stood {
-		var err error
-		if back, err = tb.seat(tb.pool[session.Draw(tb.seed^0x5ea7, tb.swapped, len(tb.pool))]); err != nil {
+	// The chair they leave. One they had not sat down in yet (arriving)
+	// keeps the sitter it has: they only leave the queue. One they sat in
+	// goes to a bot from the pool. An owner who was watching, in no chair,
+	// leaves none.
+	switch {
+	case tb.you >= 0 && !tb.stood && tb.t.Seated(tb.you).Player != tb.me:
+		s.leave(tb, tb.you)
+		if err := tb.queue(tb.you, nil); err != nil {
+			return err
+		}
+	case tb.you >= 0 && !tb.stood:
+		back, err := tb.seat(tb.pool[session.Draw(tb.seed^0x5ea7, tb.swapped, len(tb.pool))])
+		if err != nil {
 			return err
 		}
 		tb.swapped++
