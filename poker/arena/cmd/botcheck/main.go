@@ -16,10 +16,16 @@
 // table against them with its data (-data, a folder; none if not given)
 // (session.Measure), and a second line says the most memory it used,
 // "memory <bytes>", or why it has no measurement, "memory unmeasured:
-// <why>".
+// <why>". A bot whose constructor returns an error there (such as a
+// rules bot whose rule file does not parse) cannot be submitted: exit 1,
+// with "it would not start: " and the bot's own error, every line of it,
+// on standard error. A fault (out of memory, a trap) is never a refusal.
+// Only a six-seat bot that is measured gets this check (not a heads-up
+// one, nor one whose data is not staged).
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -63,8 +69,8 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	fmt.Printf("abi %d\n", v)
 	if len(house) == 0 {
+		fmt.Printf("abi %d\n", v)
 		return
 	}
 	var mods []*session.Module
@@ -82,9 +88,14 @@ func main() {
 		mods = append(mods, m)
 	}
 	line, err := measure(p, v, *data, mods)
-	if err != nil {
+	var refused *session.Refused
+	switch {
+	case errors.As(err, &refused):
+		fmt.Fprintln(os.Stderr, refused)
+		os.Exit(1)
+	case err != nil:
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
-	fmt.Println(line)
+	fmt.Printf("abi %d\n%s\n", v, line)
 }

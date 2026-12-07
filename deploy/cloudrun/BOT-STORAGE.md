@@ -123,7 +123,16 @@ bot with more than 128 MiB of data is not run; one that needs more than
 512 MiB, or stops, or whose measurement fails or times out, is filed with
 `memory_unmeasured` and why, and its sessions reserve the whole 2 GiB. Each
 outcome is logged (`bot memory measured`, `bot memory unmeasured`), so a
-log filter counts the bots that fell back to the default.
+log filter counts the bots that fell back to the default. A bot whose
+constructor returns an error there (such as a rules bot whose rule file
+does not parse) gets no version: the submission is rejected, each line
+of the bot's error a problem (logged `refused, it would not start`). A
+fault there (out of memory, a trap) is never a refusal. A bot that
+catches a failed allocation under the check's 512 MiB and returns it as
+an error is refused, though it might start with a seat's 2 GiB; it is
+not started again with 2 GiB, which inside this job's own 2 GiB could
+end the job. Bots that are not measured (heads-up, or over the data
+cap) are not started at the check, so this does not reach them.
 
 In a measured stress case the measurement fit the job's 2 GiB with about
 0.4 GB to spare: a 63 MB module (the cap is 64 MB) of generated code,

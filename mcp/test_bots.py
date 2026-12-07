@@ -124,6 +124,22 @@ async def test_a_version_too_big_to_measure_or_that_the_league_could_not_measure
 
 
 @pytest.mark.asyncio
+async def test_a_bot_that_would_not_start_at_the_measurement_is_rejected_with_its_reasons(tmp_path):
+    """A module the load-time check passes but that would not start where it
+    is measured (its constructor's error: a rule file with mistakes) gets no
+    version: the submission is rejected, each line of the reason a problem."""
+    def refuse(wasm, folder):
+        raise bots_module.BotRefused("it would not start: book.yaml:3:22: rule \"open\": bad position\nbook.yaml:4:11: rule \"open\": bad row")
+
+    store = MemoryStore()
+    bots = Bots(store, LocalFiles(str(tmp_path / "bots"), "http://league.test"), lambda wasm: 2, Limits(per_hour=0), measure=refuse)
+    with pytest.raises(Refused) as refused:
+        await submit(bots, ALICE)
+    assert refused.value.problems == ['it would not start: book.yaml:3:22: rule "open": bad position', 'book.yaml:4:11: rule "open": bad row']
+    assert (await bots.list(ALICE))["bots"] == []
+
+
+@pytest.mark.asyncio
 async def test_a_submission_becomes_a_version_and_its_files_are_kept_by_sha256(env):
     bots, _ = env
     data = {"tables/a.bin": b"alpha" * 7, "b.bin": b"beta"}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -85,7 +86,8 @@ func TestMeasureLine(t *testing.T) {
 
 // The SDK's rules bot, built the way a coach builds it (its rule file
 // embedded, -tags obgl_ring), passes as a ring bot and is measured
-// against house bots: the path every submitted bot takes.
+// against house bots: the path every submitted bot takes. One whose rule
+// file has mistakes is refused, naming them.
 func TestRulesBot(t *testing.T) {
 	wasm, err := arena.Build("../../../engine/sdk/rules/example", "-tags", "obgl_ring")
 	if err != nil {
@@ -109,6 +111,28 @@ func TestRulesBot(t *testing.T) {
 		t.Fatalf("the rules bot: %q, %v; want a measured peak", line, err)
 	}
 	t.Logf("the rules bot: %d bytes of wasm, %s", len(wasm), line)
+
+	// One whose rule file does not parse passes the load-time check but
+	// will not start: refused, with every problem and its line.
+	if wasm, err = arena.Build("../../../engine/sdk/rules/testdata/badbook", "-tags", "obgl_ring"); err != nil {
+		t.Fatal(err)
+	}
+	if p, v, err = check(wasm); err != nil {
+		t.Fatalf("the bad book: %v at the load-time check", err)
+	}
+	line, err = measure(p, v, "", house)
+	var refused *session.Refused
+	if !errors.As(err, &refused) || line != "" {
+		t.Fatalf("the bad book: %q, %v; want refused", line, err)
+	}
+	want := []string{
+		`it would not start: book.yaml:3:22: rule "open": position: "BUTTON" is not a word for it`,
+		`book.yaml:4:11: rule "open": row "limp": "limp" is not an action`,
+	}
+	got := strings.Split(err.Error(), "\n")
+	if len(got) != len(want) || !strings.HasPrefix(got[0], want[0]) || !strings.HasPrefix(got[1], want[1]) {
+		t.Errorf("the bad book's refusal:\n%v\nwant lines starting\n%s", err, strings.Join(want, "\n"))
+	}
 }
 
 // guest is a module with every export the ABI asks for, whose obgl_abi

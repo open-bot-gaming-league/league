@@ -36,6 +36,15 @@ below); making it beat all three is a good first goal. Measure every
 change against your previous version (below), and against the house bots
 if you have their files.
 
+## Or write rules instead of code
+
+`sdk/rules` is a bot that plays from a rule file: readable rules like
+"UTG, unopened, top 16% of hands: raise to 2.25bb", each a mix of
+actions, that combine by weight, with a trace of every decision saying
+which rules made it. `sdk/rules/example` is a rules bot ready to build
+and submit at a six-seat table; its rules are in `book.yaml`.
+[rules/README.md](rules/README.md) has the file format.
+
 ## First: fork a starter bot, add one rule, measure it
 
 The loop you will repeat: take a bot, change one thing, and `Match` the new
@@ -286,7 +295,10 @@ a session the bot gets about that peak, with headroom, up to 2 GiB; a
 bot that grows past what it gets there runs out of memory. A
 bot the check could not measure (it used more than 512 MiB there, it has
 more than 128 MiB of data, or it stopped) gets the whole 2 GiB, and its
-version says why (`memory_unmeasured`). Your bot stays an
+version says why (`memory_unmeasured`). A six-seat bot whose start
+function (the one given to `wasmbot.Register`) returns an error there is
+refused, with that error as the reason; running out of memory is not a
+refusal, but an error your bot returns for a failed allocation is. Your bot stays an
 `sdk.Bot`; one init function, in a file built only for wasm, registers it
 with `wasmbot`, as `example/wasm.go` does:
 

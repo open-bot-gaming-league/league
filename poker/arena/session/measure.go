@@ -26,8 +26,13 @@ const (
 // limits but for its memory, held to MeasureLimit. It returns the bot's
 // peak memory, or, as why, the reason it has none: it faulted (out of the
 // limit's memory, or anything else, which leaves its peak a lower bound).
-// err is the measurement's own failure: no house bot, the data or a house
-// bot that would not load.
+// A bot whose constructor returned an error (with its data there) is a
+// *Refused error: it says it cannot play. A fault (out of memory, a trap,
+// ...) is never a refusal: it is a reason the bot has no measurement. A
+// bot that catches a failed allocation under MeasureLimit and returns it
+// as an error is refused too, with that error as the reason. Any other err is
+// the measurement's own failure: no house bot, the data or a house bot
+// that would not load.
 func Measure(p *arena.Program, dataDir string, house []*Module) (peak uint64, why string, err error) {
 	if len(house) == 0 {
 		return 0, "", fmt.Errorf("session: no house bots to measure against")
@@ -41,6 +46,10 @@ func Measure(p *arena.Program, dataDir string, house []*Module) (peak uint64, wh
 	bot, err := SeatWithin(p, data, MeasureLimit)
 	if err != nil {
 		return 0, "", err
+	}
+	if f := bot.Report().Fault; f != nil && f.Kind == arena.FaultStart {
+		bot.Close()
+		return 0, "", &Refused{Reason: f.Detail}
 	}
 	players := []sdk.Bot{bot}
 	// Every bot started is closed: a defender as it stands up (Retire),
@@ -88,3 +97,9 @@ func Measure(p *arena.Program, dataDir string, house []*Module) (peak uint64, wh
 	}
 	return r.MemoryBytes, "", nil
 }
+
+// Refused is Measure's answer for a bot that said it cannot play: its
+// constructor returned Reason as an error when it started.
+type Refused struct{ Reason string }
+
+func (r *Refused) Error() string { return "it would not start: " + r.Reason }

@@ -1,0 +1,4 @@
+rules:
+  - name: open
+    when: {position: BUTTON}
+    play: limp

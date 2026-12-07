@@ -118,11 +118,17 @@ HEADS_UP_NOTE = ("a heads-up bot: it plays ranked heads-up tables, but not sessi
 
 # The memory measurement: a module and its data's folder (None: no data)
 # -> the most memory it used at the check's table (bytes), or why it has
-# no measurement (str).
+# no measurement (str); BotRefused for a module that would not start.
 Measure = Callable[[bytes, "str | None"], "int | str"]
 # A bot whose data is larger than this is not measured: its data is staged
 # on the checker's disk, which on Cloud Run is memory.
 MEASURE_DATA_MAX = 128 << 20
+
+
+class BotRefused(Exception):
+    """A module that passed the load-time check but cannot be seated: it
+    would not start (botcheck's measurement, exit 1). args[0] is botcheck's
+    reason, every line of it."""
 
 
 class GoBotCheck:
@@ -140,13 +146,15 @@ class GoBotCheck:
     def measure(self, wasm: bytes, data: str | None) -> int | str:
         """The module's memory at botcheck's table against the house bots,
         with its data (a folder): its peak in bytes, or why it has none.
-        RuntimeError if botcheck could not measure (a module it refuses
-        included: measure only a checked one)."""
+        BotRefused if the module would not start there; RuntimeError if
+        botcheck could not measure."""
         if not self.house:
             raise RuntimeError("no house bots to measure against")
         args = [self.command] + [a for spec in self.house for a in ("-house", spec)]
         args += (["-native", self.native] if self.native else []) + (["-data", data] if data else []) + ["-"]
         done = subprocess.run(args, input=wasm, capture_output=True, timeout=self.timeout)
+        if done.returncode == 1 and done.stderr.strip():
+            raise BotRefused(done.stderr.decode(errors="replace").strip())
         lines = done.stdout.decode(errors="replace").splitlines()
         said = re.fullmatch(r"memory (\d+)|memory unmeasured: (.+)", lines[1]) if done.returncode == 0 and len(lines) == 2 else None
         if said is None:
@@ -452,6 +460,9 @@ class Bots:
             await self.reject(sid, sub, problems)
             return
         memory = await anyio.to_thread.run_sync(lambda: self._memory(account, sid, sub))
+        if "refused" in memory:
+            await self.reject(sid, sub, memory["refused"])
+            return
         keys = [("account-bots", account), ("bot-submissions", sid), FINALIZE_QUEUE]
         if self.ranked is not None:
             keys += self.ranked.filing(account, sid)
@@ -656,7 +667,8 @@ class Bots:
         """A checked submission's memory, for its version: {"memory_bytes":
         its peak at the check's table}, or {"memory_unmeasured": why not}
         (each logged, so how often bots go unmeasured can be counted); {}
-        where versions are not measured. Its files are the account's by now:
+        where versions are not measured; {"refused": problems} for a bot
+        that would not start, which gets no version. Its files are the account's by now:
         the module is read from there, and its data staged in a folder."""
         if self.measure is None:
             return {}
@@ -676,6 +688,9 @@ class Bots:
                             for piece in self.files.read(bot_key(account, f["sha256"])):
                                 out.write(piece)
                     why = self.measure(module, folder if data else None)
+            except BotRefused as refused:
+                log.info("submission %s: refused, it would not start", sid)
+                return {"refused": str(refused).splitlines()}
             except subprocess.TimeoutExpired:
                 log.warning("submission %s: its memory measurement timed out", sid)
                 why = "its measurement timed out"

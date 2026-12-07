@@ -18,7 +18,7 @@ import httpx2
 import pytest
 
 from bot_files import LocalFiles
-from bots import Bots, GoBotCheck, Limits
+from bots import BotRefused, Bots, GoBotCheck, Limits
 from conftest import USER_A, USER_B
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -61,7 +61,8 @@ def test_botcheck_says_the_abi_version(tools, wasm):
 def test_botcheck_measures_a_ring_bot_against_the_house_bots(tools, wasm, tmp_path):
     """With house bots, botcheck measures a six-seat bot's memory at a table
     against them, with its data (here the rules engine with an animal's,
-    and the SDK example with none); a heads-up bot has no measurement."""
+    and the SDK example with none); a heads-up bot has no measurement; a
+    bot that would not start is refused."""
     def ring(pkg, cwd):
         out = tmp_path / (pkg.rsplit("/", 1)[1] + ".wasm")
         built = subprocess.run(["go", "build", "-buildmode=c-shared", "-tags", "obgl_ring", "-o", str(out), pkg], cwd=cwd,
@@ -77,6 +78,12 @@ def test_botcheck_measures_a_ring_bot_against_the_house_bots(tools, wasm, tmp_pa
     assert check.measure(wasm, None).startswith("a heads-up bot")
     with pytest.raises(RuntimeError, match="no house"):
         GoBotCheck(tools["botcheck"]).measure(example.read_bytes(), None)
+    # A rules bot whose rule file does not parse passes the load-time check
+    # but would not start: refused, with the file's mistakes and their lines.
+    bad = ring("./sdk/rules/testdata/badbook", ENGINE)
+    assert GoBotCheck(tools["botcheck"])(bad.read_bytes()) == 2
+    with pytest.raises(BotRefused, match=r'(?s)^it would not start: book\.yaml:3:22: .*\nbook\.yaml:4:11: '):
+        check.measure(bad.read_bytes(), None)
 
 
 def _league(bot_site, tools, tmp_path, per_hour):
