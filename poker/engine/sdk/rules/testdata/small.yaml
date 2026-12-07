@@ -1,0 +1,46 @@
+# A small book for tests: the shapes a coach writes.
+labels:
+  station: {vpip: "> 40% min 20"}
+  nit: {vpip: "< 15% min 20"}
+settings:
+  equity_samples: 300
+rules:
+  - name: open UTG
+    when: {street: preflop, position: UTG, action: unopened, hand: top 16%}
+    play: raise 2.25bb
+  - name: open late
+    when: {street: preflop, position: [CO, BTN], action: unopened, hand: top 40%}
+    play: [raise 2.5bb 90%, raise 3bb]
+  - name: fold the rest unopened
+    when: {street: preflop, action: unopened, hand: not top 40%}
+    play: fold
+  - name: iso limpers
+    when: {street: preflop, action: limped, hand: "77+, ATs+, KQs, AJo+"}
+    play: raise 3bb +1bb/limper
+  - name: 3bet value
+    when: {street: preflop, action: open, hand: "QQ+, AK"}
+    play: raise 3x
+  - name: defend BB
+    when: {street: preflop, action: open, position: BB, hand: [pair, suited_ace, suited_connector, top 30%]}
+    play: [call 80%, raise 3x 20%]
+  - name: cbet dry
+    when: {street: flop, aggressor: hero, action: unopened, board: dry}
+    play: [bet 1/3 pot 80%, check]
+  - name: value top pair+
+    when: {street: [flop, turn, river], hand: [top_pair_top_kicker, top_pair_good_kicker, overpair, strong]}
+    play: [bet 2/3 pot 70%, call]
+  - name: draws call the price
+    when: {action: bet, hand: draw, equity: "> price"}
+    play: call
+  - name: semibluff combo draws
+    when: {street: flop, hand: combo_draw}
+    weight: 3
+    play: [raise 3x 60%, call]
+  - name: vs small bets raise more
+    kind: modifier
+    when: {bet: small}
+    adjust: {raise: x1.5}
+  - name: no bluffs vs stations
+    kind: override
+    when: {villain: station, hand: air}
+    play: [check, fold]
