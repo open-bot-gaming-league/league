@@ -31,6 +31,7 @@ import anyio.to_thread
 RUN_API = "https://run.googleapis.com/v2"
 SCOPE = "https://www.googleapis.com/auth/cloud-platform"
 JOB_NAME = re.compile(r"projects/[^/\s]+/locations/[^/\s]+/jobs/[^/\s]+")
+PARENT = re.compile(r"projects/[^/\s]+/locations/[^/\s]+")
 
 
 class JobStarter(Protocol):
@@ -40,15 +41,19 @@ class JobStarter(Protocol):
         ...
 
 
-class CloudRunJob:
-    """A Cloud Run job, started with the Run Admin API's jobs.run, as this
-    process's own account (Application Default Credentials). `session` is
-    an authorized requests session; by default one made on first use."""
+class _RunApi:
+    """Calls to the Run Admin API as this process's own account
+    (Application Default Credentials). `session` is an authorized requests
+    session; by default one made on first use."""
 
-    def __init__(self, name: str, session: Any = None, timeout: float = 10) -> None:
-        if not JOB_NAME.fullmatch(name):
-            raise ValueError(f"a Cloud Run job's name is projects/<project>/locations/<region>/jobs/<name>, got {name!r}")
-        self.name, self.timeout, self._session = name, timeout, session
+    def __init__(self, session: Any = None, timeout: float = 10) -> None:
+        self.timeout, self._session = timeout, session
+
+    def _call(self, method: str, path: str, body: dict | None = None) -> dict:
+        r = self._authorized().request(method, f"{RUN_API}/{path}", json=body, timeout=self.timeout)
+        if not 200 <= r.status_code < 300:
+            raise RunApiError(r.status_code, f"{method} {path}: HTTP {r.status_code}: {r.text[:500]}")
+        return r.json()
 
     def _authorized(self):
         if self._session is None:
@@ -59,11 +64,74 @@ class CloudRunJob:
             self._session = AuthorizedSession(credentials)
         return self._session
 
+class RunApiError(RuntimeError):
+    """The Run Admin API answered with an error status. refused: one that
+    says the call was not carried out (REFUSED); any other (a 5xx, 408,
+    429) leaves it unknown whether it was."""
+
+    def __init__(self, status: int, text: str) -> None:
+        super().__init__(text)
+        self.status = status
+
+    @property
+    def refused(self) -> bool:
+        return self.status in REFUSED
+
+
+# Statuses that say the call was refused before anything was done: a bad
+# request, no credentials or permission, no such job, a conflict, a failed
+# precondition.
+REFUSED = frozenset({400, 401, 403, 404, 409, 412})
+
+
+class CloudRunJob(_RunApi):
+    """A Cloud Run job, started with the Run Admin API's jobs.run."""
+
+    def __init__(self, name: str, session: Any = None, timeout: float = 10) -> None:
+        if not JOB_NAME.fullmatch(name):
+            raise ValueError(f"a Cloud Run job's name is projects/<project>/locations/<region>/jobs/<name>, got {name!r}")
+        super().__init__(session, timeout)
+        self.name = name
+
     def start(self) -> str:
-        r = self._authorized().post(f"{RUN_API}/{self.name}:run", json={}, timeout=self.timeout)
-        if not 200 <= r.status_code < 300:
-            raise RuntimeError(f"jobs.run {self.name}: HTTP {r.status_code}: {r.text[:500]}")
-        return r.json().get("name", self.name)  # the execution's long-running operation
+        try:
+            op = self._call("POST", f"{self.name}:run", {})
+        except RunApiError as e:
+            raise RuntimeError(f"jobs.run {self.name}: {e}") from None
+        return op.get("name", self.name)  # the execution's long-running operation
+
+
+class CloudRunWaves(_RunApi):
+    """The session's wave jobs in one project and region (session_jobs.py:
+    one job per size class, named by job_name): run one with overrides,
+    read an execution, cancel one. Running needs run.jobs.runWithOverrides
+    on the jobs; reading and cancelling, run.executions.get and
+    run.executions.cancel."""
+
+    def __init__(self, parent: str, session: Any = None, timeout: float = 10) -> None:
+        if not PARENT.fullmatch(parent):
+            raise ValueError(f"the wave jobs' place is projects/<project>/locations/<region>, got {parent!r}")
+        super().__init__(session, timeout)
+        self.parent = parent
+
+    def run(self, job: str, env: Mapping[str, str], tasks: int, timeout_s: int) -> str | None:
+        """Start one execution of `job` with `env` merged into its own,
+        `tasks` tasks and a task timeout of timeout_s: the execution's
+        name (from the operation's metadata), or None if the answer does
+        not give it. Raises RunApiError if the API refused it, anything
+        else if there was no answer."""
+        op = self._call("POST", f"{self.parent}/jobs/{job}:run", {"overrides": {
+            "containerOverrides": [{"env": [{"name": k, "value": v} for k, v in env.items()]}],
+            "taskCount": tasks, "timeout": f"{int(timeout_s)}s"}})
+        name = (op.get("metadata") or {}).get("name")
+        return name if isinstance(name, str) and name.startswith(f"{self.parent}/jobs/{job}/executions/") else None
+
+    def execution(self, name: str) -> dict:
+        """The execution (run.googleapis.com/v2 Execution)."""
+        return self._call("GET", name)
+
+    def cancel(self, name: str) -> None:
+        self._call("POST", f"{name}:cancel", {})
 
 
 def starter_from_env(env: Mapping[str, str], var: str) -> JobStarter | None:

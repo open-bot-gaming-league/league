@@ -4,6 +4,7 @@ play at a fixed rate, and report every second)."""
 
 from __future__ import annotations
 
+import dataclasses
 import math
 
 import pytest
@@ -199,3 +200,13 @@ def test_a_session_whose_tables_never_come_up_stops_as_start_failed():
         if d.stop is not None or now > 1000:
             break
     assert d.stop == "start_failed" and now <= ss.START_LOST_AFTER + 5.0
+
+
+def test_a_wave_whose_execution_ended_counts_none_of_its_tables():
+    # Refused by the API, or over: its tables neither come up nor play on.
+    f = Field(ss.GIB // 2, 0, 210)
+    first = dataclasses.replace(ss.first_wave(f, 0.0), ended=0.0)
+    d = ss.step(Snapshot(5.0, None, (first,), {}), f, first.tables)
+    assert d.stop == "start_failed"
+    playing = {n: Table(hands=100, rate=10.0, playing=True, heard=19.0) for n in first.numbers()}
+    assert ss._alive(Snapshot(20.0, 1.0, (first,), playing)) == []

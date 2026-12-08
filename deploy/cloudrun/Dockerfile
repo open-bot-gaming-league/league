@@ -114,6 +114,9 @@ COPY mcp/session_dir.py mcp/session_web.py mcp/session_store.py mcp/session_open
 # imports session_sweep.py for the open-sessions record the sweep reads,
 # and credits.py for the balance a session is paid from.
 COPY mcp/session_queue.py mcp/session_sweep.py mcp/credits.py ./mcp/
+# Open sessions run in waves (OBGL_SESSION_RUN_BUCKET): the scheduler and
+# its steps (session_run.py), and the wave jobs' names (session_jobs.py).
+COPY mcp/session_run.py mcp/session_scheduler.py mcp/session_jobs.py ./mcp/
 # Starting a session (mcp/session_start.py), and the house pool it draws
 # the defenders from: paths in it are relative to /app.
 COPY mcp/session_start.py ./mcp/

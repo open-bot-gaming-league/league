@@ -98,24 +98,45 @@ acked is delivered again by Pub/Sub), and a 900 s task timeout. It needs:
    Copy each file there for each new image. The names are content
    shas, so a file already there is the same file.
 
-## The wave jobs
+## Open sessions, run in waves
 
-Each size class has its own job; a wave of a session's tables is one
-execution of one class's job, stopped by a marker in the run bucket.
-Sessions in this version are played by the session job above. Each
-class's job is the same but for its vCPU and memory; write them all with
+With `OBGL_SESSION_RUN_BUCKET` and `OBGL_SESSION_WAVES` set (on both the
+web server and the worker), sessions are open ones: the scheduler
+(`mcp/session_scheduler.py`) decides how many tables each plays, and the
+tables run in waves, each one execution of one size class's job
+(`mcp/session_run.py`). `OBGL_SESSION_PLANS_TOPIC`, `OBGL_SESSION_MEMORY`
+and `OBGL_SESSION_JOB` are then not set, and the session job above is not
+used. Each class's job is the same but for its vCPU and memory; write
+them all with
 
     python mcp/session_jobs.py --image IMAGE --project PROJECT [--bucket BUCKET] --out DIR
 
 and `gcloud run jobs replace DIR/obgl-session-<class>.yaml` for each.
 They need:
 
-- the account `obgl-session` as above, and `roles/storage.objectViewer` on
-  the run bucket (default `<project>-session-run`), to read each
-  session's `request.json`, `secret` and `stop`;
-- no `parallelism` (an execution can't override it): a wave's tasks all
-  run at once;
-- no retries: a task that dies has its tables replaced under new numbers.
+1. **The run bucket** (`OBGL_SESSION_RUN_BUCKET`, default name
+   `<project>-session-run`): uniform access, soft delete off, a lifecycle
+   rule deleting each object a day after it is made; nothing in the code
+   deletes from it. Per session: `sessions/<id>/request.json` and
+   `sessions/<id>/secret` (written by the web server) and
+   `sessions/<id>/stop` (written by the worker).
+2. **The jobs' account** `obgl-session`: `roles/storage.objectViewer` on the
+   run bucket, besides its roles above (the bots' bucket, publisher on
+   `session-records`). No `parallelism` on the jobs (an execution can't
+   override it), so a wave's tasks all run at once; no retries (a task
+   that dies has its tables replaced under new numbers).
+3. **The web server** (it files each session and starts its first wave)
+   and **the worker** (it steps each session on its tables' records, and
+   starts, stops and cancels waves): `OBGL_SESSION_RUN_BUCKET`,
+   `OBGL_SESSION_WAVES=projects/<p>/locations/<r>`; each account
+   `roles/storage.objectCreator` on the run bucket, and, on each class's
+   job, `run.jobs.runWithOverrides`, `run.executions.get` and
+   `run.executions.cancel`.
+4. **The sweep** (`POST /sweep`, as above) takes a step for each open
+   session each time it runs, so call it every minute or two: a session
+   whose tables never send anything is stopped by it, and one whose last
+   wave ended with tables not complete is closed by it once their last
+   messages could have arrived (`session_open.DELIVERY_GRACE`).
 
 A wave's execution sets `OBGL_SESSION_ID`, `OBGL_SESSION_FIRST`,
 `OBGL_SESSION_TABLES`, `OBGL_SESSION_PER_TASK` and `OBGL_SESSION_DEADLINE`

@@ -31,8 +31,8 @@ how many tables a session plays (session.Tables). A bot without one
 reserves the whole seat limit, so a pool with no peaks fits no table in
 the job, and every session is refused.
 
-The env (session_starter_from_env): OBGL_SESSION_PLANS_TOPIC turns it on
-(session_queue.queue_from_env), and then the bots must be in a bucket
+The env (session_starter_from_env): OBGL_SESSION_PLANS_TOPIC or
+OBGL_SESSION_RUN_BUCKET turns it on (session_queue.queue_from_env), and then the bots must be in a bucket
 (OBGL_BOT_STORE=gcs:<bucket>) and OBGL_SESSION_POOL must name the pool.
 """
 
@@ -139,11 +139,11 @@ def session_starter_from_env(env: Mapping[str, str], queue: SessionQueue | None,
         return None
     kind, _, bucket = env.get("OBGL_BOT_STORE", "").partition(":")
     if bots is None or kind != "gcs" or not bucket:
-        raise ValueError("OBGL_SESSION_PLANS_TOPIC needs the bots in a bucket (OBGL_BOT_STORE=gcs:<bucket>): "
+        raise ValueError("queued sessions need the bots in a bucket (OBGL_BOT_STORE=gcs:<bucket>): "
                          "the session job fetches them from there")
     pool_file = env.get("OBGL_SESSION_POOL", "")
     if not pool_file:
-        raise ValueError("OBGL_SESSION_PLANS_TOPIC is set but OBGL_SESSION_POOL is not: no house bots to play")
+        raise ValueError("sessions are queued but OBGL_SESSION_POOL is not set: no house bots to play")
     return SessionStarter(queue, bots, bucket, load_pool(pool_file, bucket))
 
 

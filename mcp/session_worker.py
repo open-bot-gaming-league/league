@@ -58,7 +58,9 @@ import anyio.to_thread
 
 from oauth.store import AuthStore
 from session_blobs import Blobs, Differs, chunk_name
+import credits
 import session_open
+import session_run
 from session_dir import Boards
 from session_wire import KINDS, VERSION, verify
 
@@ -140,10 +142,11 @@ def _moved(sid: str, progress: Mapping[str, Any] | None, docs: Mapping[int, Mapp
 
 
 class Validator:
-    def __init__(self, store: AuthStore, blobs: Blobs, clock: Callable[[], float] = time.time) -> None:
+    def __init__(self, store: AuthStore, blobs: Blobs, clock: Callable[[], float] = time.time, runner: Any = None) -> None:
         self.store = store
         self.blobs = blobs
         self.clock = clock
+        self.runner = runner  # session_run.Runner: an open session's step, on its tables' messages
 
     async def handle(self, attrs: Mapping[str, Any], body: bytes) -> Outcome:
         try:
@@ -161,8 +164,14 @@ class Validator:
                      "its result" if outcome.note == AFTER_RESULT else "it was given up",
                      attrs.get("session"), attrs.get("attempt"), attrs.get("started"))
         if outcome.status in ("filed", "again") and attrs.get("kind") in ("record", "hands"):
-            await self.close(str(attrs["session"]))  # a redelivery too: its first delivery may have died here
+            await self.tick(str(attrs["session"]))  # a redelivery too: its first delivery may have died here
         return outcome
+
+    async def tick(self, sid: str) -> None:
+        """An open session's step (a no-op for any other), then close()."""
+        if self.runner is not None:
+            await self.runner.step(sid)
+        await self.close(sid)
 
     async def _handle(self, a: dict[str, str], body: bytes) -> Outcome:
         if a.get("v") != VERSION:
@@ -339,6 +348,9 @@ class Validator:
         if ended is None:
             return
         merged, lost = ended
+        if not merged:
+            await self._close_unplayed(sid, progress, docs)
+            return
         part = {t: docs[t] for t in merged}
         comp = session_open.put_in(index, part)
         cursors = {str(t): d["chunks"]["next"] for t, d in part.items()}
@@ -346,19 +358,53 @@ class Validator:
         result = session_open.merge(sid, index["plan_sha"], [d["record"] for d in part.values()])
         if lost:
             result["lost"] = lost
-        keys = [ix_key] + [session_open.table_key(sid, t) for t in session_open.numbers(progress)]
+        p_key = (session_open.PROGRESS, sid)
+        keys = [ix_key, p_key] + [session_open.table_key(sid, t) for t in session_open.numbers(progress)]
         moved = _moved(sid, progress, docs)
         now = self.clock()
 
         def change(got):
             ix = got[ix_key]
-            if ix is None or ix.get("result") is not None or ix.get("state") == "failed":
+            if ix is None or ix.get("result") is not None or ix.get("state") == "failed" or got[p_key] is None:
                 return None
             if moved(got):
-                return None  # a table moved, or one came up: the next message closes it
-            return {ix_key: {**ix, "stats": stats, "result": result, "state": "done", "updated": now}}
+                return None  # a table moved, or one came up: the next message or sweep closes it
+            return {ix_key: {**ix, "stats": stats, "result": result, "state": "done", "updated": now},
+                    p_key: {**got[p_key], "closed": now}}
 
-        await self.store.transact(keys, change)
+        filed = await self.store.transact(keys, change)
+        if filed:
+            await self.store.delete(SECRETS, sid)  # nothing more of it is taken
+
+    async def _close_unplayed(self, sid: str, progress: dict, docs: Mapping[int, Mapping[str, Any]]) -> None:
+        """An open session that stopped with no table played (its waves
+        never came up): failed, with no result, and its owner's price
+        given back, in one write; its secret then deleted."""
+        ix_key, p_key = (SESSIONS, sid), (session_open.PROGRESS, sid)
+        index = await self.store.get(*ix_key)
+        if index is None:
+            return
+        c_key = (credits.KIND, index["owner"])
+        t_keys = [session_open.table_key(sid, t) for t in session_open.numbers(progress)]
+        moved = _moved(sid, progress, docs)
+        now = self.clock()
+
+        def change(got):
+            ix = got[ix_key]
+            if ix is None or ix.get("result") is not None or ix.get("state") == "failed" or got[p_key] is None:
+                return None
+            if moved(got):
+                return None  # a table came up meanwhile: the next message or sweep closes it
+            out = {ix_key: {**ix, "state": "failed", "updated": now}, p_key: {**got[p_key], "closed": now}}
+            back = credits.refunded(got[c_key])
+            if back is not None:  # else the balance was deleted (the account is going): no refund
+                out[ix_key]["refunded"] = credits.PRICE
+                out[c_key] = back
+            return out
+
+        if await self.store.transact([ix_key, p_key, c_key] + t_keys, change):
+            log.warning("session %s stopped with no table played (%s); its price given back", sid, progress.get("stop"))
+            await self.store.delete(SECRETS, sid)
 
     async def fail(self, sid: str, quiet_since: float | None = None) -> bool | Literal["finished"] | None:
         """The session's run is given up (its plan dead-lettered, or the
@@ -381,6 +427,8 @@ class Validator:
                 return False
             if index.get("result") is not None:
                 return "finished"  # a result came after all: nothing given up
+            if session_open.is_open(index):
+                return await self._fail_open(sid, index)
             if not quiet(index):
                 return None  # filed into since the sweep looked: not given up
             if _whole(index.get("stats")) or not index.get("attempt"):
@@ -407,6 +455,43 @@ class Validator:
                                        also={"state": "failed", "updated": self.clock()}, guard=quiet):
                 return True
         return None
+
+    async def _fail_open(self, sid: str, index: dict) -> bool | Literal["finished"] | None:
+        """An open session given up (it would not close: session_sweep gives
+        it OPEN_GIVE_UP, long past every wave's deadline): failed, with the
+        boards of what its tables' chunks hold, marked partial, and no
+        result; its secret then deleted. None if a table moved meanwhile."""
+        progress = await self.store.get(session_open.PROGRESS, sid)
+        docs = await session_open.tables(self.store, sid, progress)
+        comp = session_open.put_in(index, docs)
+        cursors = {str(t): d["chunks"]["next"] for t, d in docs.items() if d.get("record") is not None}
+        stats = await anyio.to_thread.run_sync(_boards, self.blobs, sid, session_open.RUN, comp, cursors, True)
+        ix_key, p_key = (SESSIONS, sid), (session_open.PROGRESS, sid)
+        keys = [ix_key, p_key] + [session_open.table_key(sid, t) for t in session_open.numbers(progress)]
+        moved = _moved(sid, progress, docs)
+        now, outcome = self.clock(), []
+
+        def change(got):
+            outcome.clear()
+            ix = got[ix_key]
+            if ix is None:
+                outcome.append(False)
+                return None
+            if ix.get("result") is not None:
+                outcome.append("finished")
+                return None
+            if moved(got):
+                return None
+            outcome.append(True)
+            out = {ix_key: {**ix, "state": "failed", "stats": stats, "updated": now}}
+            if got[p_key] is not None:
+                out[p_key] = {**got[p_key], "closed": now}
+            return out
+
+        await self.store.transact(keys, change)
+        if outcome == [True]:
+            await self.store.delete(SECRETS, sid)
+        return outcome[0] if outcome else None
 
     async def _file_boards(self, sid: str, index: dict, partial: bool, also: dict | None = None,
                            guard: Callable[[dict], bool] | None = None) -> bool:
@@ -671,10 +756,10 @@ def sweep_from_env(env: Mapping[str, str], validator: Validator) -> Any:
     the session job it restarts, and a session it gives up is failed as a
     dead-lettered one is (Validator.fail). Unset: no sweep, which only a
     local run with the memory store may do."""
-    if env.get("OBGL_SESSION_JOB"):
+    if env.get("OBGL_SESSION_JOB") or validator.runner is not None:
         from session_sweep import sweep_from_env as sweep_of
 
-        return sweep_of(env, validator.store, validator.fail)
+        return sweep_of(env, validator.store, validator.fail, tick=validator.tick if validator.runner is not None else None)
     if env.get("OBGL_AUTH_STORE", "memory") == "memory" and not env.get("OBGL_PUBLIC_URL"):
         return None
     raise SystemExit("session worker: OBGL_SESSION_JOB is required with a durable store (the sweep restarts it)")
@@ -682,7 +767,8 @@ def sweep_from_env(env: Mapping[str, str], validator: Validator) -> Any:
 
 def from_env(env: Mapping[str, str]) -> Validator:
     """OBGL_AUTH_STORE as the web server's (oauth/store.py), and
-    OBGL_SESSION_HANDS_BUCKET, the hand-log bucket; with the memory store
+    OBGL_SESSION_HANDS_BUCKET, the hand-log bucket; OBGL_SESSION_RUN_BUCKET
+    and OBGL_SESSION_WAVES for open sessions' steps (session_run.py); with the memory store
     the hand logs may be kept in memory too (OBGL_SESSION_HANDS_BUCKET
     unset), for a local run. Any other half-set configuration refuses to
     start."""
@@ -690,9 +776,12 @@ def from_env(env: Mapping[str, str]) -> Validator:
     from session_blobs import GcsBlobs, MemoryBlobs
 
     store = store_from_env(env)
+    runner = session_run.runner_from_env(env, store)
     bucket = env.get("OBGL_SESSION_HANDS_BUCKET", "")
     if bucket:
-        return Validator(store, GcsBlobs(bucket))
+        return Validator(store, GcsBlobs(bucket), runner=runner)
+    if runner is not None:
+        raise SystemExit("session worker: open sessions (OBGL_SESSION_RUN_BUCKET) need OBGL_SESSION_HANDS_BUCKET")
     if env.get("OBGL_AUTH_STORE", "memory") == "memory" and not env.get("OBGL_PUBLIC_URL"):
         return Validator(store, MemoryBlobs())
     raise SystemExit("session worker: OBGL_SESSION_HANDS_BUCKET is required with a durable store")

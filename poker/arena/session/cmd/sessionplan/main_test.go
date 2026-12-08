@@ -182,3 +182,33 @@ func TestMeasuredChallengerPacksMoreTables(t *testing.T) {
 		t.Errorf("measured at 44 MiB: %d tables, challenger reserved %d MiB", p.Tables, p.Challenger.Memory>>20)
 	}
 }
+
+// An open request draws an open plan, with each seat's reservation as a
+// fixed plan's; tables, memory or hands with it are refused.
+func TestOpenPlan(t *testing.T) {
+	body := `"session": "s-2", "owner": "github:1", "seed": "9",
+		"challenger": {"name": "Mine", "module_sha": "` + shaA + `", "peak_bytes": 41943040},
+		"pool": [{"name": "Badger", "module_sha": "` + shaB + `", "peak_bytes": 20971520}]`
+	got, err := ask(t, `{"open": true, `+body+`}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var p session.Plan
+	if err := json.Unmarshal(got, &p); err != nil {
+		t.Fatal(err)
+	}
+	want, err := session.OpenPlan("s-2", 9, session.Entrant{Name: "Mine", Module: shaA, Memory: session.ChallengerReserve(41943040)},
+		[]session.Entrant{{Name: "Badger", Module: shaB, Memory: session.Reserve(20971520)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want.Owner = "github:1"
+	if !bytes.Equal(got, want.JSON()) || p.Tables != 0 {
+		t.Fatalf("got\n%s\nwant\n%s", got, want.JSON())
+	}
+	for _, extra := range []string{`"tables": 2`, `"memory_bytes": 1`, `"hands": 5`} {
+		if _, err := ask(t, `{"open": true, `+extra+`, `+body+`}`); err == nil {
+			t.Errorf("open with %s: no error", extra)
+		}
+	}
+}

@@ -471,3 +471,79 @@ def test_data_sha_is_the_go_sha_from_the_files_declared():
     files = [{"path": "w/b.bin", "size": 2, "sha256": hashlib.sha256(b"bb").hexdigest()},
              {"path": "a.txt", "size": 1, "sha256": hashlib.sha256(b"a").hexdigest()}]
     assert data_sha(files) == data_sha(files[::-1]) == "dfad5795336da9726f4f86fd7294eb5eb4115d171610951513ef2714e9a691c1"
+
+
+# Open sessions: run in waves (session_run.py).
+
+from test_session_run import FakeWaves  # noqa: E402
+import session_open  # noqa: E402
+import session_run  # noqa: E402
+from session_blobs import MemoryBlobs  # noqa: E402
+
+
+class Bucket(MemoryBlobs):
+    def __init__(self, fail=None):
+        super().__init__()
+        self.fail = fail
+
+    def put_once(self, name, data):
+        if self.fail:
+            raise self.fail
+        return super().put_once(name, data)
+
+
+def open_queue(sessionplan, store, bucket=None, waves=None, budget=session_run.ss.BUDGET_USD):
+    runner = session_run.Runner(store, bucket or Bucket(), waves or FakeWaves(), clock=lambda: 1.0e9, budget=budget)
+    return SessionQueue(store, GoPlanner(sessionplan), None, clock=lambda: 1.0e9, secret=lambda: "5" * 64, runner=runner)
+
+
+@pytest.mark.asyncio
+async def test_an_open_session_files_its_run_request_and_starts_its_first_wave(sessionplan):
+    store, bucket, waves = MemoryStore(), Bucket(), FakeWaves()
+    await store.put("credits", ME, {"balance": 1000, "day": "2026-12-08"})
+    ix = await open_queue(sessionplan, store, bucket, waves).add(ME, MINE, POOL, session_id="s-o")
+    assert ix["plan"]["tables"] == 0 and ix["state"] == "queued"
+    secret = await store.get("session-secrets", "s-o")
+    assert secret["open"] is True and secret["secret"] == "5" * 64
+    req = json.loads(bucket.objects["sessions/s-o/request.json"])
+    assert req["plan"] == ix["plan"] and req["plan_sha"] == ix["plan_sha"] == go_sha(sessionplan, json.dumps(req["plan"]).encode())
+    assert bucket.objects["sessions/s-o/secret"] == b"5" * 64
+    assert set(req["modules"]) == {A, B} and set(req["data"]) == {C}
+    p = await store.get(session_open.PROGRESS, "s-o")
+    assert len(waves.runs) == 1 and p["launches"][0]["execution"] == waves.runs[0]["name"]
+    assert waves.runs[0]["env"]["OBGL_SESSION_ID"] == "s-o" and p["next_table"] == p["launches"][0]["tables"]
+    assert p["field"]["data_bytes"] == 600  # one data sha, counted once
+    assert (await store.get("credits", ME))["balance"] == 1000 - credits.PRICE
+
+
+@pytest.mark.asyncio
+async def test_an_open_session_whose_files_are_not_filed_is_failed_and_refunded(sessionplan):
+    store, waves = MemoryStore(), FakeWaves()
+    await store.put("credits", ME, {"balance": 1000, "day": "2026-12-08"})
+    with pytest.raises(RuntimeError, match="run request was not filed"):
+        await open_queue(sessionplan, store, Bucket(fail=OSError("503")), waves).add(ME, MINE, POOL, session_id="s-o")
+    ix = await store.get("sessions", "s-o")
+    assert ix["state"] == "failed" and ix["refunded"] == credits.PRICE and waves.runs == []
+    assert (await store.get("credits", ME))["balance"] == 1000
+
+
+@pytest.mark.asyncio
+async def test_an_open_session_its_budget_can_not_play_is_refused_before_it_is_paid_for(sessionplan):
+    store = MemoryStore()
+    await store.put("credits", ME, {"balance": 1000, "day": "2026-12-08"})
+    with pytest.raises(QueueError, match="fits"):
+        await open_queue(sessionplan, store, budget=1e-6).add(ME, MINE, POOL, session_id="s-o")
+    assert await store.get("sessions", "s-o") is None and (await store.get("credits", ME))["balance"] == 1000
+
+
+def test_open_env(sessionplan, monkeypatch):
+    import session_blobs
+    monkeypatch.setattr(session_blobs, "GcsBlobs", lambda bucket, **kw: MemoryBlobs())
+    store = MemoryStore()
+    base = {"OBGL_SESSIONPLAN": sessionplan, "OBGL_SESSION_RUN_BUCKET": "run", "OBGL_SESSION_WAVES": "projects/p/locations/r"}
+    q = queue_from_env(base, store)
+    assert q.runner is not None and q.publisher is None
+    with pytest.raises(ValueError, match="both"):
+        queue_from_env({**base, "OBGL_SESSION_WAVES": ""}, store)
+    with pytest.raises(ValueError, match="not both"):
+        queue_from_env({**base, "OBGL_SESSION_PLANS_TOPIC": "projects/demo-obgl/topics/plans"}, store)

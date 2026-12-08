@@ -22,6 +22,10 @@
 // none: the plan's own cap). It exits 1, saying why on stderr, on a
 // request it refuses.
 //
+// With "open": true it draws an open plan (session.OpenPlan): tables
+// played by number until the session stops them, so tables, memory_bytes
+// and hands must be 0; each seat's reservation is as above.
+//
 // With -sha it reads a plan instead, as the session job reads the plan in
 // a plan message (no field it does not know), and writes the sha the job
 // signs with: so a plan, however encoded, can be checked against the
@@ -49,6 +53,7 @@ type request struct {
 	Tables     int    `json:"tables"`
 	Memory     uint64 `json:"memory_bytes"`
 	Hands      int    `json:"hands"`
+	Open       bool   `json:"open,omitempty"`
 	Seed       uint64 `json:"seed,string"`
 	Challenger seat   `json:"challenger"`
 	Pool       []seat `json:"pool"`
@@ -131,6 +136,9 @@ func plan(r request) (session.Plan, error) {
 	if r.Hands < 0 {
 		return session.Plan{}, fmt.Errorf("sessionplan: hands %d", r.Hands)
 	}
+	if r.Open && (r.Tables != 0 || r.Memory != 0 || r.Hands != 0) {
+		return session.Plan{}, fmt.Errorf("sessionplan: an open plan has no tables, memory or hands of its own")
+	}
 	data := map[string]uint64{}
 	for _, e := range append([]seat{r.Challenger}, r.Pool...) {
 		if !sha256Hex.MatchString(e.Module) || (e.Data != "" && !sha256Hex.MatchString(e.Data)) {
@@ -152,9 +160,12 @@ func plan(r request) (session.Plan, error) {
 		pool = append(pool, session.Entrant{Name: e.Name, Module: e.Module, Data: e.Data, Memory: session.Reserve(e.Peak)})
 		reserved = append(reserved, session.Reserve(e.Peak))
 	}
-	tables, err := session.Tables(r.Memory, staged, r.Tables, challenger.Memory, reserved)
-	if err != nil {
-		return session.Plan{}, fmt.Errorf("sessionplan: %w", err)
+	tables := 0
+	if !r.Open {
+		var err error
+		if tables, err = session.Tables(r.Memory, staged, r.Tables, challenger.Memory, reserved); err != nil {
+			return session.Plan{}, fmt.Errorf("sessionplan: %w", err)
+		}
 	}
 	for r.Seed == 0 {
 		var b [8]byte
@@ -163,7 +174,11 @@ func plan(r request) (session.Plan, error) {
 		}
 		r.Seed = binary.BigEndian.Uint64(b[:])
 	}
-	p, err := session.NewPlan(r.Session, r.Seed, tables, challenger, pool)
+	draw := func() (session.Plan, error) { return session.NewPlan(r.Session, r.Seed, tables, challenger, pool) }
+	if r.Open {
+		draw = func() (session.Plan, error) { return session.OpenPlan(r.Session, r.Seed, challenger, pool) }
+	}
+	p, err := draw()
 	if err != nil {
 		return session.Plan{}, err
 	}

@@ -261,9 +261,12 @@ def _until(s: Snapshot, l: Launch, otherwise: float) -> float:
 def _alive(s: Snapshot) -> list[tuple[float | None, Table | None]]:
     """The tables still counted on: for each, the seconds it has left to
     start (None if it is playing) and its record (None if none yet). A
-    table ended, silent too long, or not up in time is lost."""
+    table ended, silent too long, not up in time, or of a wave whose
+    execution has ended (or was refused) is lost."""
     out = []
     for l in s.launches:
+        if l.ended is not None:
+            continue  # its execution is over: none of its tables plays on, or comes up
         for n in l.numbers():
             t = s.tables.get(n)
             if t is not None and t.ended:

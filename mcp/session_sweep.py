@@ -24,11 +24,19 @@ first read is.
                                    the sessions not yet done or failed:
                                    added by SessionQueue.add, dropped here
 
+An open session (session_open.py) is not restarted: its waves are the
+scheduler's (session_run.py). The sweep takes a step for it each time
+(tick: the session worker's), so a session whose tables send nothing
+still decides that they never came up, and gives it up only once
+OPEN_GIVE_UP has passed since it was queued, long after any of its
+tables could be running.
+
 look() is the same reading with nothing done: what a sweep would do now
 (POST /sweep?dry_run=1).
 
 The env (sweep_from_env): OBGL_SESSION_JOB, the session job the sweep
-starts (projects/.../locations/.../jobs/...); required.
+starts (projects/.../locations/.../jobs/...); required unless sessions
+run in waves.
 """
 
 from __future__ import annotations
@@ -39,6 +47,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
 import jobs
+import session_open
 from oauth.store import AuthStore
 
 log = logging.getLogger("obgl.sessions")
@@ -47,6 +56,9 @@ KIND, OPEN = "session-sweep", "open"
 SESSIONS = "sessions"
 STALE = 10 * 60  # seconds with nothing filed before a session is restarted
 RESTARTS = 3  # restarts before a session is given up
+# An open session not closed this long after it was queued is given up:
+# long after every wave's deadline (session_run), so nothing of it runs.
+OPEN_GIVE_UP = 30 * 60
 
 
 def opened(record: dict | None, sid: str, now: float) -> dict:
@@ -56,9 +68,10 @@ def opened(record: dict | None, sid: str, now: float) -> dict:
 
 
 class Sweep:
-    def __init__(self, store: AuthStore, starter: jobs.JobStarter, give_up: Callable[[str, float], Awaitable[Any]],
-                 clock: Callable[[], float] = time.time, stale: float = STALE, restarts: int = RESTARTS) -> None:
-        self.store, self.starter, self.give_up = store, starter, give_up
+    def __init__(self, store: AuthStore, starter: jobs.JobStarter | None, give_up: Callable[[str, float], Awaitable[Any]],
+                 clock: Callable[[], float] = time.time, stale: float = STALE, restarts: int = RESTARTS,
+                 tick: Callable[[str], Awaitable[Any]] | None = None) -> None:
+        self.store, self.starter, self.give_up, self.tick = store, starter, give_up, tick
         self.clock, self.stale, self.restarts = clock, stale, restarts
 
     async def look(self) -> list[dict]:
@@ -81,6 +94,14 @@ class Sweep:
             if index is None or index.get("state") in ("done", "failed"):
                 out.append((sid, entry, "close", None))
                 continue
+            if session_open.is_open(index):
+                # Its own step decides when its tables are done; the sweep
+                # takes one for it each time (a session none of whose
+                # tables sends anything still steps), and gives it up only
+                # long after every wave's deadline.
+                old = now - index.get("queued_at", 0) >= OPEN_GIVE_UP
+                out.append((sid, entry, "give_up" if old else "tick", index.get("updated", index.get("queued_at", 0))))
+                continue
             last = max(index.get("queued_at", 0), index.get("updated", 0), entry.get("at", 0))
             if now - last < self.stale:
                 continue
@@ -91,9 +112,14 @@ class Sweep:
         """One sweep: how many sessions it restarted, gave up, found done,
         failed or gone (closed) and found finished as it gave up (each of
         the last three dropped from the open record)."""
-        counts = {"restarted": 0, "given_up": 0, "closed": 0, "finished": 0}
+        counts = {"restarted": 0, "given_up": 0, "closed": 0, "finished": 0, "ticked": 0}
         now = self.clock()
         for sid, entry, action, last in await self._decide(now):
+            if action == "tick":
+                if self.tick is not None:
+                    await self.tick(sid)
+                    counts["ticked"] += 1
+                continue
             if action == "close":
                 await self._drop(sid)
                 counts["closed"] += 1
@@ -109,6 +135,8 @@ class Sweep:
                 else:
                     log.warning("session %s given up after %d restarts with nothing filed", sid, entry.get("restarts", 0))
                     counts["given_up"] += 1
+            elif self.starter is None:
+                log.warning("session %s has had nothing filed for %d s, and there is no session job to start", sid, int(now - last))
             elif await self._claim(sid, entry, now):  # else another sweep took it
                 counts["restarted"] += 1
                 await jobs.start(self.starter, log, f"session {sid} restarted ({entry.get('restarts', 0) + 1} of {self.restarts}), "
@@ -133,9 +161,11 @@ class Sweep:
         await self.store.update(KIND, OPEN, lambda r: {k: v for k, v in r.items() if k != sid} if r and sid in r else None)
 
 
-def sweep_from_env(env: Mapping[str, str], store: AuthStore, give_up: Callable[[str, float], Awaitable[Any]]) -> Sweep:
-    """The sweep the env names: OBGL_SESSION_JOB is required."""
+def sweep_from_env(env: Mapping[str, str], store: AuthStore, give_up: Callable[[str, float], Awaitable[Any]],
+                   tick: Callable[[str], Awaitable[Any]] | None = None) -> Sweep:
+    """The sweep the env names: OBGL_SESSION_JOB, the session job it
+    restarts, is required unless sessions are open ones (tick: their step)."""
     starter = jobs.starter_from_env(env, "OBGL_SESSION_JOB")
-    if starter is None:
+    if starter is None and tick is None:
         raise ValueError("the session sweep needs OBGL_SESSION_JOB: the session job it starts")
-    return Sweep(store, starter, give_up)
+    return Sweep(store, starter, give_up, tick=tick)

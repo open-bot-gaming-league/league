@@ -61,7 +61,6 @@ def test_done_waits_the_grace_for_a_wave_with_no_table_heard_from():
     assert so.done(p, {}, 500.0 + so.DELIVERY_GRACE - 0.5) is None
     assert so.done(p, {}, 500.0 + so.DELIVERY_GRACE) == ([], [])
 
-
 class Open(World):
     """The fixture session as an open one: its secret says so, its plan
     has no tables, and its progress has started its tables in one wave."""
@@ -127,9 +126,11 @@ def test_order_and_redelivery_file_the_same():
     ms = tables_messages()
     first = [w.send(m).status for m in ms[::-1]]
     assert set(first) <= {"filed", "again"} and w.index()["state"] == "done"
-    # once its result is filed, nothing more of it is taken
+    # once its result is filed, its secret is gone, and nothing more of it is taken
+    assert run(w.open().get("session-secrets", SID)) is None
     assert {w.send(m).status for m in ms} == {"refused"}
     assert w.index() == want.index() and w.tables() == want.tables() and w.blobs.objects == want.blobs.objects
+
 
 
 def end_wave(store, at):
@@ -181,7 +182,6 @@ def test_a_close_that_read_before_a_table_came_up_files_nothing(monkeypatch):
     run(w.v.close(SID))
     ix = w.index()
     assert ix.get("result") is None and ix["state"] != "failed" and "refunded" not in ix
-
 
 def test_another_executions_messages_for_a_claimed_table_are_refused():
     w = Open()
@@ -254,3 +254,70 @@ def test_the_session_pages_read_an_open_sessions_tables():
     s = pages.session(SID)
     filed = sorted(t for t, d in w.tables().items() if d["record"])
     assert filed and [r["table"] for r in s["tables"]] == filed
+
+
+def test_a_tables_message_takes_the_sessions_step_and_the_sweep_takes_one_too():
+    import session_run as sr
+    import session_worker as sw
+    from test_session_run import FakeWaves
+    w = Open()
+    waves, now = FakeWaves(), [5000.0]
+    store = w.open()
+
+    def validator():
+        return sw.Validator(w.open(), w.blobs, clock=lambda: 1000.0,
+                            runner=sr.Runner(w.open(), w.blobs, waves, clock=lambda: now[0]))
+
+    run(store.transact([(so.PROGRESS, SID)], lambda got: {(so.PROGRESS, SID): {
+        **got[(so.PROGRESS, SID)], "step": 1, "last_step_at": 0.0, "first_hand": None, "spent": 0.0,
+        "field": {"table_bytes": 1 << 30, "data_bytes": 0, "rate": 50.0},
+        "launches": [{"step": 1, "size": "c4m8", "first": 0, "tables": TABLES, "per_task": TABLES, "at": 4990.0,
+                      "deadline": 99999.0, "timeout_s": 900, "execution": "projects/p/locations/r/jobs/j/executions/e0",
+                      "ended": None}]}}))
+    ms = tables_messages()
+    assert run(validator().handle(*ms[0])).status == "filed"
+    assert run(w.open().get(so.PROGRESS, SID))["step"] == 2  # the message took a step
+    assert run(validator().handle(*ms[1])).status == "filed"
+    assert run(w.open().get(so.PROGRESS, SID))["step"] == 2  # not again inside its 5 s
+    now[0] += 6
+    run(validator().tick(SID))  # the sweep's
+    assert run(w.open().get(so.PROGRESS, SID))["step"] == 3
+
+
+def test_a_session_stopped_with_no_table_played_is_failed_and_its_price_given_back():
+    import credits
+    w = Open(stop="start_failed")
+    store = w.open()
+    run(store.put("credits", "github:1001", {"balance": 900, "day": "2026-12-08"}))
+    run(store.transact([(so.PROGRESS, SID)], lambda got: {(so.PROGRESS, SID): {
+        **got[(so.PROGRESS, SID)], "launches": [{"first": 0, "tables": TABLES, "ended": 1000.0 - so.DELIVERY_GRACE}]}}))
+    run(w.v.close(SID))
+    ix = w.index()
+    assert ix["state"] == "failed" and ix["refunded"] == credits.PRICE and ix.get("result") is None
+    assert run(w.open().get("credits", "github:1001"))["balance"] == 900 + credits.PRICE
+    assert run(w.open().get("session-secrets", SID)) is None and run(w.open().get(so.PROGRESS, SID))["closed"]
+    run(w.v.close(SID))  # once
+    assert run(w.open().get("credits", "github:1001"))["balance"] == 900 + credits.PRICE
+
+
+def test_the_sweep_steps_an_open_session_and_gives_it_up_only_long_after():
+    import session_sweep
+    w = Open()
+    store = w.open()
+    for m in tables_messages()[:4]:
+        w.send(m)
+    run(store.put("session-sweep", "open", {SID: {"restarts": 0, "at": 0}}))
+    run(store.transact([("sessions", SID)], lambda got: {("sessions", SID): {**got[("sessions", SID)], "queued_at": 1000.0}}))
+    ticked, now = [], [1000.0 + 60]
+
+    async def tick(sid):
+        ticked.append(sid)
+
+    sweep = session_sweep.Sweep(store, None, w.v.fail, clock=lambda: now[0], tick=tick)
+    assert run(sweep.run())["ticked"] == 1 and ticked == [SID]
+    now[0] = 1000.0 + session_sweep.OPEN_GIVE_UP
+    assert run(sweep.run())["given_up"] == 1
+    ix = w.index()
+    assert ix["state"] == "failed" and ix["stats"]["partial"] and ix.get("result") is None
+    assert run(w.open().get("session-secrets", SID)) is None
+    assert run(store.get("session-sweep", "open")) == {}  # dropped as it was given up

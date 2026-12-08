@@ -847,7 +847,7 @@ def test_the_sweep_endpoint_gives_up_a_session_through_fail():
     assert w.index()["state"] != "failed" and SID in run(store.get(session_sweep.KIND, session_sweep.OPEN))
     assert client.post("/sweep?dry_run=yes").status_code == 400
     got = client.post("/sweep")
-    assert got.status_code == 200 and got.json() == {"restarted": 0, "given_up": 1, "closed": 0, "finished": 0}, got.text
+    assert got.status_code == 200 and got.json() == {"restarted": 0, "given_up": 1, "closed": 0, "finished": 0, "ticked": 0}, got.text
     ix = w.index()
     assert ix["state"] == "failed" and "stats" not in ix and ix["updated"] == 1000.0 and Started.n == 0  # no run began
     assert run(store.get(session_sweep.KIND, session_sweep.OPEN)) == {}
@@ -865,12 +865,12 @@ def test_a_sweep_that_raises_answers_500_and_the_next_call_sweeps_again():
             Flaky.calls += 1
             if Flaky.calls == 1:
                 raise RuntimeError("the store is away")
-            return {"restarted": 1, "given_up": 0, "closed": 0, "finished": 0}
+            return {"restarted": 1, "given_up": 0, "closed": 0, "finished": 0, "ticked": 0}
 
     client = TestClient(sw.create_app(World().v, Flaky()), raise_server_exceptions=False)
     assert client.post("/sweep").status_code == 500
     got = client.post("/sweep")
-    assert got.status_code == 200 and got.json() == {"restarted": 1, "given_up": 0, "closed": 0, "finished": 0}
+    assert got.status_code == 200 and got.json() == {"restarted": 1, "given_up": 0, "closed": 0, "finished": 0, "ticked": 0}
     assert Flaky.calls == 2
 
 
@@ -924,7 +924,7 @@ def test_the_real_sweep_counts_a_result_filed_as_it_gives_up_finished():
         return await v.fail(sid, quiet_since)
 
     counts = run(session_sweep.Sweep(store, object(), give_up, clock=lambda: 5000.0).run())
-    assert counts == {"restarted": 0, "given_up": 0, "closed": 0, "finished": 1}, counts
+    assert counts == {"restarted": 0, "given_up": 0, "closed": 0, "finished": 1, "ticked": 0}, counts
     assert w.index()["state"] == "done" and run(store.get(session_sweep.KIND, session_sweep.OPEN)) == {}
 
 
@@ -944,5 +944,5 @@ def test_the_real_sweep_counts_a_session_deleted_as_it_gives_up_closed():
         return await v.fail(sid, quiet_since)
 
     counts = run(session_sweep.Sweep(store, object(), give_up, clock=lambda: 5000.0).run())
-    assert counts == {"restarted": 0, "given_up": 0, "closed": 1, "finished": 0}, counts
+    assert counts == {"restarted": 0, "given_up": 0, "closed": 1, "finished": 0, "ticked": 0}, counts
     assert run(store.get(session_sweep.KIND, session_sweep.OPEN)) == {}

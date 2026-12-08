@@ -60,18 +60,18 @@ class GcsBlobs:
     """One bucket. A put is a create-only write (if_generation_match=0), so
     two writers of one name cannot both win; the loser compares bytes."""
 
-    def __init__(self, bucket: str, client=None) -> None:
+    def __init__(self, bucket: str, client=None, content_type: str = "application/gzip") -> None:
         if client is None:
             from google.cloud import storage
 
             client = storage.Client()
-        self.bucket = client.bucket(bucket)
+        self.bucket, self.content_type = client.bucket(bucket), content_type
 
     def put_once(self, name: str, data: bytes) -> bool:
         from google.api_core.exceptions import PreconditionFailed
 
         try:
-            self.bucket.blob(name).upload_from_string(data, content_type="application/gzip", if_generation_match=0)
+            self.bucket.blob(name).upload_from_string(data, content_type=self.content_type, if_generation_match=0)
             return True
         except PreconditionFailed:
             if self.get(name) != data:

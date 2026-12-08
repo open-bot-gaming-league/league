@@ -430,7 +430,7 @@ def build_server(base_url: str | None = None, oauth: OAuthConfig | None = None, 
         if sessions_dir and cloud_sessions:
             raise SystemExit("OBGL_SESSIONS_DIR and OBGL_SESSION_HANDS_BUCKET: set one, the session pages read one")
         if session_starter is not None and cloud_sessions is None:
-            raise SystemExit("OBGL_SESSION_PLANS_TOPIC needs OBGL_SESSION_HANDS_BUCKET: the sessions it queues are watched there")
+            raise SystemExit("queued sessions need OBGL_SESSION_HANDS_BUCKET: the sessions it queues are watched there")
         if sessions_dir or cloud_sessions:
             register_session_routes(server, SessionWeb(web, cloud_sessions or SessionDir(sessions_dir), session_starter))
         if session_starter is not None:  # sessions cost credits: the header shows the balance
@@ -781,7 +781,8 @@ def main() -> None:
         if os.environ.get("OBGL_FINALIZE_JOB") and bots is None:
             raise ValueError("OBGL_FINALIZE_JOB needs sign-in (OBGL_PUBLIC_URL) and bot submissions (OBGL_BOT_STORE)")
         # Sessions (session_queue.py): queued here and played by the session
-        # job, when OBGL_SESSION_PLANS_TOPIC is set; a half-set env stops here.
+        # job or in waves, when OBGL_SESSION_PLANS_TOPIC or OBGL_SESSION_RUN_BUCKET
+        # is set (session_queue.queue_from_env); a half-set env stops here.
         session_starter = session_starter_from_env(os.environ, queue_from_env(os.environ, oauth.store if oauth else None),
                                                    bots)
         server = build_server(base_url, oauth, bots, ranked, session_starter=session_starter)
