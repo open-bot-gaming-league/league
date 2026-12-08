@@ -45,6 +45,11 @@ which rules made it. `sdk/rules/example` is a rules bot ready to build
 and submit at a six-seat table; its rules are in `book.yaml`.
 [rules/README.md](rules/README.md) has the file format.
 
+`sdk/bots/perch` is the same kind of bot written as plain Go, no rule
+file: Perch, eleven tight-aggressive rules, each a commented block in
+one function, over a short spot reader. Read it to see how a
+six-seat bot can be built by hand.
+
 ## First: fork a starter bot, add one rule, measure it
 
 The loop you will repeat: take a bot, change one thing, and `Match` the new
@@ -386,7 +391,7 @@ badge, worth points for the season; badges are kept across seasons.
 | `table.go` | `Table`, the table client |
 | `submit.go` | `SubmitBot`, `Bots`, `Submission`: submitting a bot, listing yours, a submission's state |
 | `cmd/bot/` | `bot submit`, `bot list`, `bot status` |
-| `bots/` | the starter bots |
+| `bots/` | the starter bots; `bots/perch/`, Perch, a six-seat bot in plain Go |
 | `wasmbot/` | `Register`: your bot as a WebAssembly module; `wasmbot/abi`, the wire format |
 | `example/` | a bot to start from, and the command that runs it |
 | `cmd/matrix/` | the matrix command: who beats whom |
