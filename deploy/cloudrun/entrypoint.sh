@@ -83,12 +83,12 @@ wait_healthy "$TABLE_ADDR" "$TABLE_PID" table
 # The six-seat ring table to watch (poker/arena/cmd/ringtable), when the
 # deploy turns it on with OBGL_RING=1; the MCP server serves it at
 # /table/ring/ behind the table's sign-in. Its pool is OBGL_RING_BOTS, a
-# list of Name=module.wasm@datadir, by default the neural player (its
-# weights staged with the bot data) and the rules engine's four characters.
+# list of Name=module.wasm@datadir, by default the six fish of the session
+# pool (Piranha's and Sturgeon's data staged with the bot data).
 # Each open table holds six instances; OBGL_RING_TABLES caps how many.
 if [ "${OBGL_RING:-}" = 1 ]; then
   RING_ADDR=127.0.0.1:9791
-  RING_BOTS="${OBGL_RING_BOTS:-Orca=./arena/ring/pilot1.wasm@./table/data/pilot1 Badger=./arena/ring/tgen.wasm@./arena/ring/animals/badger Anglerfish=./arena/ring/tgen.wasm@./arena/ring/animals/anglerfish Jaguar=./arena/ring/tgen.wasm@./arena/ring/animals/jaguar Cheetah=./arena/ring/tgen.wasm@./arena/ring/animals/cheetah}"
+  RING_BOTS="${OBGL_RING_BOTS:-Bass=./arena/ring/bass.wasm Perch=./arena/ring/perch.wasm Piranha=./arena/ring/piranha.wasm@./table/data/piranha Sturgeon=./arena/ring/sturgeon.wasm@./table/data/sturgeon Archerfish=./arena/ring/archerfish.wasm Stickleback=./arena/ring/stickleback.wasm}"
   set --
   for b in $RING_BOTS; do
     set -- "$@" -bot "$b"

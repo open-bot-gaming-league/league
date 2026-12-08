@@ -63,8 +63,8 @@ they sit at it or only watch it (`api/chair`, with `chair` and `to`):
 - `both`: the owner sits there (moving to it, if it is another chair) and
   shares it with an agent, which gets a seat code for it. Owner and agent
   may each move for the chair and deal the next hand.
-- `bot` or `bot:<name>`: a bot from the pool, drawn at random, or the one
-  named (`api/info` lists the pool; a name not in it is refused, 400). The
+- `bot` or `bot:<name>`: a bot from the pool, drawn at random from those
+  not at the table, or the one named (`api/info` lists the pool; a name not in it is refused, 400). The
   owner's own chair given to a bot stands them up (below). A chair given
   to someone who has not sat down yet, where a bot still sits, is left to
   that bot when `to` is `bot`.
@@ -192,7 +192,11 @@ the events up to the decision waiting, and `won` 0.
 A bot that stops for good (a crash, a time-out) stands up after the hand:
 its chips go with it, and a bot drawn from the pool takes the chair with a
 fresh buy-in. A bot that runs out of chips stands up the same way, and
-another from the pool takes its chair. A person, or an agent at a seat,
+another from the pool takes its chair. A bot is drawn from the pool's bots
+not at the table, seated or waiting for a chair, so no table seats a bot
+twice while the pool has one to spare (a random pick that a later change
+leaves in two chairs is drawn again before the deal). A bot that failed to load at the
+table (its data missing, say) is not drawn there again while another loads. A person, or an agent at a seat,
 who runs out of chips buys in again in place.
 
 ## Log

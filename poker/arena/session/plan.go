@@ -60,7 +60,8 @@ type TablePlan struct {
 	Table int    `json:"table"` // from 0
 	Seed  uint64 `json:"seed,string"`
 	// Seats is each chair's entrant: an index into the plan's pool, or -1
-	// for the challenger. A pool entrant may sit in more than one chair.
+	// for the challenger. A pool entrant may sit in more than one chair
+	// when the pool has fewer bots than defenders' chairs (NewPlan).
 	Seats []int `json:"seats"`
 }
 
@@ -76,8 +77,9 @@ type PlanLimits struct {
 
 // NewPlan draws a session: x tables for the challenger, each with its own
 // seed from the session's and Seats-1 defenders drawn from the pool by that
-// seed, independently per chair and per table, the challenger in a chair
-// drawn the same way.
+// seed, per table, the challenger in a chair drawn the same way. A table's
+// defenders are all different when the pool has a bot for every defender's
+// chair; a smaller pool is drawn from per chair, with repeats.
 func NewPlan(id string, seed uint64, x int, challenger Entrant, pool []Entrant) (Plan, error) {
 	if x < 1 {
 		return Plan{}, fmt.Errorf("session: %d tables", x)
@@ -94,11 +96,22 @@ func NewPlan(id string, seed uint64, x int, challenger Entrant, pool []Entrant) 
 	for t := range x {
 		ts := TableSeed(seed, t)
 		seats, at, draw := make([]int, Seats), stream(ts, "seats", 0).IntN(Seats), stream(ts, "defenders", 0)
+		left := make([]int, len(pool)) // the pool's bots not yet seated at this table
+		for i := range left {
+			left[i] = i
+		}
 		for c := range seats {
 			seats[c] = -1
-			if c != at {
-				seats[c] = draw.IntN(len(pool))
+			if c == at {
+				continue
 			}
+			if len(pool) < Seats-1 {
+				seats[c] = draw.IntN(len(pool))
+				continue
+			}
+			k := draw.IntN(len(left))
+			seats[c] = left[k]
+			left = append(left[:k], left[k+1:]...)
 		}
 		p.Table = append(p.Table, TablePlan{Table: t, Seed: ts, Seats: seats})
 	}

@@ -2,6 +2,7 @@ package session
 
 import (
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"strings"
 	"testing"
@@ -81,6 +82,43 @@ func TestPlanDrawsAreSpread(t *testing.T) {
 		for c, e := range tp.Seats {
 			if c != tp.Challenger() && e != 0 {
 				t.Fatalf("pool of one: %v", tp.Seats)
+			}
+		}
+	}
+}
+
+// With a bot in the pool for every defender's chair, a table's defenders
+// are all different, and each bot is drawn about as often; a pool of six
+// leaves one out of each table.
+func TestPlanDefendersAreDistinct(t *testing.T) {
+	ch := Entrant{Name: "Mine", Module: "c0"}
+	for _, n := range []int{Seats - 1, Seats, 9} {
+		var pool []Entrant
+		for i := range n {
+			pool = append(pool, Entrant{Name: fmt.Sprintf("Fish%d", i), Module: fmt.Sprintf("m%d", i)})
+		}
+		p, err := NewPlan("s", 11, 600, ch, pool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		drawn := make([]int, n)
+		for _, tp := range p.Table {
+			seen := map[int]bool{}
+			for _, e := range tp.Seats {
+				if e < 0 {
+					continue
+				}
+				if seen[e] {
+					t.Fatalf("pool of %d, table %d: %s twice in %v", n, tp.Table, pool[e].Name, tp.Seats)
+				}
+				seen[e] = true
+				drawn[e]++
+			}
+		}
+		want := 600 * (Seats - 1) / n
+		for e, k := range drawn {
+			if k < want*85/100 || k > want*115/100 {
+				t.Errorf("pool of %d: %s drawn %d times, %d expected", n, pool[e].Name, k, want)
 			}
 		}
 	}

@@ -39,8 +39,11 @@ type entrant struct {
 // player is a seated bot with the name the page shows for it.
 type player struct {
 	sdk.Bot
-	name  string
-	owner bool // the owner's seat: "Host" to anyone else
+	name   string
+	owner  bool // the owner's seat: "Host" to anyone else
+	pooled int  // 1 + its index in the pool; 0 for a person or an agent
+	closed bool // its sandbox is closed: it has stood up, or never sat
+	drawn  bool // queued by a random draw (draw), not by name: settle may draw again
 }
 
 // Fault passes on the bot's fault, so that the table stands up a bot that
@@ -59,6 +62,7 @@ func (p *player) Submits() bool {
 }
 
 func (p *player) close() {
+	p.closed = true
 	if c, ok := p.Bot.(interface{ Close() error }); ok {
 		c.Close()
 	}
@@ -94,27 +98,28 @@ func randomSeed() uint64 {
 
 // table is one table, watched or played.
 type table struct {
-	mu      sync.Mutex
-	id      string
-	owner   string // at a table with an owner, who opened it: only they may see it or move it on
-	owned   bool   // it has an owner, who says who holds its chairs (seats.go): a table with a person, or one they only watch for now
-	seed    uint64
-	you     int             // the owner's chair, or -1 while they hold none (watching) and at a table only watched
-	me      *player         // the owner's seat, in chair you; nil until they sit down
-	stood   bool            // the owner sits in no chair (seats.go): a bot holds chair you
-	ais     map[int]*ai     // the chairs the owner has given to AIs, by chair (seats.go)
-	next    map[int]*player // who sits down in each chair at the next hand (queue)
-	since   time.Time       // when the decision waiting for a person began
-	now     func() time.Time
-	pool    []entrant // to seat a bot where an AI was
-	swapped int       // the bots seated so far where an AI was
-	t       *session.Table
-	players []*player // every bot that has sat here, to close
-	names   map[string]bool
-	used    atomic.Int64 // when it was last asked about, unix nanoseconds: read without mu
-	closed  bool         // evicted: a request that found it before then gets 404
-	log     *slog.Logger
-	logged  map[int]bool // the entries (by Result index) whose fault report has logged
+	mu       sync.Mutex
+	id       string
+	owner    string // at a table with an owner, who opened it: only they may see it or move it on
+	owned    bool   // it has an owner, who says who holds its chairs (seats.go): a table with a person, or one they only watch for now
+	seed     uint64
+	you      int             // the owner's chair, or -1 while they hold none (watching) and at a table only watched
+	me       *player         // the owner's seat, in chair you; nil until they sit down
+	stood    bool            // the owner sits in no chair (seats.go): a bot holds chair you
+	ais      map[int]*ai     // the chairs the owner has given to AIs, by chair (seats.go)
+	next     map[int]*player // who sits down in each chair at the next hand (queue)
+	since    time.Time       // when the decision waiting for a person began
+	now      func() time.Time
+	pool     []entrant    // to seat a bot where an AI was
+	unloaded map[int]bool // pool bots that failed to load here, by pooled (draw)
+	swapped  int          // the bots seated so far where an AI was
+	t        *session.Table
+	players  []*player // every bot that has sat here, to close
+	names    map[string]bool
+	used     atomic.Int64 // when it was last asked about, unix nanoseconds: read without mu
+	closed   bool         // evicted: a request that found it before then gets 404
+	log      *slog.Logger
+	logged   map[int]bool // the entries (by Result index) whose fault report has logged
 }
 
 func (s *server) handler(page fs.FS) http.Handler {
@@ -260,7 +265,8 @@ func keysOnce(raw []byte, fields map[string]bool) error {
 // newTable opens a table: {seed, play, owner}. seed is a decimal string
 // (any, if "0" or left out). Its six chairs are the pool in an order the
 // seed shuffles, round and round if the pool has fewer than six bots; a
-// bot that stands up is replaced by a draw from the pool. With play, the
+// bot that stands up is replaced by a draw from the pool's bots not at the
+// table (draw). With play, the
 // person sits in chair 0 and the other five are drawn as before. owner is
 // whoever opened the table (the proxy in front of the server sets it). A
 // table with play, or one an owner opens with no seed, is the owner's: it
@@ -291,7 +297,7 @@ func (s *server) newTable(r *http.Request) (any, error) {
 	var id [8]byte
 	rand.Read(id[:])
 	tb := &table{id: hex.EncodeToString(id[:]), seed: q.Seed, you: -1, names: map[string]bool{}, log: s.log, logged: map[int]bool{},
-		ais: map[int]*ai{}, next: map[int]*player{}, now: s.now, pool: s.pool}
+		ais: map[int]*ai{}, next: map[int]*player{}, now: s.now, pool: s.pool, unloaded: map[int]bool{}}
 	if owned {
 		tb.owner, tb.owned = q.Owner, true
 		// The owner's names, reserved before any bot or AI sits: "You" to the
@@ -310,7 +316,7 @@ func (s *server) newTable(r *http.Request) (any, error) {
 			ps[i], tb.you = tb.me, 0
 			continue
 		}
-		p, err := tb.seat(s.pool[order[bots%len(order)]])
+		p, err := tb.seat(order[bots%len(order)])
 		bots++
 		if err != nil {
 			tb.close()
@@ -330,11 +336,14 @@ func (s *server) newTable(r *http.Request) (any, error) {
 		ReplaceBusted: true,
 		Retire: func(b sdk.Bot) { // free a bot's sandbox before another takes its chair
 			if p, ok := b.(*player); ok {
+				if f := p.Fault(); f != nil && f.Decision == 0 && p.pooled > 0 {
+					tb.unloaded[p.pooled] = true // its data is missing or wrong: draw others
+				}
 				p.close()
 			}
 		},
 		Replace: func(k int) (sdk.Bot, error) {
-			return tb.seat(s.pool[session.Draw(q.Seed, k, len(s.pool))])
+			return tb.seat(tb.draw(q.Seed, k, -1)) // the busted or faulted bot has stood up (Retire)
 		},
 	})
 	if err != nil {
@@ -363,12 +372,94 @@ func shuffle(seed uint64, n int) []int {
 
 // seat seats a fresh bot of e's under a name not yet used at the table:
 // the second Dove is "Dove 2".
-func (tb *table) seat(e entrant) (*player, error) {
+func (tb *table) seat(i int) (*player, error) {
+	e := &tb.pool[i]
 	b, err := e.Seat()
 	if err != nil {
 		return nil, err
 	}
-	return tb.sit(b, e.Name), nil
+	p := tb.sit(b, e.Name)
+	p.pooled = i + 1
+	return p, nil
+}
+
+// settle, before a deal, draws again for each chair whose queued bot was
+// a random draw and is now also in another chair of the next-hand lineup.
+// The lineup can change after a draw: an arrival cancelled after another
+// chair's draw gives its chair back to the bot sitting there, which that
+// draw was free to pick. A bot that can't start keeps the earlier pick.
+func (tb *table) settle() {
+	for c := range seats {
+		p := tb.next[c]
+		if p == nil || !p.drawn || p.closed || tb.t.Seated(c).Player == p {
+			continue
+		}
+		twice := false
+		for ch := range seats {
+			q := tb.next[ch]
+			if q == nil || q.closed {
+				q, _ = tb.t.Seated(ch).Player.(*player)
+			}
+			twice = twice || ch != c && q != nil && !q.closed && q.pooled == p.pooled
+		}
+		if !twice {
+			continue
+		}
+		i := tb.draw(tb.seed^0x5ea7, tb.swapped, c)
+		tb.swapped++
+		if i+1 == p.pooled {
+			continue
+		}
+		if again, err := tb.seat(i); err == nil {
+			again.drawn = true
+			tb.queue(c, again)
+		}
+	}
+}
+
+// draw is the pool index of a bot to fill chair c (-1: a chair whose
+// sitter has already stood up): the kth draw from seed among the pool's
+// bots not in the table's next-hand lineup, and not one that failed to
+// load at this table (unloaded). The lineup is each other chair's bot at
+// the next hand: the one queued for it, else the one sitting there; chair
+// c's own sitter and queued bot are leaving, so they don't count. So a
+// table holds no bot twice while the pool has one to spare (a table of six
+// different bots is easier to follow, and holds less memory). When every
+// bot that loads is in the lineup, the draw is from those that load, and
+// when none has loaded, from the whole pool. The table's own state is
+// part of the draw, so a replay with the same seed and the same seat
+// changes seats the same bots.
+func (tb *table) draw(seed uint64, k, c int) int {
+	at := map[int]bool{} // by pooled
+	for ch := range seats {
+		if ch == c {
+			continue
+		}
+		p := tb.next[ch]
+		if p == nil || p.closed {
+			p, _ = tb.t.Seated(ch).Player.(*player)
+		}
+		if p != nil && !p.closed {
+			at[p.pooled] = true
+		}
+	}
+	var free, loads []int
+	for i := range tb.pool {
+		if tb.unloaded[i+1] {
+			continue
+		}
+		loads = append(loads, i)
+		if !at[i+1] {
+			free = append(free, i)
+		}
+	}
+	switch {
+	case len(free) > 0:
+		return free[session.Draw(seed, k, len(free))]
+	case len(loads) > 0:
+		return loads[session.Draw(seed, k, len(loads))]
+	}
+	return session.Draw(seed, k, len(tb.pool))
 }
 
 // sit seats b under its name, or the first of "name 2", "name 3" and so
@@ -558,6 +649,9 @@ func (s *server) open(id, owner, code string) (tb *table, you int, err error) {
 // advance plays on until the hand is over, the table has ended, or a
 // person is to act; the caller holds tb.mu.
 func (tb *table) advance() error {
+	if h, _ := tb.t.Hand(); h == nil || h.Over() {
+		tb.settle()
+	}
 	for {
 		err := tb.t.Advance()
 		tb.report()

@@ -3,6 +3,10 @@
 What changed on the site, release by release, newest first. Each entry is
 the day the change went live.
 
+## December 8, 2026: The six beginner fish
+
+- The six beginner fish (Bass, Perch, Piranha, Sturgeon, Archerfish, Stickleback) now play at the live tables and in sessions. Each comes from a different family of poker AI.
+
 ## November 27, 2026: Bring your own bot to ranked play
 
 - Submit a bot: upload it as a WebAssembly module, with its data files if it needs any. The league checks each upload and keeps it as a numbered version, one new version an hour per account.

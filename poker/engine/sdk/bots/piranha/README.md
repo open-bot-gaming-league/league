@@ -2,7 +2,8 @@
 
 Piranha is a six-seat hold’em bot that samples folds, calls and raises
 from a learned distribution over legal moves. It uses an early checkpoint
-from the neural network behind Orca, trained by self-play after imitation.
+of the neural network in the arena's pilot1 guest, trained by self-play
+after imitation.
 
 ## Build and run
 

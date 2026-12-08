@@ -483,18 +483,21 @@ six-seat ring table, to watch or to play at (`poker/arena/cmd/ringtable`), on
 starts and `/table/ring/` is not served.
 
 Its pool is `OBGL_RING_BOTS`, space-separated `Name=module.wasm@datadir`
-entries; by default the neural player (`guests/pilot1`, seated as Orca) and the rules
-engine's four characters (`guests/tgen`, configs under
-`./arena/ring/animals/`), all built into the image as ring modules under
-`./arena/ring/`. The neural player's weights are not published; they are
-staged with the other bot data (Bot data, above), and the build checks
-them against `ring-data.sha256` and fails on anything else, and the bot itself refuses weights whose sha256 is not
-the one it was built for. A bot whose data directory is missing stops the ring table server at
-start, and with it the container (the entrypoint fails closed). Weights
-that are missing or wrong inside the directory fail that bot's load at
-each table instead: it stands up before its first hand and a draw from
-the pool takes the chair.
-The image build checks the weights' sha256 but plays no ring table:
+entries; by default the six bots of the session pool (`session-pool.json`):
+Bass, Perch, Piranha, Sturgeon, Archerfish and Stickleback, all built into
+the image as ring modules under `./arena/ring/`. A watch table seats each
+of them once, in an order its seed shuffles; a table someone plays at seats
+five of them. A bot that goes bust or stops is replaced by a draw from the
+pool's bots not at that table, so no table seats a bot twice while
+another is free. Piranha's
+weights and Sturgeon's blueprint are not published; they are staged with
+the other bot data (Bot data, above), and the build checks them against
+`ring-data.sha256` and fails on anything else. A bot whose data directory is missing stops the ring table server at
+start, and with it the container (the entrypoint fails closed). A data
+file missing from the directory fails that bot's load at each table
+instead: it stands up before its first hand, and a bot drawn from the
+others in the pool takes the chair.
+The image build checks the data's sha256 but plays no ring table:
 unlike the heads-up guests (`botcheck`, a ranked table at build), the ring
 modules are first exercised when the container starts.
 The build does compile the ring modules to machine code (`ringtable

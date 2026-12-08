@@ -8,8 +8,6 @@ import (
 	"strings"
 	"time"
 	"unicode"
-
-	"github.com/open-bot-gaming-league/league/poker/arena/session"
 )
 
 // The owner of a play table says who holds each chair (api/chair): they
@@ -215,9 +213,9 @@ func (s *server) toBot(tb *table, c int, name string, named bool) error {
 		s.leave(tb, c)
 		return tb.queue(c, nil)
 	}
-	e := tb.pool[session.Draw(tb.seed^0x5ea7, tb.swapped, len(tb.pool))]
+	var i int
 	if named {
-		i := slices.IndexFunc(tb.pool, func(e entrant) bool { return e.Name == name })
+		i = slices.IndexFunc(tb.pool, func(e entrant) bool { return e.Name == name })
 		if i < 0 {
 			names := make([]string, len(tb.pool))
 			for k, e := range tb.pool {
@@ -225,14 +223,15 @@ func (s *server) toBot(tb *table, c int, name string, named bool) error {
 			}
 			return refuse(http.StatusBadRequest, "no bot %q in the pool: %s", name, strings.Join(names, ", "))
 		}
-		e = tb.pool[i]
 	} else {
+		i = tb.draw(tb.seed^0x5ea7, tb.swapped, c)
 		tb.swapped++
 	}
-	p, err := tb.seat(e)
+	p, err := tb.seat(i)
 	if err != nil {
 		return err
 	}
+	p.drawn = !named
 	s.leave(tb, c)
 	return tb.queue(c, p)
 }
@@ -266,10 +265,11 @@ func (s *server) toMe(tb *table, c int) error {
 			return err
 		}
 	case tb.you >= 0 && !tb.stood:
-		back, err := tb.seat(tb.pool[session.Draw(tb.seed^0x5ea7, tb.swapped, len(tb.pool))])
+		back, err := tb.seat(tb.draw(tb.seed^0x5ea7, tb.swapped, tb.you))
 		if err != nil {
 			return err
 		}
+		back.drawn = true
 		tb.swapped++
 		s.leave(tb, tb.you)
 		if err := tb.queue(tb.you, back); err != nil {

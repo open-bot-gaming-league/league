@@ -541,6 +541,176 @@ func TestBustedBotsAreReplaced(t *testing.T) {
 	}
 }
 
+// A bot that stands up is replaced by one from the pool not at the table
+// (the one that stood up is no longer there): no table seats a bot twice. Its new name
+// may be "Shove2 2" (names are not reused), but never a second "Shove2"
+// beside the first.
+func TestReplacementsAreNotAtTheTable(t *testing.T) {
+	var closed atomic.Int32
+	var pool []entrant
+	for i := range 4 {
+		pool = append(pool, native(fmt.Sprintf("Shove%d", i), closingShover{closed: &closed}))
+	}
+	for i := range 3 {
+		pool = append(pool, native(fmt.Sprintf("Caller%d", i), session.Caller{}))
+	}
+	replaced := 0
+	for seed := 1; seed <= 12; seed++ {
+		// Seven bots, one to spare; then six, where the spare is the one
+		// that stood up.
+		ts := serve(t, newServer(pool[:6+seed%2], 60, 4, time.Hour))
+		st := open(t, ts, uint64(seed))
+		for {
+			bots := map[string]int{}
+			for c, s := range st.Seats {
+				bot, _, _ := strings.Cut(s.Name, " ")
+				if d, ok := bots[bot]; ok {
+					t.Fatalf("seed %d hand %d: %s in chairs %d and %d", seed, st.Hand, bot, d, c)
+				}
+				bots[bot] = c
+			}
+			if st.Done {
+				break
+			}
+			var next state
+			if c := call(t, ts, "POST", "/api/next", map[string]any{"table": st.Table, "hand": st.Hand}, &next); c != 200 {
+				t.Fatalf("next at hand %d: %d", st.Hand, c)
+			}
+			for c, s := range next.Seats {
+				if s.Name != st.Seats[c].Name {
+					replaced++
+				}
+			}
+			st = next
+		}
+	}
+	if replaced < 10 {
+		t.Fatalf("%d bots replaced over twelve tables: the test covers too little", replaced)
+	}
+}
+
+// A bot whose data is missing faults at its load and stands up before its
+// first hand. At a watch table of the whole pool, the only bot not at the
+// table is then the one that failed: it is not drawn again, and a bot
+// that loads takes the chair, twice at the table if it must, rather than
+// the table ending on ten failed loads.
+func TestABotThatFailsToLoadIsNotDrawnAgain(t *testing.T) {
+	var closed atomic.Int32
+	var pool []entrant
+	for i := range 5 {
+		pool = append(pool, native(fmt.Sprintf("Shove%d", i), closingShover{closed: &closed}))
+	}
+	var starts atomic.Int32
+	pool = append(pool, entrant{Name: "Unloaded", Seat: func() (sdk.Bot, error) { starts.Add(1); return unloaded{}, nil }})
+	ts := serve(t, newServer(pool, 20, 4, time.Hour))
+	st := open(t, ts, 3)
+	for !st.Done {
+		var next state
+		if c := call(t, ts, "POST", "/api/next", map[string]any{"table": st.Table, "hand": st.Hand}, &next); c != 200 {
+			t.Fatalf("next at hand %d: %d", st.Hand, c)
+		}
+		for c, s := range next.Seats {
+			if strings.HasPrefix(s.Name, "Unloaded") && next.Hand > 0 {
+				t.Fatalf("hand %d: %s in chair %d", next.Hand, s.Name, c)
+			}
+		}
+		st = next
+	}
+	if st.Stopped != "cap" || st.Hand != 20 {
+		t.Fatalf("the table stopped %q at hand %d", st.Stopped, st.Hand)
+	}
+	if n := starts.Load(); n != 1 { // drawn again, it would load again: Sturgeon's blueprint is 163 MB
+		t.Fatalf("the bot that failed to load was started %d times", n)
+	}
+}
+
+// unloaded is a bot whose load failed, as a module's with its data missing.
+type unloaded struct{ session.Caller }
+
+func (unloaded) Fault() *arena.Fault {
+	return &arena.Fault{Kind: arena.FaultKind("start"), Detail: "open /data/x.bin: no such file"}
+}
+
+// The owner gives two chairs to random bots from the pool before every
+// deal, at a table where bots go bust: the draw leaves out the bot it
+// replaces and counts the bot queued for the other chair, so no hand seats
+// a bot twice. (A bust's draw comes after the queued bots sit down.) Pools of seven (one to spare) and of six (the spare is
+// the bot leaving).
+func TestOwnerChangesAndBustsSeatNoBotTwice(t *testing.T) {
+	var closed atomic.Int32
+	var pool []entrant
+	for i := range 7 {
+		pool = append(pool, native(fmt.Sprintf("Shove%d", i), closingShover{closed: &closed}))
+	}
+	const owner = "github:1"
+	changed := 0
+	for seed := uint64(1); seed <= 12; seed++ {
+		s := newServer(pool[:6+seed%2], 40, 4, time.Hour)
+		s.seed = func() uint64 { return seed }
+		ts := serve(t, s)
+		st := openWatch(t, ts, owner)
+		for !st.Done {
+			if st.Hand > 0 { // two chairs: the second draw must count the bot queued for the first
+				st = chairTo(t, ts, st, owner, st.Hand%seats, "bot")
+				st = chairTo(t, ts, st, owner, (st.Hand+3)%seats, "bot")
+				changed += 2
+			}
+			if c := call(t, ts, "POST", "/api/next", map[string]any{"table": st.Table, "owner": owner, "hand": st.Hand}, fresh(&st)); c != 200 {
+				t.Fatalf("seed %d: next at hand %d: %d", seed, st.Hand, c)
+			}
+			bots := map[string]int{}
+			for c, s := range st.Seats {
+				bot, _, _ := strings.Cut(s.Name, " ")
+				if d, ok := bots[bot]; ok {
+					t.Fatalf("seed %d hand %d: %s in chairs %d and %d", seed, st.Hand, bot, d, c)
+				}
+				bots[bot] = c
+			}
+		}
+	}
+	if changed < 100 {
+		t.Fatalf("%d owner changes: the test covers too little", changed)
+	}
+}
+
+// An arrival cancelled after another chair's random draw gives its chair
+// back to the bot sitting there, which that draw was free to pick (the
+// chair was the owner's at the next hand). Before the deal the table draws
+// that chair again, so the hand seats no bot twice.
+func TestACancelledArrivalSeatsNoBotTwice(t *testing.T) {
+	var pool []entrant
+	for i := range 6 {
+		pool = append(pool, native(fmt.Sprintf("Fish%d", i), session.Caller{}))
+	}
+	const owner = "github:1"
+	for seed := uint64(1); seed <= 32; seed++ {
+		s := newServer(pool, 10, 4, time.Hour)
+		s.seed = func() uint64 { return seed }
+		ts := serve(t, s)
+		st := openWatch(t, ts, owner)
+		if c := call(t, ts, "POST", "/api/next", map[string]any{"table": st.Table, "owner": owner, "hand": st.Hand}, fresh(&st)); c != 200 {
+			t.Fatalf("first deal: %d", c)
+		}
+		st = chairTo(t, ts, st, owner, 1, "me")
+		if !st.Arriving {
+			t.Fatal("the owner is not arriving in chair 1")
+		}
+		st = chairTo(t, ts, st, owner, 0, "bot")
+		st = chairTo(t, ts, st, owner, 1, "bot") // the arrival cancelled: chair 1 keeps its bot
+		if c := call(t, ts, "POST", "/api/next", map[string]any{"table": st.Table, "owner": owner, "hand": st.Hand}, fresh(&st)); c != 200 {
+			t.Fatalf("deal: %d", c)
+		}
+		bots := map[string]int{}
+		for c, s := range st.Seats {
+			bot, _, _ := strings.Cut(s.Name, " ")
+			if d, ok := bots[bot]; ok {
+				t.Fatalf("seed %d hand %d: %s in chairs %d and %d", seed, st.Hand, bot, d, c)
+			}
+			bots[bot] = c
+		}
+	}
+}
+
 // A seat holding more than 400 bb between hands starts the next at 400 bb
 // with the rest off the table: the state shows it, and its net counts it.
 func TestStacksCappedAt400BB(t *testing.T) {

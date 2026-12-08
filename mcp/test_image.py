@@ -119,6 +119,26 @@ def test_the_checks_house_bots_are_files_the_image_makes():
         assert os.path.isdir(os.path.join(MCP, "..", "poker", "arena", "guests", "tgen", "animals", animal)), spec
 
 
+def test_the_ring_tables_default_pool_is_the_session_pool_precompiled():
+    """entrypoint.sh's default OBGL_RING_BOTS seats the session pool's bots
+    (deploy/cloudrun/session-pool.json), each from the module and data the
+    pool names, and every module is one the image precompiles."""
+    with open(DOCKERFILE, encoding="utf-8") as f:
+        text = f.read()
+    with open(os.path.join(MCP, "..", "deploy", "cloudrun", "entrypoint.sh"), encoding="utf-8") as f:
+        default = re.search(r'RING_BOTS="\$\{OBGL_RING_BOTS:-([^}]*)\}"', f.read()).group(1)
+    with open(os.path.join(MCP, "..", "deploy", "cloudrun", "session-pool.json"), encoding="utf-8") as f:
+        pool = {b["name"]: ("./" + b["module"], "./" + b["data"] if "data" in b else "") for b in json.load(f)["bots"]}
+    precompiled = re.search(r"^RUN ./arena/bin/ringtable precompile ./arena/ring/native (.+)$", text, re.M).group(1).split()
+    ring = {}
+    for spec in default.split():
+        name, _, place = spec.partition("=")
+        module, _, data = place.partition("@")
+        ring[name] = (module, data)
+        assert module in precompiled, spec
+    assert ring == pool
+
+
 def _image_py():
     spec = importlib.util.spec_from_file_location(
         "image_py", os.path.join(MCP, "..", "deploy", "local", "image.py"))

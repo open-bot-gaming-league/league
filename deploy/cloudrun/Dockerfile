@@ -172,10 +172,11 @@ RUN ./arena/bin/botcheck ./arena/guests/house.wasm
 RUN ./arena/bin/rankedtable play -challenger dove -wasm-pool -guests ./arena/guests -pool clam,shark -seats 2 -hands 200 -out /dev/null
 # Compile the house ring modules to machine code now, into a directory of
 # the image's own (ringtable precompile): a new instance's ring table
-# (entrypoint.sh, -native) then loads them in milliseconds instead of
-# compiling them, about 15 s on one vCPU. An artifact that does not fit the
-# running binary is compiled at start instead, and the log says why.
-RUN ./arena/bin/ringtable precompile ./arena/ring/native ./arena/ring/pilot1.wasm ./arena/ring/tgen.wasm
+# (entrypoint.sh, -native: the six fish) and botcheck (tgen) then load
+# them in milliseconds instead of compiling them at start. An artifact
+# that does not fit the running binary is compiled at start instead, and
+# the log says why.
+RUN ./arena/bin/ringtable precompile ./arena/ring/native ./arena/ring/tgen.wasm ./arena/ring/bass.wasm ./arena/ring/perch.wasm ./arena/ring/piranha.wasm ./arena/ring/sturgeon.wasm ./arena/ring/archerfish.wasm ./arena/ring/stickleback.wasm
 
 # Cloud Run sets $PORT and expects the container to listen on it;
 # entrypoint.sh reads it for the MCP server and sets OBGL_TRANSPORT=http
