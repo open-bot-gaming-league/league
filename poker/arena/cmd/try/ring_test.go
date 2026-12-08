@@ -58,10 +58,23 @@ func TestTryRing(t *testing.T) {
 		t.Fatalf("shark: %v\n%s", err, out.String())
 	}
 	s := out.String()
-	for _, want := range []string{"chairs: ", "You", "Dove2", "Clam2", "100 hands (stopped: cap)", "your bot: ", "ok: no fault"} {
+	for _, want := range []string{"chairs: ", "100 hands (stopped: cap)", "your bot: ", "ok: no fault"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("shark: no %q in\n%s", want, s)
 		}
+	}
+	// The whole field: each fish once, and the bot, in the six chairs.
+	seated := map[string]int{}
+	for _, n := range strings.Split(chairsOf(s), ", ") {
+		seated[n]++
+	}
+	for _, n := range []string{"You", "Dove", "Clam", "Shark", "Dove2", "Clam2"} {
+		if seated[n] != 1 {
+			t.Errorf("shark: %s in %d chairs, want 1: %s", n, seated[n], chairsOf(s))
+		}
+	}
+	if strings.Contains(s, "not the beginner field") {
+		t.Errorf("shark: a full field called short:\n%s", s)
 	}
 	for _, c := range []struct{ bot, want string }{
 		{"panic", "decisions played for it"},
@@ -88,9 +101,9 @@ func TestTryRingLeavesOutFishThatDoNotStart(t *testing.T) {
 		t.Fatalf("%v\n%s", err, out.String())
 	}
 	s := out.String()
-	chairs := s[strings.Index(s, "chairs: "):]
-	chairs = chairs[:strings.Index(chairs, "\n")]
+	chairs := chairsOf(s)
 	if !strings.Contains(s, "Broken is left out: it does not start here") || !strings.Contains(s, "Needy is left out: it needs its data") ||
+		!strings.Contains(s, "not the beginner field: 1 of the 3 fish play here") ||
 		strings.Contains(chairs, "Broken") || strings.Contains(chairs, "Needy") || strings.Count(chairs, "Dove") != 5 {
 		t.Errorf("\n%s", s)
 	}
@@ -107,6 +120,19 @@ func TestTryRingLeavesOutFishThatDoNotStart(t *testing.T) {
 	if err := run([]string{in("shark"), "-hands", "50"}, &out); err == nil || !strings.Contains(err.Error(), "no beginner fish starts") {
 		t.Errorf("no fish: %v", err)
 	}
+}
+
+// chairsOf is the chairs try printed, "a, b, ...".
+func chairsOf(s string) string {
+	i := strings.Index(s, "chairs: ")
+	if i < 0 {
+		return ""
+	}
+	s = s[i+len("chairs: "):]
+	if j := strings.Index(s, "\n"); j >= 0 {
+		s = s[:j]
+	}
+	return s
 }
 
 func TestTryFlags(t *testing.T) {

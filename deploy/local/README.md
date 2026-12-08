@@ -34,7 +34,8 @@ Files: `run.sh`, `common.sh` (env handling), `image.py` (Dockerfile emulator), `
 only against a server wired to a test IdP, signs in and plays), `release-contract.sh` (a bot built the documented
 way at a sha still passes the release's submission check and plays at a six-seat table run by the release's session code,
 with the sha's `try` built against it: `release-contract.sh <sha> <release-sha>`, both commits already in the repository;
-it needs Go and no running stack).
+it needs Go and no running stack; with `OBGL_PIRANHA_DATA` and `OBGL_STURGEON_DATA` set, the table is the whole beginner
+field).
 
 ## Bot data and the manifest
 

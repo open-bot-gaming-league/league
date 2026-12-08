@@ -38,7 +38,8 @@ const you = "You"
 // the beginner fish in the other five chairs (session.NewPlan and
 // session.Run, the code a league session runs). A fish that does not
 // start here (Piranha's and Sturgeon's data are a download) is left out,
-// and its chairs drawn from the others. It prints what the sandbox saw of
+// and its chairs drawn from the others, with repeats, which it says: with
+// all five, each sits once. It prints what the sandbox saw of
 // the bot, and refuses it, with an error, if it stopped (a fault) or any
 // of its decisions was played for it (an illegal move or an error).
 func ring(w io.Writer, path, data, fishData string, hands int, seed uint64) error {
@@ -72,6 +73,9 @@ func ring(w io.Writer, path, data, fishData string, hands int, seed uint64) erro
 	}
 	if len(pool) == 0 {
 		return errors.New("no beginner fish starts here: nothing to play against")
+	}
+	if len(pool) < len(beginners) {
+		fmt.Fprintf(w, "not the beginner field: %d of the %d fish play here, their chairs drawn from them with repeats\n", len(pool), len(beginners))
 	}
 	p, err := session.NewPlan("try", seed, 1, mine.Entrant, pool)
 	if err != nil {
