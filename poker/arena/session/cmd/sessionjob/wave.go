@@ -58,6 +58,7 @@ type wave struct {
 	attempt   int    // CLOUD_RUN_TASK_ATTEMPT + 1
 	execution string // CLOUD_RUN_EXECUTION
 	deadline  time.Time
+	memory    map[string]uint64 // OBGL_SESSION_MEMORY: a bot's reservation raised since the plan, by name
 	work      string
 	now       func() time.Time
 	log       *slog.Logger
@@ -102,6 +103,9 @@ func (w wave) play(ctx context.Context) error {
 	if len(bytes.TrimSpace(secret)) == 0 {
 		return fmt.Errorf("sessionjob: the session's secret is empty")
 	}
+	if err := raised(p, w.memory); err != nil {
+		return err
+	}
 	need := seated(p, n) // only the bots these tables seat come down
 	log.Info("tables", "tables", n, "bots", len(need), "deadline", w.deadline.UTC().Format(time.RFC3339))
 	mods, err := fetch(ctx, w.files, w.work, req.Modules, req.Data, need, w.now, log)
@@ -116,7 +120,13 @@ func (w wave) play(ctx context.Context) error {
 	if err := sink.Filed(p); err != nil {
 		return err
 	}
-	seat := func(_ int, e session.Entrant) (sdk.Bot, error) { return mods[e.Name].StartWithin(e.Memory) }
+	seat := func(_ int, e session.Entrant) (sdk.Bot, error) {
+		memory := e.Memory
+		if m, ok := w.memory[e.Name]; ok {
+			memory = m
+		}
+		return mods[e.Name].StartWithin(memory)
+	}
 	recs, err := session.RunTables(ctx, p, n, session.Options{Seat: seat, Sink: sink, Stop: w.stop(ctx, log),
 		Deadline: w.deadline, EndOnOutgrowth: true})
 	for _, r := range recs {
@@ -127,6 +137,30 @@ func (w wave) play(ctx context.Context) error {
 	}
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("sessionjob: stopped from outside: %w", err)
+	}
+	return nil
+}
+
+// raised checks the reservations raised since the plan (memory, by bot
+// name): each is a bot of the plan's, raised (not lowered) from its
+// plan's (a whole seat if it has none), and within a seat's memory limit.
+func raised(p session.Plan, memory map[string]uint64) error {
+	plan := map[string]uint64{p.Challenger.Name: p.Challenger.Memory}
+	for _, e := range p.Pool {
+		plan[e.Name] = e.Memory
+	}
+	for name, m := range memory {
+		was, ok := plan[name]
+		if was == 0 {
+			was = p.Limits.MemoryBytes // no reservation: seated with a whole seat
+		}
+		switch {
+		case !ok:
+			return fmt.Errorf("sessionjob: OBGL_SESSION_MEMORY names %q, no bot of the plan's", name)
+		case m < was || m > p.Limits.MemoryBytes:
+			return fmt.Errorf("sessionjob: OBGL_SESSION_MEMORY gives %s %d bytes: its plan reserves %d, a seat holds at most %d",
+				name, m, was, p.Limits.MemoryBytes)
+		}
 	}
 	return nil
 }
@@ -234,5 +268,10 @@ func waveFromEnv(env func(string) string) (wave, bool, error) {
 		return w, true, fmt.Errorf("sessionjob: OBGL_SESSION_DEADLINE must be a Unix time in seconds, got %q", env("OBGL_SESSION_DEADLINE"))
 	}
 	w.deadline = time.Unix(d, 0)
+	if s := env("OBGL_SESSION_MEMORY"); s != "" {
+		if err := json.Unmarshal([]byte(s), &w.memory); err != nil {
+			return w, true, fmt.Errorf("sessionjob: OBGL_SESSION_MEMORY must be a JSON object of bot names to bytes: %w", err)
+		}
+	}
 	return w, true, nil
 }

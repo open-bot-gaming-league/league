@@ -6,6 +6,9 @@ from __future__ import annotations
 import asyncio
 import datetime
 import json
+import math
+import re
+from pathlib import Path
 
 import pytest
 
@@ -48,8 +51,10 @@ class FakeWaves:
         self.cancels.append(name)
 
 
-PLAN = {"session": SID, "tables": 0, "challenger": {"name": "Mine", "memory": GIB // 2},
-        "pool": [{"name": f"F{i}", "memory": 64 << 20} for i in range(5)]}
+SEAT = GIB  # a seat's memory limit
+PLAN = {"session": SID, "tables": 0, "limits": {"memory_bytes": SEAT},
+        "challenger": {"name": "Mine", "module_sha": "c" * 64, "memory_bytes": GIB // 2},
+        "pool": [{"name": f"F{i}", "module_sha": f"{i}" * 64, "memory_bytes": 64 << 20} for i in range(5)]}
 
 
 def world(rate=50.0, budget=ss.BUDGET_USD):
@@ -269,6 +274,136 @@ def test_a_step_files_no_wave_the_reserve_can_not_hold(monkeypatch):
     assert p["step"] == 2 and len(p["launches"]) == 1 and len(waves.runs) == 1 and p["next_table"] == n0
 
 
+def outgrew(store, clock, t, *entries):
+    """Table t's last record: ended on an outgrowth, entries (name, memory) outgrown."""
+    asyncio.run(store.put(*so.table_key(SID, t), {"claim": "e", "record": {
+        "table": t, "state": "done", "stop_reason": "outgrowth", "hands": 3, "wall": {"hz": 1.0, "clock0": iso(clock() - 30)},
+        "entries": [{"name": n, "module_sha": m, "memory_bytes": b, "outgrew": True} for n, m, b in entries]},
+        "chunks": {"next": 0, "hands": 0, "got": {}}, "updated": clock()}))
+
+
+def test_the_plan_memory_key_is_gos():
+    src = (Path(__file__).parent.parent / "poker/arena/session/plan.go").read_text()
+    assert re.search(r'Memory uint64 `json:"' + sr.MEMORY + r',omitempty"`', src)
+
+
+def test_an_outgrown_challenger_is_raised_its_peak_filed_and_its_next_wave_told():
+    r, store, bucket, waves, clock = world(rate=1.0, budget=1.0)
+    asyncio.run(r.launch(SID, progress(store)["launches"][0]))
+    assert waves.runs[0]["env"]["OBGL_SESSION_MEMORY"] == "{}"
+    before = progress(store)["field"]["table_bytes"]
+    clock.t += ss.START_S + 5
+    outgrew(store, clock, 0, ("Mine", "c" * 64, GIB // 2 + 5))
+    asyncio.run(r.step(SID, force=True))
+    p = progress(store)
+    want = math.ceil(sr.RAISE * (GIB // 2 + 5))
+    assert p["memory"]["raised"] == {"Mine": want} and p["outgrown"] == [0]
+    assert p["field"]["table_bytes"] == before - GIB // 2 + want
+    peak = asyncio.run(store.get(sr.PEAKS, "c" * 64 + ".-"))
+    assert peak["peak_bytes"] == GIB // 2 + 5 and peak["outgrowths"] == 1
+    clock.t += 6
+    asyncio.run(r.step(SID))  # counted once
+    assert asyncio.run(store.get(sr.PEAKS, "c" * 64 + ".-"))["outgrowths"] == 1 and progress(store)["outgrown"] == [0]
+    # a later outgrowth seen using less keeps the higher peak, and counts
+    asyncio.run(store.put(sr.PEAKS, "c" * 64 + ".-", {"peak_bytes": GIB, "outgrowths": 1, "at": 1.0}))
+    clock.t += 6
+    outgrew(store, clock, 1, ("Mine", "c" * 64, GIB // 2))
+    asyncio.run(r.step(SID, force=True))
+    peak = asyncio.run(store.get(sr.PEAKS, "c" * 64 + ".-"))
+    assert peak["peak_bytes"] == GIB and peak["outgrowths"] == 2 and progress(store)["outgrown"] == [0, 1]
+    # a wave filed from now on carries the raised reservation to its tasks
+    p = progress(store)
+    l = sr.launch_of(p["launches"][0])
+    w = sr.launch_dict(p, ss.Launch(l.size, p["next_table"], 1, 1, clock(), None), p["step"] + 1, 1.0)
+    asyncio.run(r.launch(SID, w))
+    assert json.loads(waves.runs[-1]["env"]["OBGL_SESSION_MEMORY"]) == p["memory"]["raised"]
+    assert p["memory"]["raised"]["Mine"] == want  # table 1 ran with the plan's: its report raises it no further
+
+
+def test_a_table_already_counted_in_the_write_is_not_counted_again():
+    # Two steps that both read it before either wrote: the write's own copy decides.
+    p = {"memory": sr.memory_of(PLAN), "outgrown": [3], "field": {"table_bytes": 0}, "launches": []}
+    out, got = {}, {(sr.PEAKS, "c" * 64 + ".-"): None}
+    sr.Runner._outgrown(p, {3: [{"name": "Mine", "module_sha": "c" * 64, "memory_bytes": GIB}]}, got, out, 1.0)
+    assert out == {} and p["memory"]["raised"] == {} and p["outgrown"] == [3]
+
+
+def test_reservations_rise_from_what_the_table_ran_with_and_stop_at_a_seat():
+    m = sr.memory_of(PLAN)
+    base = dict(m["bots"])
+    assert sr.raise_for(m, [{"name": "F1", "memory_bytes": 10}], base) == [] and m["raised"]["F1"] == math.ceil(sr.RAISE * (64 << 20))
+    once = m["raised"]["F1"]
+    # a table seated with the raised reservation raises it again
+    assert sr.raise_for(m, [{"name": "F1", "memory_bytes": 10}], {**base, "F1": once}) == []
+    assert m["raised"]["F1"] == math.ceil(sr.RAISE * once)
+    # a late report from a table seated before the raise never lowers it
+    assert sr.raise_for(m, [{"name": "F1", "memory_bytes": 10}], base) == [] and m["raised"]["F1"] == math.ceil(sr.RAISE * once)
+    assert sr.raise_for(m, [{"name": "Mine", "memory_bytes": SEAT - 1}], base) == [] and m["raised"]["Mine"] == SEAT
+    # what stops it is outgrowing a whole seat, not a raise to one
+    assert sr.raise_for(m, [{"name": "Mine", "memory_bytes": SEAT}], base) == []
+    assert sr.raise_for(m, [{"name": "Mine", "memory_bytes": SEAT}], {**base, "Mine": SEAT}) == ["Mine"]
+
+
+def test_many_tables_of_one_wave_outgrowing_raise_once():
+    """Ten tables seated with the same reservation, outgrowing at it in one
+    step, are one measurement: one RAISE, no stop, ten counted."""
+    p = {"memory": sr.memory_of(PLAN), "outgrown": [], "field": {"table_bytes": 0},
+         "launches": [{"first": 0, "tables": 10, "raised": {}}]}
+    grown = {t: [{"name": "Mine", "module_sha": "c" * 64, "memory_bytes": GIB // 2}] for t in range(10)}
+    out = {}
+    full = sr.Runner._outgrown(p, grown, {(sr.PEAKS, "c" * 64 + ".-"): None}, out, 1.0)
+    assert full == set() and p["memory"]["raised"] == {"Mine": math.ceil(sr.RAISE * (GIB // 2))}
+    assert out[(sr.PEAKS, "c" * 64 + ".-")]["outgrowths"] == 10
+
+def test_no_reservation_is_a_whole_seat():
+    plan = {**PLAN, "challenger": {"name": "Mine", "module_sha": "c" * 64},
+            "pool": [{"name": "F0", "module_sha": "0" * 64, "memory_bytes": 0}] + PLAN["pool"][1:]}
+    m = sr.memory_of(plan)
+    assert m["bots"]["Mine"] == SEAT and m["bots"]["F0"] == SEAT
+    assert sr.table_bytes(m) == SEAT + SEAT + 4 * (64 << 20)
+
+
+def test_outgrowths_from_tables_seated_below_a_seat_never_stop_the_session():
+    """Two tables of the first wave outgrow 0.95 of a seat in one step,
+    and later one of a wave filed before that: the first raises the reservation to a whole seat,
+    and none of them ran with one, so none stops the session. A table of
+    a wave filed after, seated with the whole seat, that outgrows it does."""
+    r, store, bucket, waves, clock = world(rate=1.0, budget=1.0)
+    first = progress(store)["launches"][0]
+    assert first["tables"] == 2
+    asyncio.run(r.launch(SID, first))
+    # a second wave filed before any outgrowth: seated with the plan's
+    p = progress(store)
+    l = sr.launch_of(first)
+    old = sr.launch_dict(p, ss.Launch(l.size, p["next_table"], 1, 1, clock(), None), p["step"] + 1, 1.0)
+    assert old["raised"] == {}
+    key = (so.PROGRESS, SID)
+    asyncio.run(store.transact([key], lambda got: {key: {**got[key], "launches": got[key]["launches"] + [old],
+                                                         "next_table": got[key]["next_table"] + 1}}))
+    clock.t += ss.START_S + 5
+    near = SEAT * 95 // 100
+    outgrew(store, clock, 0, ("Mine", "c" * 64, near))
+    outgrew(store, clock, 1, ("Mine", "c" * 64, near))
+    asyncio.run(r.step(SID, force=True))
+    p = progress(store)
+    assert not p.get("stop") and p["memory"]["raised"] == {"Mine": SEAT} and sorted(p["outgrown"]) == [0, 1]
+    assert waves.cancels == []
+    clock.t += 6
+    outgrew(store, clock, old["first"], ("Mine", "c" * 64, near))
+    asyncio.run(r.step(SID, force=True))
+    p = progress(store)
+    assert not p.get("stop") and p["memory"]["raised"] == {"Mine": SEAT} and waves.cancels == []
+    assert asyncio.run(store.get(sr.PEAKS, "c" * 64 + ".-"))["outgrowths"] == 3
+    w = sr.launch_dict(p, ss.Launch(l.size, p["next_table"], 1, 1, clock(), None), p["step"] + 1, 1.0)
+    assert w["raised"] == {"Mine": SEAT}
+    asyncio.run(store.transact([key], lambda got: {key: {**got[key], "launches": got[key]["launches"] + [w],
+                                                         "next_table": got[key]["next_table"] + 1}}))
+    clock.t += 6
+    outgrew(store, clock, w["first"], ("Mine", "c" * 64, SEAT))
+    asyncio.run(r.step(SID, force=True))
+    assert progress(store)["stop"] == "outgrown"
+
+
 def test_a_refused_wave_ended_and_a_session_that_never_played_stops_start_failed():
     r, store, bucket, waves, clock = world()
     waves.fail = RunApiError(403, "denied")
@@ -331,7 +466,9 @@ def test_a_closed_session_takes_no_more_steps():
 
 
 def test_the_field_reserves_the_challenger_and_the_five_largest_defenders():
-    f = sr.field_of({"challenger": {"memory": 100}, "pool": [{"memory": m} for m in (1, 50, 7, 9, 3, 40)]}, 5)
+    p = lambda c, pool: {"limits": {"memory_bytes": 1000}, "challenger": {"name": "C", "memory_bytes": c},  # noqa: E731
+                         "pool": [{"name": f"P{i}", "memory_bytes": m} for i, m in enumerate(pool)]}
+    f = sr.field_of(p(100, (1, 50, 7, 9, 3, 40)), 5)
     assert f.table_bytes == 100 + 50 + 40 + 9 + 7 + 3 and f.data_bytes == 5
-    f = sr.field_of({"challenger": {"memory": 100}, "pool": [{"memory": 10}, {"memory": 30}]}, 0)
+    f = sr.field_of(p(100, (10, 30)), 0)
     assert f.table_bytes == 100 + 30 * 5  # a pool of two draws with repeats: the largest, five times

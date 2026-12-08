@@ -312,6 +312,73 @@ func TestWaveCancelled(t *testing.T) {
 	}
 }
 
+// A bot's reservation raised since the plan (OBGL_SESSION_MEMORY): its
+// seats hold the raised memory. Under the plan's, the challenger outgrows
+// its seat and the table ends; raised, the table plays on.
+func TestWaveRaisedMemory(t *testing.T) {
+	play := func(memory map[string]uint64) (session.TableRecord, error) {
+		p, b, pub, w := filed(t, 0, 1, 1, 0, time.Now().Add(2*time.Minute))
+		p.Challenger.Memory = 1 << 20 // below what it needs to load
+		req, _ := json.Marshal(request{V: 1, Plan: p.JSON(), PlanSHA: p.SHA(), Modules: map[string]string{}, Data: map[string]map[string]string{}})
+		var old request
+		_ = json.Unmarshal(b.objects["run/sessions/sess-1/request.json"], &old)
+		var r request
+		_ = json.Unmarshal(req, &r)
+		r.Modules, r.Data = old.Modules, old.Data
+		req, _ = json.Marshal(r)
+		b.put("run/sessions/sess-1/request.json", req)
+		w.memory = memory
+		go func() {
+			for lastRecords(t, pub)["0"].Hands < 20 {
+				if lastRecords(t, pub)["0"].Stop == "outgrowth" {
+					return
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			b.put("run/sessions/sess-1/stop", nil)
+		}()
+		err := w.play(context.Background())
+		return lastRecords(t, pub)["0"], err
+	}
+	r, err := play(nil)
+	if err != nil || r.Stop != "outgrowth" {
+		t.Fatalf("under the plan's reservation: stop %q, %v", r.Stop, err)
+	}
+	var grew *session.EntryRecord
+	for i, e := range r.Entries {
+		if e.Challenger && e.Outgrew {
+			grew = &r.Entries[i]
+		}
+	}
+	if grew == nil {
+		t.Fatalf("no outgrown challenger in %+v", r.Entries)
+	}
+	p, _, _, _ := filed(t, 0, 1, 1, 0, time.Now())
+	r, err = play(map[string]uint64{grew.Name: p.Limits.MemoryBytes})
+	if err != nil || r.Stop != "stopped" || r.Hands < 20 {
+		t.Fatalf("raised: stop %q after %d hands, %v", r.Stop, r.Hands, err)
+	}
+	for _, m := range []map[string]uint64{{"nobody": 1 << 30}, {grew.Name: 1 << 10}, {grew.Name: p.Limits.MemoryBytes + 1}} {
+		if _, err := play(m); err == nil || !strings.Contains(err.Error(), "OBGL_SESSION_MEMORY") {
+			t.Errorf("%v: %v", m, err)
+		}
+	}
+}
+
+// A bot with no reservation in its plan is seated with a whole seat, so
+// any raise below that is a lowering.
+func TestRaisedFromNoReservation(t *testing.T) {
+	p, _, _, _ := filed(t, 0, 1, 1, 0, time.Now())
+	p.Pool[0].Memory = 0
+	limit := p.Limits.MemoryBytes
+	if err := raised(p, map[string]uint64{p.Pool[0].Name: limit / 2}); err == nil {
+		t.Fatal("a raise below a whole seat, from none, was taken")
+	}
+	if err := raised(p, map[string]uint64{p.Pool[0].Name: limit}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestWaveFromEnv(t *testing.T) {
 	base := map[string]string{"OBGL_SESSION_ID": "s-1", "OBGL_SESSION_RUN_BUCKET": "run", "OBGL_SESSION_FIRST": "8",
 		"OBGL_SESSION_TABLES": "5", "OBGL_SESSION_PER_TASK": "2", "OBGL_SESSION_DEADLINE": "1800000000",
@@ -322,11 +389,19 @@ func TestWaveFromEnv(t *testing.T) {
 		w.execution != "obgl-session-c2m4-abc" || w.bucket != "run" {
 		t.Fatalf("%+v %v %v", w, ok, err)
 	}
+	m := map[string]string{"OBGL_SESSION_MEMORY": `{"Mine v1": 1073741824}`}
+	for a, b := range base {
+		m[a] = b
+	}
+	if w, _, err := waveFromEnv(env(m)); err != nil || w.memory["Mine v1"] != 1<<30 {
+		t.Fatalf("memory: %v %v", w.memory, err)
+	}
 	if _, ok, err := waveFromEnv(env(map[string]string{})); ok || err != nil {
 		t.Fatalf("no session: %v %v", ok, err)
 	}
 	for k, v := range map[string]string{"OBGL_SESSION_RUN_BUCKET": "", "OBGL_SESSION_ID": "a/b", "OBGL_SESSION_TABLES": "0",
-		"OBGL_SESSION_PER_TASK": "x", "OBGL_SESSION_FIRST": "-1", "OBGL_SESSION_DEADLINE": "", "CLOUD_RUN_TASK_INDEX": "-2"} {
+		"OBGL_SESSION_PER_TASK": "x", "OBGL_SESSION_FIRST": "-1", "OBGL_SESSION_DEADLINE": "", "CLOUD_RUN_TASK_INDEX": "-2",
+		"OBGL_SESSION_MEMORY": "[1]"} {
 		m := map[string]string{}
 		for a, b := range base {
 			m[a] = b

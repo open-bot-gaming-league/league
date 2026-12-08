@@ -244,7 +244,9 @@ def run_log(s: dict) -> list[dict]:
 
 
 _STOPS = {"cap": "its hand cap", "clock": "its minute of play", "session_deadline": "the session's deadline",
-          "fault": "the challenger stood up", "host": "the host stopped it", "error": "an error"}
+          "fault": "the challenger stood up", "host": "the host stopped it", "error": "an error",
+          "outgrowth": "a bot outgrew its memory; the table was replaced", "stopped": "the session stopped",
+          "deadline": "its wave's deadline"}
 
 
 class Boards:

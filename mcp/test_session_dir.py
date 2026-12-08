@@ -349,3 +349,8 @@ def test_continuation_bets_counted_from_the_hand_lines():
 def test_continuation_bets_by_hand(events, want):
     ev = [{"seat": s, "kind": k, "round": r} for s, k, r in events]
     assert session_dir._cbets(ev) == want == _cbets_by_rule(ev)
+
+
+def test_every_stop_a_table_record_can_give_reads_as_words():
+    for why in ("cap", "clock", "session_deadline", "deadline", "stopped", "outgrowth", "fault", "host", "error"):
+        assert why in session_dir._STOPS, why

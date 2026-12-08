@@ -38,6 +38,7 @@ OBGL_SESSION_RUN_BUCKET turns it on (session_queue.queue_from_env), and then the
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import os
@@ -47,6 +48,7 @@ from pathlib import Path
 
 from bot_files import bot_key
 from bots import HEADS_UP, HEADS_UP_NOTE, RING, Bots
+import session_run
 from session_queue import QueueError, Seat, SessionQueue, data_sha
 
 HOUSE = "house/"  # the house bots' files in the bots' bucket, by sha256
@@ -129,8 +131,21 @@ class SessionStarter:
         challenger = Seat(label, entry["wasm"]["sha256"], url(entry["wasm"]["sha256"]),
                           data_sha(files) if files else "", {f["path"]: url(f["sha256"]) for f in files},
                           sum(f["size"] for f in files), int(entry.get("memory_bytes", 0)))
-        index = await self.queue.add(account, challenger, self.pool)
+        challenger, *pool = [await self._peaked(s) for s in [challenger, *self.pool]]
+        index = await self.queue.add(account, challenger, pool)
         return {"session": index["plan"]["session"], "state": index["state"], "tables": index["plan"]["tables"]}
+
+
+    async def _peaked(self, s: Seat) -> Seat:
+        """s with the most memory it has been seen to use: its own peak, or
+        what a session saw it use when it outgrew its seat (bot-peaks, filed
+        by session_run), whichever is more."""
+        if not s.peak_bytes:  # never measured: its seats are reserved whole
+            return s
+        seen = await self.queue.store.get(session_run.PEAKS, session_run.peak_key(s.entrant()))
+        if seen is None or int(seen["peak_bytes"]) <= s.peak_bytes:
+            return s
+        return dataclasses.replace(s, peak_bytes=int(seen["peak_bytes"]))
 
 
 def session_starter_from_env(env: Mapping[str, str], queue: SessionQueue | None, bots: Bots | None) -> SessionStarter | None:

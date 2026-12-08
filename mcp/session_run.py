@@ -34,11 +34,28 @@ still stops, and spends at most RESERVE budgets (a wave whose first
 BILLED_MIN does not fit is not started); the worker's step holds it to
 the budget.
 
+A table that ends on an outgrowth (a seat outgrew its memory reservation,
+its last record says so) is replaced like any ended one, under new
+numbers. The step that sees it raises the reservation of each bot that
+outgrew, to RAISE times the most it was seen to use, at most a seat's
+limit (from what that table was seated with, never below an earlier
+raise); the field's table size follows, and every wave filed from then on
+gives its tasks the raised reservations (OBGL_SESSION_MEMORY). In the same
+write it files each such bot's peak (max-only) and outgrowth count in
+bot-peaks, which the next session's reservations start from
+(session_start). A challenger that outgrew a whole seat can't be seated:
+the session stops, "outgrown".
+
     store "session-progress"  {step, last_step_at, next_table, first_hand,
-                               field, spent, stop, stop_at, launches: [
+                               field, spent, stop, stop_at, memory: {
+                               challenger, seat, bots, raised}, outgrown
+                               (tables counted), launches: [
                                {step, size, first, tables, per_task, at,
                                 deadline, timeout_s, execution, ended,
-                                cancelled_at}]}
+                                cancelled_at, raised}]}
+    store "bot-peaks"         "<module sha>.<data sha, - if none>":
+                              {peak_bytes, outgrowths, at}: numbers about a
+                              module, no account's
 """
 
 from __future__ import annotations
@@ -47,6 +64,7 @@ import copy
 import datetime
 import json
 import logging
+import math
 import time
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Protocol
@@ -77,13 +95,79 @@ class RunBucket(Protocol):
     def put_once(self, name: str, data: bytes) -> bool: ...
 
 
-def field_of(plan: Mapping[str, Any], data_bytes: int, rate: float = PREDICTED_RATE) -> ss.Field:
-    """What a table of the plan's needs: the challenger's reservation and
-    the five largest of the pool's (a pool of fewer draws with repeats),
-    and every bot's data on each task's disk."""
-    pool = sorted((int(e.get("memory") or 0) for e in plan["pool"]), reverse=True)
+PEAKS = "bot-peaks"  # store kind: {peak_bytes, outgrowths, at} by bot (peak_key), max-only
+MEMORY = "memory_bytes"  # an Entrant's reservation in a plan as Go writes it (session.Entrant)
+RAISE = 1.1  # a bot that outgrew its reservation gets this much more than it was seen to use
+
+
+def memory_of(plan: Mapping[str, Any]) -> dict:
+    """The plan's reservations, as the session's progress keeps them:
+    {challenger, seat (a seat's limit), bots: {name: bytes}, raised: {}}.
+    A bot with no reservation (0 or none) is seated with a whole seat
+    (session.Entrant), and counted so."""
+    seat = int(plan["limits"][MEMORY])
+    bots = {e["name"]: int(e.get(MEMORY) or 0) or seat for e in [plan["challenger"], *plan["pool"]]}
+    return {"challenger": plan["challenger"]["name"], "seat": seat, "bots": bots, "raised": {}}
+
+
+def ran_with(m: Mapping[str, Any], launches: Sequence[Mapping[str, Any]], t: int) -> dict:
+    """The reservations table t was seated with: the plan's, raised by its
+    wave's (each wave keeps those it was filed with)."""
+    for w in launches:
+        if w["first"] <= t < w["first"] + w["tables"]:
+            return {**m["bots"], **(w.get("raised") or {})}
+    return dict(m["bots"])
+
+
+def table_bytes(m: Mapping[str, Any]) -> int:
+    """What a table needs, with the reservations as they are now: the
+    challenger's and the five largest of the pool's (a pool of fewer
+    draws with repeats)."""
+    now = {**m["bots"], **m["raised"]}
+    pool = sorted((v for k, v in now.items() if k != m["challenger"]), reverse=True)
     defenders = pool[:5] if len(pool) >= 5 else pool[:1] * 5  # with repeats, any chair may draw the largest
-    return ss.Field(table_bytes=int(plan["challenger"].get("memory") or 0) + sum(defenders), data_bytes=data_bytes, rate=rate)
+    return now[m["challenger"]] + sum(defenders)
+
+
+def field_of(plan: Mapping[str, Any], data_bytes: int, rate: float = PREDICTED_RATE) -> ss.Field:
+    """What a table of the plan's needs (table_bytes), and every bot's data
+    on each task's disk."""
+    return ss.Field(table_bytes=table_bytes(memory_of(plan)), data_bytes=data_bytes, rate=rate)
+
+
+def outgrown(docs: Mapping[int, Mapping[str, Any]]) -> dict[int, list[dict]]:
+    """The tables whose last record ended them on an outgrowth, each with
+    the entries that outgrew their seats."""
+    out = {}
+    for t, d in docs.items():
+        r = d.get("record") or {}
+        if r.get("state") in session_open.TERMINAL and r.get("stop_reason") == "outgrowth":
+            out[t] = [e for e in r.get("entries", []) if e.get("outgrew")]
+    return out
+
+
+def peak_key(e: Mapping[str, Any]) -> str:
+    """A bot's bot-peaks document: its module's sha and its data's ("-": none)."""
+    return f"{e['module_sha']}.{e.get('data_sha') or '-'}"
+
+
+def raise_for(m: dict, entries: Sequence[Mapping[str, Any]], ran: Mapping[str, int]) -> list[str]:
+    """Raise m's reservations for the entries that outgrew the reservations
+    their table ran with (ran): RAISE times the most each was seen to use,
+    or its reservation there if that is more, at most a seat's limit, and
+    never below what m has already raised it to (an older table's report
+    may come after a newer raise). The names of those that outgrew a whole
+    seat (they can't be given more)."""
+    full = []
+    for e in entries:
+        name = e["name"]
+        was = ran.get(name, m["seat"])
+        if was >= m["seat"]:
+            full.append(name)
+            continue
+        now = m["raised"].get(name, m["bots"].get(name, m["seat"]))
+        m["raised"][name] = max(now, min(m["seat"], math.ceil(RAISE * max(int(e.get(MEMORY) or 0), was))))
+    return full
 
 
 def field_from(d: Mapping[str, Any]) -> ss.Field:
@@ -118,7 +202,8 @@ def launch_dict(progress: Mapping[str, Any], l: ss.Launch, step: int, budget: fl
     if deadline is None:
         return None
     return {"step": step, "size": l.size.name, "first": l.first, "tables": l.tables, "per_task": l.per_task, "at": l.at,
-            "deadline": deadline, "timeout_s": int(deadline - l.at + DEADLINE_MARGIN), "execution": None, "ended": None}
+            "deadline": deadline, "timeout_s": int(deadline - l.at + DEADLINE_MARGIN), "execution": None, "ended": None,
+            "raised": dict(progress.get("memory", {}).get("raised", {}))}
 
 
 def _time(s: str | None) -> float | None:
@@ -167,7 +252,8 @@ class Runner:
         if l is None:
             return None
         p = {"step": 1, "last_step_at": now, "next_table": l.tables, "first_hand": None, "spent": 0.0, "stop": None,
-             "field": {"table_bytes": f.table_bytes, "data_bytes": f.data_bytes, "rate": f.rate}}
+             "field": {"table_bytes": f.table_bytes, "data_bytes": f.data_bytes, "rate": f.rate},
+             "memory": memory_of(plan), "outgrown": []}
         w = launch_dict(p, l, 1, self.budget)
         if w is None:
             return None
@@ -187,7 +273,8 @@ class Runner:
         latest_end."""
         size = CLASSES[d["size"]]
         env = {"OBGL_SESSION_ID": sid, "OBGL_SESSION_FIRST": str(d["first"]), "OBGL_SESSION_TABLES": str(d["tables"]),
-               "OBGL_SESSION_PER_TASK": str(d["per_task"]), "OBGL_SESSION_DEADLINE": str(int(d["deadline"]))}
+               "OBGL_SESSION_PER_TASK": str(d["per_task"]), "OBGL_SESSION_DEADLINE": str(int(d["deadline"])),
+               "OBGL_SESSION_MEMORY": json.dumps(d.get("raised") or {}, sort_keys=True)}
         assert set(env) == set(session_jobs.WAVE_ENV)
         tasks = launch_of(d).tasks
         try:
@@ -238,6 +325,8 @@ class Runner:
             return
         ended = await self._ended(progress, now)
         docs = await session_open.tables(self.store, sid, progress)
+        grown = {t: es for t, es in outgrown(docs).items() if t not in progress.get("outgrown", [])}
+        peaks = sorted({(PEAKS, peak_key(e)) for es in grown.values() for e in es})
         decided: list[tuple[str, Any]] = []
 
         def change(got):
@@ -249,6 +338,14 @@ class Runner:
             for w in p["launches"]:
                 if w.get("ended") is None and w["step"] in ended:
                     w["ended"] = ended[w["step"]]
+            out = {key: p}
+            if "memory" in p:
+                full = self._outgrown(p, grown, got, out, now)
+                for name in sorted(full - {p["memory"]["challenger"]}):
+                    log.warning("session %s: %s outgrew a whole seat; each table it is drawn to will end on it", sid, name)
+                if p["memory"]["challenger"] in full and not p.get("stop"):
+                    p["stop"], p["stop_at"] = "outgrown", now
+                    decided.append(("stop", "outgrown"))
             snap = snapshot(p, docs, now)
             p["first_hand"] = snap.first_hand
             if not p.get("stop"):
@@ -266,9 +363,9 @@ class Runner:
                     decided.append(("stop", d.stop))
             p["step"] += 1
             p["last_step_at"] = now
-            return {key: p}
+            return out
 
-        await self.store.transact([key], change)
+        await self.store.transact([key, *peaks], change)
         for what, x in decided:
             if what == "launch":
                 await self.launch(sid, x)
@@ -277,6 +374,27 @@ class Runner:
             else:
                 log.info("session %s: stopped (%s)", sid, x)
         await self._stopping(sid)
+
+    @staticmethod
+    def _outgrown(p: dict, grown: Mapping[int, list[dict]], got: Mapping, out: dict, now: float) -> set[str]:
+        """For each table not yet counted that ended on an outgrowth: the
+        reservations of the bots that outgrew raised (raise_for), and each
+        bot's peak (max-only) and outgrowth count filed in bot-peaks, in
+        out, the step's write. The names of those that outgrew a whole seat."""
+        full: set[str] = set()
+        for t, entries in sorted(grown.items()):
+            if t in p["outgrown"]:
+                continue
+            p["outgrown"].append(t)
+            full.update(raise_for(p["memory"], entries, ran_with(p["memory"], p["launches"], t)))
+            for e in entries:
+                k = (PEAKS, peak_key(e))
+                was = out.get(k) or got[k] or {"peak_bytes": 0, "outgrowths": 0}
+                out[k] = {"peak_bytes": max(int(was["peak_bytes"]), int(e.get(MEMORY) or 0)),
+                          "outgrowths": int(was["outgrowths"]) + 1, "at": now}
+            log.info("table %d outgrew: %s; reservations now %s", t, ", ".join(e["name"] for e in entries), p["memory"]["raised"])
+        p["field"]["table_bytes"] = table_bytes(p["memory"])
+        return full
 
     async def _ended(self, progress: Mapping[str, Any], now: float) -> dict[int, float]:
         """When each wave not yet known to have ended did, by its step, from

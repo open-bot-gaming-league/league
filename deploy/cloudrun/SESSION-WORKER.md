@@ -139,8 +139,9 @@ They need:
    messages could have arrived (`session_open.DELIVERY_GRACE`).
 
 A wave's execution sets `OBGL_SESSION_ID`, `OBGL_SESSION_FIRST`,
-`OBGL_SESSION_TABLES`, `OBGL_SESSION_PER_TASK` and `OBGL_SESSION_DEADLINE`
-on its tasks, with its task count and timeout (sessionjob's `main.go`
+`OBGL_SESSION_TABLES`, `OBGL_SESSION_PER_TASK`, `OBGL_SESSION_DEADLINE` and
+`OBGL_SESSION_MEMORY` (reservations raised since the plan, for a bot that
+outgrew its seat) on its tasks, with its task count and timeout (sessionjob's `main.go`
 says what each is).
 
 Coaches start sessions with `POST /table/sessions/api/new` from the

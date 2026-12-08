@@ -6,7 +6,8 @@ same account and environment, and only the vCPU and memory differ. A wave
 sets the rest of what its tasks need as env overrides on its execution
 (WAVE_ENV; jobs.run with overrides), with its taskCount and timeout:
 the session, its first table number, how many tables, how many to a
-task, and the deadline every table stops by. sessionjob (wave.go) reads
+task, the deadline every table stops by, and the reservations raised
+since the plan. sessionjob (wave.go) reads
 them; test_session_jobs checks that the two lists agree.
 
     python mcp/session_jobs.py --image IMAGE --project PROJECT [--bucket BUCKET] [--out DIR]
@@ -32,7 +33,8 @@ JOB_PREFIX = "obgl-session-"
 COMMAND = "/app/arena/bin/sessionjob"
 RECORDS_TOPIC = "session-records"
 # The env each wave's execution sets on its tasks (sessionjob's wave.go).
-WAVE_ENV = ("OBGL_SESSION_ID", "OBGL_SESSION_FIRST", "OBGL_SESSION_TABLES", "OBGL_SESSION_PER_TASK", "OBGL_SESSION_DEADLINE")
+WAVE_ENV = ("OBGL_SESSION_ID", "OBGL_SESSION_FIRST", "OBGL_SESSION_TABLES", "OBGL_SESSION_PER_TASK", "OBGL_SESSION_DEADLINE",
+            "OBGL_SESSION_MEMORY")
 # A job's own timeout: each wave's execution overrides it with its own.
 TIMEOUT_S = 900
 

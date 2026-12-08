@@ -44,6 +44,8 @@
 //	OBGL_SESSION_TABLES      how many tables the wave has
 //	OBGL_SESSION_PER_TASK    how many of them each task plays
 //	OBGL_SESSION_DEADLINE    when every table stops, a Unix time in seconds
+//	OBGL_SESSION_MEMORY      reservations raised since the plan: a JSON object, bot name -> bytes
+//	                         (a bot that outgrew its own); optional
 //	CLOUD_RUN_TASK_INDEX, CLOUD_RUN_TASK_ATTEMPT, CLOUD_RUN_EXECUTION (Cloud Run's)
 //
 // Task i plays tables first+i*per_task, up to per_task of them and none

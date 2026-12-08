@@ -81,7 +81,7 @@ KINDS = (
     "ranked-tables", "account-ranked", "ranked-queue",
     "account-badges",
     "signin-allowlist",
-    "session-secrets", "sessions", "account-sessions", "session-sweep", "session-tables", "session-progress",
+    "session-secrets", "sessions", "account-sessions", "session-sweep", "session-tables", "session-progress", "bot-peaks",
     "credits",
     "feedback", "feedback-rate",
 )

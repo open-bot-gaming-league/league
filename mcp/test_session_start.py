@@ -22,6 +22,7 @@ from bots import Bots, Limits
 from conftest import USER_A, USER_B, Wiring, _site
 from oauth.store import MemoryStore
 from session_queue import GoPlanner, PubSubTopic, QueueError, SessionQueue, data_sha
+import session_run
 from session_start import SessionStarter, load_pool, staging, session_starter_from_env
 from test_bots import submit
 from test_session_queue import Published, sessionplan  # noqa: F401  (the fixture)
@@ -143,6 +144,27 @@ async def test_a_version_measured_at_its_check_packs_more_tables(sessionplan, po
     assert len(seen) == 1 and seen[0][1] == DATA and seen[0][0].startswith(b"\0asm")
     assert v.get("memory_bytes") == (measured if isinstance(measured, int) else None)
     assert v.get("memory_unmeasured") == (measured if isinstance(measured, str) else None)
+
+
+@pytest.mark.asyncio
+async def test_a_bot_seen_to_outgrow_its_peak_is_reserved_from_what_it_used(sessionplan, pool_file, tmp_path):
+    """bot-peaks (a session saw it outgrow its seat) raises the peak its
+    reservation is made from; a lower one there does not lower it."""
+    store, pub = MemoryStore(), Published()
+    bots = Bots(store, LocalFiles(str(tmp_path / "bots"), "http://league.test"), lambda wasm: 2, Limits(per_hour=0),
+                measure=lambda wasm, folder: 200 << 20)
+    await submit(bots, ME, data=DATA)
+    starter = _starter(sessionplan, store, bots, pool_file(), pub)
+    await starter.start(ME, "mybot")
+    me = json.loads(pub.messages[-1][0])["plan"]["challenger"]
+    assert me["memory_bytes"] == 400 << 20 and me["data_sha"]
+    key = session_run.peak_key(me)
+    await store.put(session_run.PEAKS, key, {"peak_bytes": 300 << 20, "outgrowths": 1, "at": 1.0})
+    await starter.start(ME, "mybot")
+    assert json.loads(pub.messages[-1][0])["plan"]["challenger"]["memory_bytes"] == 600 << 20  # twice the peak seen
+    await store.put(session_run.PEAKS, key, {"peak_bytes": 150 << 20, "outgrowths": 2, "at": 2.0})
+    await starter.start(ME, "mybot")
+    assert json.loads(pub.messages[-1][0])["plan"]["challenger"]["memory_bytes"] == 400 << 20  # its own peak, the higher
 
 
 @pytest.mark.asyncio
