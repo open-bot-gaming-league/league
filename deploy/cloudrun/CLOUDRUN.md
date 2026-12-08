@@ -45,9 +45,12 @@ Not in git. Stage it in `deploy/cloudrun/data/` (`data/README.md`):
 `served.json`, two bucket files (`abs-200-200-200.bin` and
 `abs-2000-2000-2000-p3.bin`, ~405 MB each) and two blueprints
 (`turtle-k200-1500.bp`, ~3.8 MB; `ox-k2000-1e9.bp`, ~37.7 MB), and the
-neural player's weights, `pilot1/pilot1.bin` (~18.8 MB, not published).
-Every image needs all of them, whether or not the ring table is switched
-on (`OBGL_RING`, below): without the weights the image does not build.
+neural player's weights, `pilot1/pilot1.bin` (~18.8 MB, not published),
+and the data of two session-pool bots (`session-pool.json`): Piranha's
+weights, `piranha/piranha.bin` (~18.8 MB), and Sturgeon's blueprint,
+`sturgeon/cfr6.bp` (~163 MB). Every image needs all of them, whether or
+not the ring table is switched on (`OBGL_RING`, below): without the
+files in `ring-data.sha256` the image does not build.
 Stage real files, not symlinks: a `docker build` copies a link as a
 link, and a link to outside the context then fails the build's check.
 Check the staged files against both manifests:

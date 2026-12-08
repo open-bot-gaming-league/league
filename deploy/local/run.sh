@@ -9,8 +9,8 @@
 #   run.sh <sha-or-ref>
 #
 # Environment (all optional):
-#   (required: OBGL_LOCAL_ROOT, and OBGL_BOT_SRC and OBGL_PILOT1_DATA for
-#   stage-data.sh: see common.sh)
+#   (required: OBGL_LOCAL_ROOT, and OBGL_BOT_SRC, OBGL_PILOT1_DATA,
+#   OBGL_PIRANHA_DATA and OBGL_STURGEON_DATA for stage-data.sh: see common.sh)
 #   OBGL_LOCAL_PORT        MCP server port (default 9792; $PORT inside the container)
 #   OBGL_LOCAL_TABLE_PORT  the table's loopback port (default 9793; 9790 in the image)
 #   OBGL_LOCAL_RING_PORT   the ring table's loopback port (default 9794; 9791 in the image)

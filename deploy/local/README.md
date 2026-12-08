@@ -10,6 +10,8 @@ the environment or in `deploy/local/local.env` (gitignored, `VAR=value` lines):
 OBGL_LOCAL_ROOT=<dir for trees, venvs, data, state>   # created if missing
 OBGL_BOT_SRC=<dir holding the trained bot files>      # see "Bot data" below
 OBGL_PILOT1_DATA=<dir holding pilot1.bin>             # the neural player's weights (not published)
+OBGL_PIRANHA_DATA=<dir holding piranha.bin>           # Piranha's weights
+OBGL_STURGEON_DATA=<dir holding cfr6.bp>              # Sturgeon's blueprint
 ```
 
 You also need `go`, `python3` (with `venv`) and `git` on PATH.
@@ -56,9 +58,11 @@ line changes with it, and the deployed image's `served.json` matches only once t
 Check any staged data dir with `cd <data dir> && sha256sum -c deploy/local/bot-data.sha256`.
 
 It also links `pilot1/pilot1.bin`, the neural player's weights, from
-`$OBGL_PILOT1_DATA` and checks it against `ring-data.sha256`. Every image
-build needs it, ring table on or off: the Dockerfile checks the same
-manifest.
+`$OBGL_PILOT1_DATA`, and the two session-pool bots' data files,
+`piranha/piranha.bin` from `$OBGL_PIRANHA_DATA` and `sturgeon/cfr6.bp`
+from `$OBGL_STURGEON_DATA`, and checks them against `ring-data.sha256`.
+Every image build needs them, ring table on or off: the Dockerfile checks
+the same manifest.
 
 ## Where local differs from the image
 

@@ -74,11 +74,13 @@ def test_the_images_pool_has_a_peak_for_every_bot_and_files_the_image_makes():
         dockerfile = f.read()
     with open(os.path.join(repo, "deploy", "local", "ring-data.sha256"), encoding="utf-8") as f:
         staged = f.read()
-    assert len({b["name"] for b in bots}) == len(bots) == 5
+    assert len({b["name"] for b in bots}) == len(bots) == 11
     for b in bots:
         assert b["peak_bytes"] > 0, b
         module = b["module"].removeprefix("arena/ring/")
         assert f"-o /out/ring/{module} " in dockerfile and "COPY --from=guestbuilder /out/ring/ ./arena/ring/" in dockerfile, b
+        if "data" not in b:
+            continue
         if b["data"].startswith("arena/ring/animals/"):
             assert "COPY poker/arena/guests/tgen/animals/ ./arena/ring/animals/" in dockerfile
             assert os.path.isdir(os.path.join(repo, "poker", "arena", "guests", "tgen", "animals", b["data"].rsplit("/", 1)[1])), b

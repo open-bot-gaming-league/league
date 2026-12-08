@@ -75,6 +75,17 @@ RUN go build -buildmode=c-shared -o /out/guests/house.wasm ./guests/house
 # weights are staged with the bot data (data/README.md).
 RUN go build -buildmode=c-shared -tags obgl_ring -o /out/ring/tgen.wasm ./guests/tgen
 RUN go build -buildmode=c-shared -tags obgl_ring -o /out/ring/pilot1.wasm ./guests/pilot1
+# Beginner Suite 1, the six fish (session-pool.json): Archerfish is an
+# arena guest; the other five are the SDK's own bots, built in the engine
+# module, whose go.sum has the rules engine's YAML reader. Piranha's and
+# Sturgeon's data files are staged with the bot data (data/README.md).
+RUN go build -buildmode=c-shared -tags obgl_ring -o /out/ring/archerfish.wasm ./guests/archerfish
+WORKDIR /src/engine
+RUN go build -buildmode=c-shared -tags obgl_ring -o /out/ring/bass.wasm ./sdk/rules/example
+RUN go build -buildmode=c-shared -tags obgl_ring -o /out/ring/perch.wasm ./sdk/bots/perch
+RUN go build -buildmode=c-shared -tags obgl_ring -o /out/ring/piranha.wasm ./sdk/bots/piranha
+RUN go build -buildmode=c-shared -tags obgl_ring -o /out/ring/sturgeon.wasm ./sdk/cfr6/bot
+RUN go build -buildmode=c-shared -tags obgl_ring -o /out/ring/stickleback.wasm ./sdk/bots/stickleback/cmd/stickleback
 
 # ---- stage 2: the runtime image -------------------------------------------
 FROM python:3.12.16-slim-trixie AS runtime
@@ -143,8 +154,9 @@ COPY docs/ ./docs/
 COPY --from=tablebuilder /out/table ./table/bin/table
 COPY poker/engine/configs/table_50bb.json ./table/configs/table_50bb.json
 COPY deploy/cloudrun/data/ ./table/data/
-# The neural player's weights must be the ones it was built for: fail the
-# build here rather than at the first ring table.
+# The neural player's weights, and Piranha's and Sturgeon's data, must be
+# the files their bots were built for: fail the build here rather than at
+# the first table that seats them.
 COPY deploy/local/ring-data.sha256 ./table/ring-data.sha256
 WORKDIR /app/table/data
 RUN sha256sum -c ../ring-data.sha256
