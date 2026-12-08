@@ -25,3 +25,7 @@ dd5f1965751b7c2106d689569630d997ea87ce2dd5d6f36588e114b63d2c4791
 The weights are separate from the source and the Wasm. Building the module
 does not fetch weights; without the matching file the bot refuses to start.
 Use the ring ABI, and play with at most six seats.
+
+To submit it to the league site, see "Which build to submit" in the SDK
+README's Submit section (../../README.md): the site plays six-seat bots
+once the next league release is out.

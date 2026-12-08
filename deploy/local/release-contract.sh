@@ -8,22 +8,26 @@
 #   release-contract.sh <sha> <release-sha>
 #
 # Both are commits already in this repository: the script reads nothing from
-# any remote. From a git archive of <sha> it builds,
-# with no build tags (GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared):
+# any remote. From a git archive of <sha> it builds, as six-seat (ring)
+# modules (GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared -tags obgl_ring):
 #   example   poker/engine/sdk/example, the bot the docs tell coaches to start from
 #   seats     poker/arena/testdata/guests/seats, which errors on any decision whose
-#             State has the button and seats disagreeing with the heads-up fields
+#             State has the button and seats disagreeing with the rest of it
 # and, from a git archive of <release-sha>, runs the release's own tools on each:
 #   botcheck  the check the league's server runs on every submission: must exit 0
-#   try       plays it with the ranked table's limits against dove, clam and shark:
-#             no "STOPPED" (a fault) and no "decisions played for it" (illegal or
-#             error replies), and a result against every opponent
+#             and say "abi 2", a six-seat bot
+#   try       plays it as a session does, at a six-seat table of up to 300 hands
+#             with a ring seat's limits against the beginner fish (try -seats 6):
+#             must exit 0, so no fault and no decision played for it. A release
+#             whose try has no six-seat check fails here. The script gives no
+#             fish data, so Piranha and Sturgeon are left out (try says so, and
+#             the script prints it), and it prints the chairs and the hands played.
 # Control: botcheck must refuse a file that is not a wasm module, so a run that
 # passes has shown the check can fail.
 #
-# RELEASE_CONTRACT_TAGS (default empty) adds build tags to the two bots, to
-# check the check: RELEASE_CONTRACT_TAGS=obgl_ring builds ring modules, which a
-# heads-up-only release refuses, so the script must fail.
+# RELEASE_CONTRACT_TAGS (default obgl_ring) sets the two bots' build tags, to
+# check the check: RELEASE_CONTRACT_TAGS= (empty) builds heads-up modules, which
+# a six-seat table refuses, so the script must fail.
 #
 # Exit 0: the contract holds. Exit 1: it does not (the failing step says why).
 # Exit 2: bad arguments, a commit this repository does not have, or GOFLAGS
@@ -40,15 +44,15 @@ export GOFLAGS=
 REPO=$(git -C "$(dirname "$0")" rev-parse --show-toplevel) || die "not in a git checkout"
 SHA=$(git -C "$REPO" rev-parse --verify -q "$1^{commit}") || die "no commit $1 here"
 REL=$(git -C "$REPO" rev-parse --verify -q "$2^{commit}") || die "no commit $2 here (the release branch's commit must be in this repository)"
-TAGS=${RELEASE_CONTRACT_TAGS:-}
-HANDS=500
+TAGS=${RELEASE_CONTRACT_TAGS-obgl_ring}
+HANDS=300
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/release-contract.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
 mkdir -p "$WORK/at" "$WORK/release" "$WORK/bots"
 git -C "$REPO" archive "$SHA" poker | tar -x -C "$WORK/at" || die "git archive $SHA failed"
 git -C "$REPO" archive "$REL" poker | tar -x -C "$WORK/release" || die "git archive $REL failed"
-echo "release-contract: bots at $SHA, host at $REL${TAGS:+, tags $TAGS}"
+echo "release-contract: bots at $SHA, host at $REL, tags '${TAGS}'"
 
 fail=0
 build() {  # build <name> <module dir> <package>
@@ -69,15 +73,21 @@ fi
 
 for n in example seats; do
   [ -f "$WORK/bots/$n.wasm" ] || continue
-  if ! why=$("$WORK/botcheck" "$WORK/bots/$n.wasm" 2>&1); then
-    echo "FAIL $n: the release's botcheck refuses it: $why"; fail=1; continue
+  if ! abi=$("$WORK/botcheck" "$WORK/bots/$n.wasm" 2>&1); then
+    echo "FAIL $n: the release's botcheck refuses it: $abi"; fail=1; continue
   fi
-  out=$("$WORK/try" "$WORK/bots/$n.wasm" -vs dove,clam,shark -hands "$HANDS" 2>&1); rc=$?
-  played=$(printf '%s\n' "$out" | grep -c '^vs ')
-  if [ $rc -ne 0 ] || [ "$played" -ne 3 ] || printf '%s\n' "$out" | grep -q -e 'STOPPED:' -e 'decisions played for it'; then
-    echo "FAIL $n: the release's try (exit $rc, $played of 3 opponents):"; printf '%s\n' "$out" | sed 's/^/    /'; fail=1; continue
+  if [ "$(printf '%s\n' "$abi" | head -n 1)" != "abi 2" ]; then
+    echo "FAIL $n: the release's botcheck says '$(printf '%s\n' "$abi" | head -n 1)', not abi 2 (a six-seat bot)"; fail=1; continue
   fi
-  echo "ok $n: botcheck passes; plays dove, clam and shark, $HANDS hands each, no fault, no forfeit"
+  # try runs from poker/arena: it builds the beginner fish from their source there.
+  if ! out=$("$WORK/try" "$WORK/bots/$n.wasm" -seats 6 -hands "$HANDS" 2>&1); then
+    echo "FAIL $n: the release's six-seat try refuses it or cannot run:"; printf '%s\n' "$out" | sed 's/^/    /'; fail=1; continue
+  fi
+  played=$(printf '%s\n' "$out" | sed -n 's/^\([0-9]*\) hands (stopped: \([a-z_]*\)).*/\1 hands, stopped: \2/p')
+  chairs=$(printf '%s\n' "$out" | sed -n 's/^chairs: //p')
+  echo "ok $n: botcheck says abi 2; at a six-seat table ($chairs) it played $played, no fault, no forfeit"
+  printf '%s\n' "$out" | grep ' is left out: ' | sed 's/^/    /'
+  [ -n "$played" ] || { echo "FAIL $n: the release's try did not say how many hands it played"; fail=1; }
 done
 [ $fail -eq 0 ] && echo "release-contract: holds" || echo "release-contract: BROKEN"
 exit $fail

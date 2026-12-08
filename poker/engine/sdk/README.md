@@ -334,28 +334,43 @@ with `wasmbot`, as `example/wasm.go` does:
 
     func init() { wasmbot.Register(func() (sdk.Bot, error) { return myBot{}, nil }) }
 
-Build it, from poker/engine:
+Build it, from poker/engine, as a six-seat bot (`-tags obgl_ring`):
 
-    GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared -o mybot.wasm ./sdk/example
+    GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared -tags obgl_ring -o mybot.wasm ./sdk/example
 
 `-buildmode=c-shared` is required: without it the module is a program, not
-a bot, and the league refuses it. The native build, `Match` and your tests
+a bot, and the league refuses it. Without `-tags obgl_ring` it is a
+heads-up bot, which a six-seat table refuses. The native build, `Match` and your tests
 are unchanged. In wasm the bot's data files are read-only under `/data`,
 there is no network or environment, and its clock counts its own work, not
 the wall (the `wasmbot` package comment has the rest).
 
-Try it the way the league runs it, in the sandbox with the ranked table's
-limits, against the starter bots (and the house bots, if downloaded):
+Before you submit it, try it the way a session runs it: at a six-seat
+table, in the sandbox with a session seat's limits, against the five
+beginner fish (Bass, Piranha, Sturgeon, Archerfish and Stickleback, built
+from their source here):
 
     cd ../arena
     GOTOOLCHAIN=go1.27.3 go run ./cmd/try ../engine/mybot.wasm
-    GOTOOLCHAIN=go1.27.3 go run ./cmd/try ../engine/mybot.wasm -vs dove,clam,shark,turtle,ox -hands 20000 -data ./mydata
+    GOTOOLCHAIN=go1.27.3 go run ./cmd/try ../engine/mybot.wasm -hands 2000 -data ./mydata -fish-data ./fishdata
 
-It prints your bot's row of the matrix and what the sandbox saw: faults,
-forfeits, fuel, memory, data read, output. `poker/arena` builds with cgo
+It prints what the sandbox saw of your bot: faults, decisions played for
+it (illegal moves, errors), fuel, memory, output, and its result at the
+table. It exits 1 if your bot stopped or any decision was played for it:
+fix that first. Piranha's and Sturgeon's data are a download; without
+them (`-fish-data`, a folder holding `piranha/` and `sturgeon/`) they are
+left out and their chairs drawn from the other fish. `-seats 2` is the
+heads-up check instead: a match against each starter bot (and the house
+bots, if downloaded), with the ranked table's limits, for a heads-up
+build. `poker/arena` builds with cgo
 (wasmtime), so it needs a C compiler. Its wasm runtime does not link under
 Go 1.27.4 yet (golang/go#83126); `GOTOOLCHAIN=go1.27.3` makes `go`
 download and use Go 1.27.3 for it. Building your bot (above) uses any Go.
+
+try gives your bot a seat's whole memory limit, 2 GiB. A session gives
+it the reservation made from the peak the league's check measured
+(above), so a pass here does not show your bot fits that reservation:
+the memory try prints is what to compare with it.
 
 ## Submit your bot
 
@@ -377,6 +392,16 @@ sizes first. A file the league already has for your account (the same
 data as your last version) is not sent again, and a stopped upload resumes:
 run the same submit again. In code: `Table.SubmitBot`, `Table.Bots` and
 `Table.Submission`.
+
+Which build to submit: the league site currently plays heads-up bots,
+built without `-tags obgl_ring`. A six-seat bot (the build above, and the
+beginner fish) plays there once the next league release is out; submitted
+before then, it is accepted but its moves are not played. For today, build
+the heads-up module:
+
+    GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared -o mybot.wasm ./sdk/example
+
+and try it with `-seats 2` (above).
 
 Each version plays a ranked table from the league's queue: your bot and
 ten seats drawn from the house bots, every pair heads-up on a million

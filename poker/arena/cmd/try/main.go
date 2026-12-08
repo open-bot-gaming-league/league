@@ -1,16 +1,32 @@
 // Command try plays a wasm bot the way the league runs it, in the arena
-// sandbox with the ranked table's limits, against the starter bots (and
-// the house bots, if downloaded), and prints its row of the matrix and
-// what the sandbox saw: faults, forfeits, fuel, memory, reads, output.
+// sandbox, and prints what the sandbox saw: faults, forfeits, fuel,
+// memory, output. By default it plays the bot as a session does: at a
+// six-seat table with a ring seat's limits, against the five beginner
+// fish (session-pool.json), built here from their source. It exits 1,
+// refusing the bot, if the bot stopped (a fault) or any of its decisions
+// was played for it (an illegal move or an error): fix those before you
+// submit.
 //
 //	GOTOOLCHAIN=go1.27.3 go run ./cmd/try mybot.wasm
-//	GOTOOLCHAIN=go1.27.3 go run ./cmd/try mybot.wasm -vs dove,clam,shark,turtle,ox -hands 20000 -data ./mydata
+//	GOTOOLCHAIN=go1.27.3 go run ./cmd/try mybot.wasm -hands 2000 -seed 7 -data ./mydata -fish-data ./fishdata
+//
+// Piranha's and Sturgeon's data are a download: -fish-data is a folder
+// holding piranha/ and sturgeon/ with their files. A fish that does not
+// start (its data missing, say) is left out, and its chairs drawn from
+// the others.
+//
+// -seats 2 is the heads-up check: the bot plays a match against each of
+// the starter bots (and the house bots, if downloaded) with the ranked
+// table's limits, and its row of the matrix is printed:
+//
+//	GOTOOLCHAIN=go1.27.3 go run ./cmd/try mybot.wasm -seats 2 -vs dove,clam,shark,turtle,ox -hands 20000
 //
 // The arena's wasm runtime (wasmtime-go) does not link under Go 1.27.4 yet
 // (golang/go#83126); GOTOOLCHAIN=go1.27.3 makes go download and use 1.27.3.
-// Build the bot first, with any Go (see package wasmbot):
+// Build the bot first, with any Go (see package wasmbot); -tags obgl_ring
+// makes it a six-seat (ring) module:
 //
-//	GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared -o mybot.wasm .
+//	GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared -tags obgl_ring -o mybot.wasm .
 //
 // Run it from poker/arena, the Go module's root.
 package main
@@ -42,10 +58,12 @@ const outputShown = 2 << 10
 
 func run(args []string, w io.Writer) error {
 	fs := flag.NewFlagSet("try", flag.ContinueOnError)
-	vs := fs.String("vs", "dove,clam,shark", "opponents, by id, comma-separated: dove, clam, shark, and turtle, ox once downloaded")
-	hands := fs.Int("hands", 20_000, "hands per opponent (every deal is played twice, seats swapped)")
+	seats := fs.Int("seats", 6, "6: a session's six-seat table against the beginner fish; 2: heads-up matches")
+	vs := fs.String("vs", "dove,clam,shark", "with -seats 2, the opponents, by id, comma-separated: dove, clam, shark, and turtle, ox once downloaded")
+	hands := fs.Int("hands", 0, "the table's hands (1,000 if not given); with -seats 2, hands per opponent, every deal played twice, seats swapped (20,000)")
 	seed := fs.Uint64("seed", 1, "seed: the same seed plays the same cards and the same random choices")
 	data := fs.String("data", "", "the bot's data directory, mounted read-only at /data")
+	fishData := fs.String("fish-data", "", "a folder holding the beginner fish's data: piranha/ and sturgeon/")
 	// The file may come before the flags or after them.
 	var path string
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
@@ -57,7 +75,24 @@ func run(args []string, w io.Writer) error {
 	if path == "" && fs.NArg() == 1 {
 		path = fs.Arg(0)
 	} else if path == "" || fs.NArg() > 0 {
-		return errors.New("usage: try bot.wasm [-vs ids] [-hands n] [-seed n] [-data dir]")
+		return errors.New("usage: try bot.wasm [-hands n] [-seed n] [-data dir] [-fish-data dir] | try bot.wasm -seats 2 [-vs ids] [-hands n] [-seed n] [-data dir]")
+	}
+	given := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
+	switch {
+	case *seats == 6 && given["vs"]:
+		return errors.New("-vs is for heads-up matches: give -seats 2 with it")
+	case *seats == 2 && given["fish-data"]:
+		return errors.New("-fish-data is for the six-seat table: drop -seats 2")
+	case *seats == 6:
+		if !given["hands"] {
+			*hands = 1_000
+		}
+		return ring(w, path, *data, *fishData, *hands, *seed)
+	case *seats != 2:
+		return fmt.Errorf("-seats %d: 6 or 2", *seats)
+	case !given["hands"]:
+		*hands = 20_000
 	}
 	wasm, err := os.ReadFile(path)
 	if err != nil {

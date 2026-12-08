@@ -9,3 +9,7 @@ GOOS=wasip1 GOARCH=wasm go build -trimpath -buildvcs=false -buildmode=c-shared -
 ```
 
 The module embeds `genome.json` and needs no separate data files.
+
+To submit it to the league site, see "Which build to submit" in the SDK
+README's Submit section (../../README.md): the site plays six-seat bots
+once the next league release is out.
