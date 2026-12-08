@@ -38,6 +38,7 @@ from typing import Any, Protocol
 import anyio.from_thread
 
 from oauth.store import AuthStore
+import session_open
 from session_blobs import Blobs, chunk_name
 from session_dir import _ID, VERSION, Boards, _state, progress, summary_row, table_progress
 
@@ -70,7 +71,10 @@ class CloudSessions:
     def _index(self, session_id: str) -> dict | None:
         if not _ID.match(session_id):
             return None
-        return self.call(self.store.get, SESSIONS, session_id)
+        ix = self.call(self.store.get, SESSIONS, session_id)
+        if session_open.is_open(ix):  # its tables' records and chunks are in their own documents
+            ix = self.call(session_open.composite, self.store, session_id, ix)
+        return ix
 
     def owned(self, account: str) -> list[str]:
         rec = self.call(self.store.get, ACCOUNTS, account)

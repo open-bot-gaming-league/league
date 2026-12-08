@@ -46,6 +46,8 @@ def find(db, account):
             if record.get(field) != account:
                 continue
             refs.append((f"oauth_{collection}", doc.id))
+            if collection == "sessions":
+                refs += open_session(db, doc.id)
             if collection == "table-sessions" and "watch" in record:  # an old watch token: keyed by its sha256
                 refs.append(("oauth_watch-tokens", hashlib.sha256(record["watch"].encode()).hexdigest()))
     # Its feedback rate for this hour (feedback.py), if it sent any lately.
@@ -55,6 +57,18 @@ def find(db, account):
     # while this runs is refunded only into a balance that is still there.
     if db.collection("oauth_credits").document(account).get().exists:
         refs.append(("oauth_credits", account))
+    return refs
+
+
+def open_session(db, sid):
+    """An open session's progress and its tables' documents (mcp/session_open.py), if it has them."""
+    progress = db.collection("oauth_session-progress").document(sid).get()
+    if not progress.exists:
+        return []
+    refs = [("oauth_session-progress", sid)]
+    for t in range(int(json.loads(progress.get("record")).get("next_table", 0))):
+        if db.collection("oauth_session-tables").document(f"{sid}.{t}").get().exists:
+            refs.append(("oauth_session-tables", f"{sid}.{t}"))
     return refs
 
 

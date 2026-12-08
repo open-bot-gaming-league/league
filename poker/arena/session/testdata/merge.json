@@ -1,0 +1,135 @@
+{
+ "about": "Table records and their merge, read by session's TestMergeFixture (Go Merge) and mcp's test_session_open (the session worker's merge): the two must give this result. The records' session and plan_sha are the test's own.",
+ "records": [
+  {
+   "chal": {
+    "bought": 10000,
+    "hands": 3,
+    "max_down": -300,
+    "max_up": 50,
+    "net": -250,
+    "rebuys": 0,
+    "sumsq": "102500"
+   },
+   "entries": [],
+   "hand_cap": 3,
+   "hands": 3,
+   "plan_sha": "x",
+   "runner": "r1",
+   "seq": 40,
+   "session": "fx",
+   "state": "done",
+   "stop_reason": "cap",
+   "table": 0,
+   "table_seed": "11",
+   "v": 1,
+   "wall": {
+    "elapsed_ms": 0,
+    "hz": 101.5,
+    "load_ms": 0,
+    "replace_ms": 0
+   }
+  },
+  {
+   "chal": {
+    "bought": 20000,
+    "hands": 3,
+    "max_down": -50,
+    "max_up": 1250,
+    "net": 1250,
+    "rebuys": 1,
+    "sumsq": "1702500"
+   },
+   "entries": [],
+   "hand_cap": 3,
+   "hands": 3,
+   "plan_sha": "x",
+   "runner": "r1",
+   "seq": 41,
+   "session": "fx",
+   "state": "done",
+   "stop_reason": "cap",
+   "table": 1,
+   "table_seed": "12",
+   "v": 1,
+   "wall": {
+    "elapsed_ms": 0,
+    "hz": 99.25,
+    "load_ms": 0,
+    "replace_ms": 0
+   }
+  },
+  {
+   "chal": {
+    "bought": 10000,
+    "hands": 1,
+    "max_down": -10000,
+    "max_up": 0,
+    "net": -10000,
+    "rebuys": 0,
+    "sumsq": "100000000"
+   },
+   "entries": [],
+   "hand_cap": 3,
+   "hands": 1,
+   "plan_sha": "x",
+   "runner": "r1",
+   "seq": 7,
+   "session": "fx",
+   "state": "failed",
+   "stop_reason": "fault",
+   "table": 2,
+   "table_seed": "13",
+   "v": 1,
+   "wall": {
+    "elapsed_ms": 0,
+    "hz": 0.1,
+    "load_ms": 0,
+    "replace_ms": 0
+   }
+  }
+ ],
+ "result": {
+  "v": 1,
+  "session": "fx",
+  "plan_sha": "x",
+  "runner": "r1",
+  "tables": 3,
+  "hands": 7,
+  "net": -9000,
+  "sumsq": "101805000",
+  "bought": 40000,
+  "rebuys": 1,
+  "bb_per_100": -1285.7142857142858,
+  "se_bb_per_100": 1465.7483983777497,
+  "net_bb": -90,
+  "hz": 200.85,
+  "stops": {
+   "cap": 2,
+   "fault": 1
+  },
+  "table": [
+   {
+    "table": 0,
+    "hands": 3,
+    "net": -250,
+    "hz": 101.5,
+    "stop_reason": "cap"
+   },
+   {
+    "table": 1,
+    "hands": 3,
+    "net": 1250,
+    "hz": 99.25,
+    "stop_reason": "cap"
+   },
+   {
+    "table": 2,
+    "hands": 1,
+    "net": -10000,
+    "hz": 0.1,
+    "stop_reason": "fault"
+   }
+  ]
+ }
+}

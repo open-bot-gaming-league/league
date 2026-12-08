@@ -1,0 +1,256 @@
+"""An open session (session_open.py): its tables filed one document each,
+its merge the runner's, and when it is done."""
+
+from __future__ import annotations
+
+import gzip
+import json
+from pathlib import Path
+
+import pytest
+
+import session_open as so
+from session_blobs import chunk_name
+from test_session_worker import FIXTURE, PLAN, PLAN_SHA, SECRET, SID, TABLES, World, backend, chunks, msg, rec, run  # noqa: F401
+
+MERGE = Path(__file__).resolve().parent.parent / "poker" / "arena" / "session" / "testdata" / "merge.json"
+FIXED_RESULT = json.loads((FIXTURE / "result.json").read_bytes())
+
+
+def test_the_merge_is_the_runners():
+    fx = json.loads(MERGE.read_text())
+    assert so.merge("fx", "x", fx["records"]) == fx["result"]
+    assert so.merge("fx", "x", fx["records"][::-1]) == fx["result"]
+    # and over the fixture session the worker's tests send, as its runner merged it
+    recs = [json.loads((FIXTURE / "tables" / f"{t}.json").read_bytes()) for t in range(TABLES)]
+    assert so.merge(SID, PLAN_SHA, recs) == FIXED_RESULT
+    with pytest.raises(ValueError):
+        so.merge("fx", "x", fx["records"] + fx["records"][:1])
+
+
+def ended(t, hands=10):
+    return {"record": {"state": "done", "hands": hands}, "chunks": {"next": 1, "hands": hands}}
+
+
+def test_done_once_stopped_and_every_wave_ended_or_complete():
+    waves = [{"first": 0, "tables": 2, "ended": None}, {"first": 2, "tables": 2, "ended": None}]
+    docs = {0: ended(0), 1: ended(1), 2: ended(2), 3: {"record": {"state": "running", "hands": 5}, "chunks": {"next": 1, "hands": 5}}}
+    now = 1000.0
+    assert so.done({"next_table": 4, "launches": waves}, docs, now) is None  # not told to stop
+    p = {"next_table": 4, "launches": waves, "stop": "target"}
+    assert so.done(p, docs, now) is None  # table 3 still playing, its wave running
+    docs[3] = ended(3)
+    assert so.done(p, docs, now) == ([0, 1, 2, 3], [])
+    docs[3] = {"record": {"state": "done", "hands": 9}, "chunks": {"next": 1, "hands": 5}}
+    assert so.done(p, docs, now) is None  # its hand log not all filed
+    p["launches"][1]["ended"] = 1200.0
+    now = 1200.0 + so.DELIVERY_GRACE - 1
+    assert so.done(p, docs, now) is None  # its wave ended, but its last messages may still come
+    now += 1
+    assert so.done(p, docs, now) == ([0, 1, 2, 3], [3])  # the grace past: lost, merged as its last record says
+    del docs[2]
+    assert so.done(p, docs, now) == ([0, 1, 3], [3])  # nothing of it arrived: not merged
+    p["launches"][0]["ended"] = None
+    del docs[1]
+    assert so.done(p, docs, now) is None  # table 1 not heard from, its wave not ended
+
+
+def test_done_waits_the_grace_for_a_wave_with_no_table_heard_from():
+    p = {"next_table": 2, "stop": "budget", "launches": [{"first": 0, "tables": 2, "ended": 500.0}]}
+    assert so.done(p, {}, 500.0) is None
+    assert so.done(p, {}, 500.0 + so.DELIVERY_GRACE - 0.5) is None
+    assert so.done(p, {}, 500.0 + so.DELIVERY_GRACE) == ([], [])
+
+
+class Open(World):
+    """The fixture session as an open one: its secret says so, its plan
+    has no tables, and its progress has started its tables in one wave."""
+
+    def __init__(self, stop=None):
+        super().__init__()
+        plan = {**json.loads(PLAN), "tables": 0}
+        store = self.open()
+        run(store.transact([("session-secrets", SID), ("sessions", SID), (so.PROGRESS, SID)], lambda got: {
+            ("session-secrets", SID): {**got[("session-secrets", SID)], "open": True},
+            ("sessions", SID): {**got[("sessions", SID)], "plan": plan},
+            (so.PROGRESS, SID): {"next_table": TABLES, "launches": [{"first": 0, "tables": TABLES, "ended": None}],
+                                 "stop": stop}}))
+
+    def doc(self, t):
+        return run(self.open().get(*so.table_key(SID, t)))
+
+    def tables(self):
+        return {t: self.doc(t) for t in range(TABLES) if self.doc(t) is not None}
+
+
+def tables_messages(execution="exec-1/0", size=7):
+    out = []
+    for t in range(TABLES):
+        out += chunks(t, size, execution=execution)
+        out.append(rec(t, execution=execution))
+    return out
+
+
+def test_an_open_sessions_tables_are_filed_each_in_its_own_document():
+    w = Open()
+    assert [w.send(m).status for m in tables_messages()] == ["filed"] * len(tables_messages())
+    ix = w.index()
+    assert "tables" not in ix and "chunks" not in ix and ix["state"] == "playing" and ix.get("result") is None
+    for t in range(TABLES):
+        d = w.doc(t)
+        assert d["claim"] == "exec-1/0" and d["record"] == json.loads((FIXTURE / "tables" / f"{t}.json").read_bytes())
+        log = b"".join(gzip.decompress(w.blobs.get(chunk_name(SID, so.RUN, t, i))) for i in range(d["chunks"]["next"]))
+        assert log == (FIXTURE / "hands" / f"{t}.jsonl").read_bytes()
+
+
+def test_once_told_to_stop_and_complete_the_result_is_the_merge_with_its_boards():
+    w = Open(stop="target")
+    ms = tables_messages()
+    for m in ms[:-1]:
+        w.send(m)
+    assert w.index().get("result") is None  # the last table's record is not in
+    w.send(ms[-1])
+    ix = w.index()
+    assert ix["state"] == "done" and ix["result"] == FIXED_RESULT
+    fixed = World()  # the same tables played as a fixed session: the same boards
+    from test_session_worker import everything
+    for m in everything():
+        fixed.send(m)
+    assert ix["stats"] == fixed.index()["stats"]
+
+
+def test_order_and_redelivery_file_the_same():
+    want = Open(stop="target")
+    for m in tables_messages():
+        want.send(m)
+    w = Open(stop="target")
+    ms = tables_messages()
+    first = [w.send(m).status for m in ms[::-1]]
+    assert set(first) <= {"filed", "again"} and w.index()["state"] == "done"
+    # once its result is filed, nothing more of it is taken
+    assert {w.send(m).status for m in ms} == {"refused"}
+    assert w.index() == want.index() and w.tables() == want.tables() and w.blobs.objects == want.blobs.objects
+
+
+def end_wave(store, at):
+    key = (so.PROGRESS, SID)
+    run(store.transact([key], lambda got: {key: {**got[key], "launches": [{**got[key]["launches"][0], "ended": at}]}}))
+
+
+def test_a_wave_ended_is_waited_on_for_its_last_messages():
+    # Its execution done is its tasks gone, not their messages in: within
+    # DELIVERY_GRACE of its end, nothing is taken as it stands.
+    w = Open(stop="target")
+    end_wave(w.open(), 1000.0 - so.DELIVERY_GRACE + 1)
+    run(w.v.close(SID))
+    ix = w.index()
+    assert ix.get("result") is None and ix["state"] == "queued"
+    assert [w.send(m).status for m in tables_messages()] == ["filed"] * len(tables_messages())
+    assert w.index()["result"] == FIXED_RESULT
+
+
+def test_once_closed_its_messages_are_refused_and_the_close_stands():
+    # The window between the close's write and its secret's delete: the
+    # index, read in each message's write, refuses them.
+    w = Open(stop="target")
+    store = w.open()
+    secret = run(store.get("session-secrets", SID))
+    end_wave(store, 1000.0 - so.DELIVERY_GRACE)
+    run(w.v.close(SID))
+    closed = w.index()
+    assert closed.get("result") is not None or closed["state"] == "failed"  # (no table played)
+    run(store.put("session-secrets", SID, secret))
+    assert {w.send(m).status for m in tables_messages()} == {"refused"}
+    assert w.index() == closed and w.tables() == {} and not w.blobs.objects
+
+
+def test_a_close_that_read_before_a_table_came_up_files_nothing(monkeypatch):
+    # A record filed between the close's reads and its write (here: the
+    # reads stale) is in no result: the write sees the table moved.
+    w = Open()
+    store = w.open()
+    assert w.send(rec(1, execution="exec-1/0")).status == "filed"
+    key = (so.PROGRESS, SID)
+    run(store.transact([key], lambda got: {key: {**got[key], "stop": "target"}}))
+    end_wave(store, 1000.0 - so.DELIVERY_GRACE)
+
+    async def stale(store, sid, progress):
+        return {}
+
+    monkeypatch.setattr(so, "tables", stale)
+    run(w.v.close(SID))
+    ix = w.index()
+    assert ix.get("result") is None and ix["state"] != "failed" and "refunded" not in ix
+
+
+def test_another_executions_messages_for_a_claimed_table_are_refused():
+    w = Open()
+    first = chunks(0, 7, execution="exec-1/0")
+    assert w.send(first[0]).status == "filed"
+    other = chunks(0, 7, execution="exec-2/0")
+    assert w.send(other[1]).status == "refused" and w.send(rec(0, execution="exec-2/0")).status == "refused"
+    assert w.doc(0)["claim"] == "exec-1/0" and w.doc(0)["record"] is None
+    assert w.blobs.get(chunk_name(SID, so.RUN, 0, 1)) is None  # nothing written under another's table
+    assert w.send(rec(1, execution="exec-2/0")).status == "filed"  # a table of its own
+    assert w.doc(1)["claim"] == "exec-2/0"
+
+
+class Moving:
+    """A store that changes table 0's document just before the close's
+    write (the one that files the result), once."""
+
+    def __init__(self, store):
+        self.store, self.moved = store, False
+
+    def __getattr__(self, name):
+        return getattr(self.store, name)
+
+    async def transact(self, keys, change):
+        if ("sessions", SID) in keys and so.table_key(SID, 0) in keys and not self.moved:
+            self.moved = True
+            doc = await self.store.get(*so.table_key(SID, 0))
+            await self.store.put(*so.table_key(SID, 0), {**doc, "updated": doc["updated"] + 1})
+        return await self.store.transact(keys, change)
+
+
+def test_a_table_that_moves_while_the_session_closes_puts_the_close_off():
+    w = Open(stop="target")
+    ms = tables_messages()
+    for m in ms[:-1]:
+        w.send(m)
+    import session_worker as sw
+    moving = Moving(w.open())
+    assert run(sw.Validator(moving, w.blobs, clock=lambda: 1000.0).handle(*ms[-1])).status == "filed"
+    assert moving.moved and w.index().get("result") is None  # read before the move: not filed
+    assert w.send(ms[-1]).status == "again"  # the next message (a redelivery) closes it
+    assert w.index()["result"] == FIXED_RESULT
+
+
+@pytest.mark.parametrize("why, m", [
+    ("no execution", lambda: rec(0)),
+    ("a table not started", lambda: msg("record", json.dumps({**json.loads((FIXTURE / "tables" / "0.json").read_bytes()),
+                                                               "table": TABLES}).encode(),
+                                        table=TABLES, seq=json.loads((FIXTURE / "tables" / "0.json").read_bytes())["seq"],
+                                        execution="e/0")),
+    ("a plan echo", lambda: msg("plan", PLAN, execution="e/0")),
+    ("a result", lambda: msg("result", (FIXTURE / "result.json").read_bytes(), execution="e/0")),
+])
+def test_an_open_session_refuses(why, m):
+    w = Open()
+    out = w.send(m())
+    assert out.status == "refused", why
+    assert w.tables() == {}
+    if why in ("a plan echo", "a result"):
+        assert "send only records" in out.note
+
+
+def test_the_session_pages_read_an_open_sessions_tables():
+    from session_store import CloudSessions
+    w = Open()
+    ms = tables_messages()
+    for m in ms[:len(ms) * 2 // 3]:
+        w.send(m)
+    pages = CloudSessions(w.open(), w.blobs, call=lambda f, *a: run(f(*a)))
+    s = pages.session(SID)
+    filed = sorted(t for t, d in w.tables().items() if d["record"])
+    assert filed and [r["table"] for r in s["tables"]] == filed

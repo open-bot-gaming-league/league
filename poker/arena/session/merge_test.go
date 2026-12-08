@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"math"
 	"math/rand/v2"
+	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -88,5 +90,51 @@ func TestMergeRefusesAndStaysExact(t *testing.T) {
 	}
 	if _, err := Merge(p, []TableRecord{other}); err == nil || !strings.Contains(err.Error(), "no record of table [0], of 2") {
 		t.Errorf("a missing table: %v", err)
+	}
+}
+
+// testdata/merge.json is records and their merge, which the session
+// worker's own merge (mcp/session_open.py) must also give: Merge gives
+// its result (with UPDATE_MERGE_FIXTURE=1 it writes it).
+func TestMergeFixture(t *testing.T) {
+	b, err := os.ReadFile("testdata/merge.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fx struct {
+		About   string          `json:"about"`
+		Records []TableRecord   `json:"records"`
+		Result  json.RawMessage `json:"result,omitempty"`
+	}
+	if err := json.Unmarshal(b, &fx); err != nil {
+		t.Fatal(err)
+	}
+	ch, pool := testPool()
+	p, err := NewPlan("fx", 1, len(fx.Records), ch, pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range fx.Records {
+		fx.Records[i].PlanSHA = p.SHA()
+	}
+	m, err := Merge(p, fx.Records)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.PlanSHA = "x"
+	got, _ := json.Marshal(m)
+	if os.Getenv("UPDATE_MERGE_FIXTURE") == "1" {
+		var raw map[string]any
+		json.Unmarshal(b, &raw)
+		raw["result"] = json.RawMessage(got)
+		out, _ := json.MarshalIndent(raw, "", " ")
+		os.WriteFile("testdata/merge.json", append(out, '\n'), 0o644)
+		return
+	}
+	var want, have any
+	json.Unmarshal(fx.Result, &want)
+	json.Unmarshal(got, &have)
+	if !reflect.DeepEqual(want, have) {
+		t.Fatalf("Merge gives\n%s\nthe fixture has\n%s", got, fx.Result)
 	}
 }

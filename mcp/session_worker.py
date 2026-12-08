@@ -58,6 +58,7 @@ import anyio.to_thread
 
 from oauth.store import AuthStore
 from session_blobs import Blobs, Differs, chunk_name
+import session_open
 from session_dir import Boards
 from session_wire import KINDS, VERSION, verify
 
@@ -128,6 +129,16 @@ def _hand_lines(body: bytes, session_id: str, table: int, first: int, lines: int
             raise _refuse(f"hands line {i}: not hand {first + i} of this session's table {table}")
 
 
+def _moved(sid: str, progress: Mapping[str, Any] | None, docs: Mapping[int, Mapping[str, Any]]):
+    """Whether, in a write, any table of the session (every number it has
+    started, one with no document as well) differs from docs as read: a
+    message filed between the read and the write. The close's write then
+    files nothing (session_open.py)."""
+    def moved(got) -> bool:
+        return any(got[session_open.table_key(sid, t)] != docs.get(t) for t in session_open.numbers(progress))
+    return moved
+
+
 class Validator:
     def __init__(self, store: AuthStore, blobs: Blobs, clock: Callable[[], float] = time.time) -> None:
         self.store = store
@@ -195,6 +206,9 @@ class Validator:
         else:
             item = _json(body, "job")
 
+        if secret.get("open"):
+            return await self._handle_open(a, kind, sid, run, table, seq, item, body)
+
         key = (SESSIONS, sid)
         if kind == "hands":
             # Only for a table and attempt the index would take; then the
@@ -231,6 +245,66 @@ class Validator:
         await self.store.transact([key], change)
         return Outcome("filed")
 
+    async def _handle_open(self, a: dict[str, str], kind: str, sid: str, run: tuple[int, int], table: int | None,
+                           seq: int, item: Any, body: bytes) -> Outcome:
+        """File a message of an open session (session_open.py) into its
+        table's document: only records and hand chunks, of a table the
+        session has started, from the execution that claimed the table,
+        until its result is filed or it is given up: the index is read in
+        the same write, and the close writes it in its own, so the result
+        holds every message taken (session_open.py)."""
+        if kind not in ("record", "hands") or table is None:
+            raise _refuse(f"{kind}: an open session's tables send only records and hand logs")
+        execution = a.get("execution", "")
+        if not execution:
+            raise _refuse("an open session's message without its execution")
+        progress = await self.store.get(session_open.PROGRESS, sid)
+        if table not in session_open.numbers(progress):  # read after the launch that made the record committed
+            raise _refuse(f"table {table}: not one the session has started")
+        key, ix_key = session_open.table_key(sid, table), (SESSIONS, sid)
+
+        def closed(ix: dict | None) -> None:
+            if ix is None or ix.get("result") is not None or ix.get("state") == "failed":
+                raise _refuse(f"{kind} of table {table}: the session is closed (its result filed or given up)")
+
+        def new() -> dict:
+            return {"claim": execution, "run": list(run), "record": None, "chunks": {"next": 0, "hands": 0, "got": {}}}
+
+        def claimed(doc: dict | None) -> dict:
+            doc = doc or new()
+            if doc["claim"] != execution:
+                raise _refuse(f"table {table} is another execution's ({doc['claim']})")
+            return doc
+
+        if kind == "hands":
+            # The claim before the object, so that no object is written
+            # under a table another execution holds, or of a closed session.
+            closed(await self.store.get(*ix_key))
+            doc = await self.store.get(*key)
+            if doc is None:
+                await self.store.transact([key], lambda got: None if got[key] is not None else {key: new()})
+                doc = await self.store.get(*key)
+            claimed(doc)
+            try:
+                await anyio.to_thread.run_sync(self.blobs.put_once, chunk_name(sid, session_open.RUN, table, seq), body)
+            except Differs:
+                raise _refuse(f"hands: chunk {seq} of table {table} is already filed with other bytes") from None
+        now = self.clock()
+
+        def change(got):
+            closed(got[ix_key])
+            doc = claimed(got[key])
+            pseudo = {"tables": {} if doc["record"] is None else {str(table): doc["record"]},
+                      "chunks": {str(table): doc["chunks"]}}
+            note = _file(pseudo, kind, table, seq, item)
+            if note:
+                raise _Stop(note)
+            return {key: {**doc, "record": pseudo["tables"].get(str(table)), "chunks": pseudo["chunks"][str(table)],
+                          "updated": now}}
+
+        await self.store.transact([key, ix_key], change)
+        return Outcome("filed")
+
     async def close(self, sid: str) -> None:
         """File the session's after-action boards once its run is complete
         (every table's last record says done or failed, and its chunks
@@ -238,12 +312,53 @@ class Validator:
         not: so a run whose result never comes still has its report, and
         the report outlives the hand logs. A no-op until then, or once filed."""
         index = await self.store.get(SESSIONS, sid)
+        if session_open.is_open(index):
+            await self._close_open(sid, index)
+            return
         if index is None or _whole(index.get("stats")) or not index.get("attempt"):
             return
         tables = int(index["plan"]["tables"])
         if not all(_complete(index, t) for t in range(tables)):
             return
         await self._file_boards(sid, index, partial=False)
+
+    async def _close_open(self, sid: str, index: dict) -> None:
+        """An open session: playing once a table has filed, and, once it
+        is done (session_open.done), its tables merged into its result and
+        its boards, filed in one write with its state done. The write is
+        made only if no table it merged has moved since it was read."""
+        if index.get("result") is not None or index.get("state") == "failed":
+            return
+        progress = await self.store.get(session_open.PROGRESS, sid)
+        docs = await session_open.tables(self.store, sid, progress)
+        ix_key = (SESSIONS, sid)
+        if index.get("state") == "queued" and any(d.get("record") is not None for d in docs.values()):
+            await self.store.transact([ix_key], lambda got: {ix_key: {**got[ix_key], "state": "playing"}}
+                                      if got[ix_key] is not None and got[ix_key].get("state") == "queued" else None)
+        ended = session_open.done(progress, docs, self.clock())
+        if ended is None:
+            return
+        merged, lost = ended
+        part = {t: docs[t] for t in merged}
+        comp = session_open.put_in(index, part)
+        cursors = {str(t): d["chunks"]["next"] for t, d in part.items()}
+        stats = await anyio.to_thread.run_sync(_boards, self.blobs, sid, session_open.RUN, comp, cursors, False)
+        result = session_open.merge(sid, index["plan_sha"], [d["record"] for d in part.values()])
+        if lost:
+            result["lost"] = lost
+        keys = [ix_key] + [session_open.table_key(sid, t) for t in session_open.numbers(progress)]
+        moved = _moved(sid, progress, docs)
+        now = self.clock()
+
+        def change(got):
+            ix = got[ix_key]
+            if ix is None or ix.get("result") is not None or ix.get("state") == "failed":
+                return None
+            if moved(got):
+                return None  # a table moved, or one came up: the next message closes it
+            return {ix_key: {**ix, "stats": stats, "result": result, "state": "done", "updated": now}}
+
+        await self.store.transact(keys, change)
 
     async def fail(self, sid: str, quiet_since: float | None = None) -> bool | Literal["finished"] | None:
         """The session's run is given up (its plan dead-lettered, or the
@@ -302,26 +417,8 @@ class Validator:
         else file nothing (the next
         message, or the caller, tries again). Whether they were filed."""
         run, tables = _run(index), int(index["plan"]["tables"])
-        records = [r for r in index.get("tables", {}).values() if r.get("v") == int(VERSION)]
         cursors = {str(t): index.get("chunks", {}).get(str(t), {}).get("next", 0) for t in range(tables)}
-
-        def build() -> dict:
-            boards = Boards(records)
-            for t in range(tables):
-                for c in range(cursors[str(t)]):
-                    body = self.blobs.get(chunk_name(sid, run, t, c))
-                    if body is None:
-                        if partial:
-                            break
-                        raise RuntimeError(f"session {sid}: hand-log chunk {t}/{c} is missing")
-                    for line in gzip.decompress(body).splitlines():
-                        boards.add(json.loads(line))
-            out = boards.done(STATS_POINTS)
-            if partial:
-                out["partial"] = True
-            return out
-
-        stats = await anyio.to_thread.run_sync(build)
+        stats = await anyio.to_thread.run_sync(_boards, self.blobs, sid, run, index, cursors, partial)
         key = (SESSIONS, sid)
         filed = []
 
@@ -337,6 +434,26 @@ class Validator:
 
         await self.store.transact([key], change)
         return bool(filed)
+
+
+def _boards(blobs: Blobs, sid: str, run: tuple[int, int], index: dict, cursors: dict[str, int], partial: bool) -> dict:
+    """The boards of the index's records and the chunks before each
+    table's cursor (read one at a time, never joined): a chunk missing
+    ends its table's log if partial, else raises."""
+    boards = Boards([r for r in index.get("tables", {}).values() if r.get("v") == int(VERSION)])
+    for t, n in sorted(cursors.items(), key=lambda kv: int(kv[0])):
+        for c in range(n):
+            body = blobs.get(chunk_name(sid, run, int(t), c))
+            if body is None:
+                if partial:
+                    break
+                raise RuntimeError(f"session {sid}: hand-log chunk {t}/{c} is missing")
+            for line in gzip.decompress(body).splitlines():
+                boards.add(json.loads(line))
+    out = boards.done(STATS_POINTS)
+    if partial:
+        out["partial"] = True
+    return out
 
 
 def _whole(stats: dict | None) -> bool:

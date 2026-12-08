@@ -39,6 +39,10 @@ with a durable backend, across restarts) is a JSON object filed under a
     (the last three: made by SessionQueue; filed into by session_worker.py, read by session_store.py)
     session-sweep     the sessions not yet done or failed (one record, key "open"): added by
                       SessionQueue, swept by session_sweep.py
+    session-tables    an open session's table: its latest record and hand-log chunks filed,
+                      by "<session id>.<table>"
+    session-progress  an open session's tables started and the scheduler's decisions, by
+                      session id (the last two: mcp/session_open.py)
 
 Bearer secrets (codes, tokens) are filed by their sha256, never in the
 clear, so a copy of the store is not a copy of anyone's tokens. (Registered
@@ -77,7 +81,7 @@ KINDS = (
     "ranked-tables", "account-ranked", "ranked-queue",
     "account-badges",
     "signin-allowlist",
-    "session-secrets", "sessions", "account-sessions", "session-sweep",
+    "session-secrets", "sessions", "account-sessions", "session-sweep", "session-tables", "session-progress",
     "credits",
     "feedback", "feedback-rate",
 )
