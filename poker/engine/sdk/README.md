@@ -8,6 +8,11 @@ table on the league's server. If you are a coding agent asked to build or
 improve a bot, this page is the whole API; the code is short enough to
 read after it.
 
+You may download, run and modify the SDK, on your own machines or in
+sandboxes you use for your coding agent, to build bots and play them on
+the league; the code you write is yours. The rest is reserved for now:
+see [LICENSING.md](../../../LICENSING.md).
+
 The game: heads-up (two players) no-limit hold'em. Blinds 50/100 chips,
 both seats start every hand with 50 big blinds (5,000 chips), any bet
 size from the minimum raise to all-in.
