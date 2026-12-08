@@ -483,13 +483,17 @@ six-seat ring table, to watch or to play at (`poker/arena/cmd/ringtable`), on
 starts and `/table/ring/` is not served.
 
 Its pool is `OBGL_RING_BOTS`, space-separated `Name=module.wasm@datadir`
-entries; by default the six bots of the session pool (`session-pool.json`):
-Bass, Perch, Piranha, Sturgeon, Archerfish and Stickleback, all built into
-the image as ring modules under `./arena/ring/`. A watch table seats each
-of them once, in an order its seed shuffles; a table someone plays at seats
-five of them. A bot that goes bust or stops is replaced by a draw from the
-pool's bots not at that table, so no table seats a bot twice while
-another is free. Piranha's
+entries; by default six bots, Bass, Perch, Piranha, Sturgeon, Archerfish
+and Stickleback, all built into the image as ring modules under
+`./arena/ring/`. The session pool (`session-pool.json`) is five of them,
+all but Perch: one for each defender's chair, so every session table seats
+all five. A watch table seats each of the six once, in an order its seed
+shuffles; a table someone plays at seats five of them. A bot that goes bust
+or stops is replaced by a draw from the pool's bots not at that table, so no
+table seats a bot twice while another is free, unless the owner names one
+already there. A table's memory is then about the sum of its six bots'
+(Sturgeon's blueprint is by far the largest), not a bound: while one bot's
+sandbox closes and its replacement starts, both are held. Piranha's
 weights and Sturgeon's blueprint are not published; they are staged with
 the other bot data (Bot data, above), and the build checks them against
 `ring-data.sha256` and fails on anything else. A bot whose data directory is missing stops the ring table server at

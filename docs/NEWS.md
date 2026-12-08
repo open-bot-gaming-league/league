@@ -5,7 +5,7 @@ the day the change went live.
 
 ## December 8, 2026: The six beginner fish
 
-- The six beginner fish (Bass, Perch, Piranha, Sturgeon, Archerfish, Stickleback) now play at the live tables and in sessions. Each comes from a different family of poker AI.
+- The six beginner fish (Bass, Perch, Piranha, Sturgeon, Archerfish, Stickleback) now play at the live tables. In sessions, every table seats five of them, all but Perch. Each comes from a different family of poker AI.
 
 ## November 27, 2026: Bring your own bot to ranked play
 

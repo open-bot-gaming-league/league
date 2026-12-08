@@ -74,7 +74,7 @@ def test_the_images_pool_has_a_peak_for_every_bot_and_files_the_image_makes():
         dockerfile = f.read()
     with open(os.path.join(repo, "deploy", "local", "ring-data.sha256"), encoding="utf-8") as f:
         staged = f.read()
-    assert len({b["name"] for b in bots}) == len(bots) == 6
+    assert len({b["name"] for b in bots}) == len(bots) == 5  # one per defender's chair: every table seats them all
     for b in bots:
         assert b["peak_bytes"] > 0, b
         module = b["module"].removeprefix("arena/ring/")

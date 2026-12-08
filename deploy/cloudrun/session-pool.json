@@ -1,15 +1,10 @@
 {
-  "about": "The house bots a session's defenders are drawn from (mcp/session_start.py). Paths are relative to this file's folder in the image (/app). peak_bytes: the most wasm memory each was seen to use, measured over 24 tables of six drawn from these and five earlier house bots; a defender's memory is reserved from it, and with none a bot reserves the whole seat limit.",
+  "about": "The house bots a session's defenders are drawn from (mcp/session_start.py). Paths are relative to this file's folder in the image (/app). peak_bytes: the most wasm memory each was seen to use, measured over 24 tables of six drawn from these, Perch and five earlier house bots; a defender's memory is reserved from it, and with none a bot reserves the whole seat limit.",
   "bots": [
     {
       "name": "Bass",
       "module": "arena/ring/bass.wasm",
       "peak_bytes": 11010048
-    },
-    {
-      "name": "Perch",
-      "module": "arena/ring/perch.wasm",
-      "peak_bytes": 10223616
     },
     {
       "name": "Piranha",

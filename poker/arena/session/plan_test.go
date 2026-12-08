@@ -91,8 +91,9 @@ func TestPlanDrawsAreSpread(t *testing.T) {
 }
 
 // With a bot in the pool for every defender's chair, a table's defenders
-// are all different, and each bot is drawn about as often; a pool of six
-// leaves one out of each table.
+// are all different, and each bot is drawn about as often: a pool of
+// exactly five seats all five at every table, and a pool of six leaves one
+// out of each.
 func TestPlanDefendersAreDistinct(t *testing.T) {
 	ch := Entrant{Name: "Mine", Module: "c0"}
 	for _, n := range []int{Seats - 1, Seats, 9} {
@@ -116,6 +117,9 @@ func TestPlanDefendersAreDistinct(t *testing.T) {
 				}
 				seen[e] = true
 				drawn[e]++
+			}
+			if n == Seats-1 && len(seen) != n {
+				t.Fatalf("pool of %d, table %d seats %d of them: %v", n, tp.Table, len(seen), tp.Seats)
 			}
 		}
 		want := 600 * (Seats - 1) / n

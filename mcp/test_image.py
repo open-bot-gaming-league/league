@@ -119,10 +119,11 @@ def test_the_checks_house_bots_are_files_the_image_makes():
         assert os.path.isdir(os.path.join(MCP, "..", "poker", "arena", "guests", "tgen", "animals", animal)), spec
 
 
-def test_the_ring_tables_default_pool_is_the_session_pool_precompiled():
-    """entrypoint.sh's default OBGL_RING_BOTS seats the session pool's bots
-    (deploy/cloudrun/session-pool.json), each from the module and data the
-    pool names, and every module is one the image precompiles."""
+def test_the_ring_tables_default_pool_holds_the_session_pool_precompiled():
+    """entrypoint.sh's default OBGL_RING_BOTS seats every bot of the session
+    pool (deploy/cloudrun/session-pool.json), from the module and data the
+    pool names, and may seat more; every module is one the image
+    precompiles."""
     with open(DOCKERFILE, encoding="utf-8") as f:
         text = f.read()
     with open(os.path.join(MCP, "..", "deploy", "cloudrun", "entrypoint.sh"), encoding="utf-8") as f:
@@ -136,7 +137,7 @@ def test_the_ring_tables_default_pool_is_the_session_pool_precompiled():
         module, _, data = place.partition("@")
         ring[name] = (module, data)
         assert module in precompiled, spec
-    assert ring == pool
+    assert {name: ring.get(name) for name in pool} == pool and len(ring) > len(pool)
 
 
 def _image_py():
