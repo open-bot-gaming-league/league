@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/open-bot-gaming-league/league/poker/arena/guests/pilot1/nn"
+	"github.com/open-bot-gaming-league/league/poker/engine/sdk/neural"
 	"github.com/open-bot-gaming-league/league/poker/engine/sdk"
 	"github.com/open-bot-gaming-league/league/poker/engine/sdk/wasmbot"
 )

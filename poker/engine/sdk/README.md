@@ -287,6 +287,10 @@ second at most: for thousands of hands use `Match`. `Table` also plays a
 table server you run yourself (`go run ./cmd/table`, which needs a house
 bot's files; see its package comment), where it starts a session.
 
+## Piranha: a six-seat neural starter
+
+[Build Piranha and stage its pinned weights](bots/piranha/README.md).
+
 ## Turtle and Ox: download them
 
 The league's trained bots, Turtle and Ox, are a download (about 850 MB for
