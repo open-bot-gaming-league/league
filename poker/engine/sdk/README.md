@@ -155,6 +155,20 @@ Helpers on State, each always legal:
 | `s.Made()` | your best hand's category now: `sdk.HighCard` .. `sdk.StraightFlush` (preflop: `Pair` or `HighCard`) |
 | `s.Equity(n)` | (a question) the share of pots your hand wins against one random hand, from `n` random deals (a few hundred is plenty; drawn from `s.Rand`) |
 
+Questions about the betting so far, for a ring bot (a raise counts only
+when it is a full raise; an all-in for less does not. Several short
+all-ins can still add up to reopen the betting: `s.Legal.CanRaise()` says
+whether you may raise now):
+
+| helper | answer |
+|---|---|
+| `s.FullRaises()` | full raises this round: before the flop 0 unopened, 1 an open, 2 a 3-bet |
+| `s.Limpers()` | calls of the big blind before any raise (a call of a short all-in is not a limp) |
+| `s.LastRaiser(r)` | the chair of the last full raise in round `r`; -1 if none |
+| `s.InPosition()` | after the flop, will you act after this round's last raiser? |
+| `s.IsBigBlind()` | are you the big blind? |
+| `s.Price()` | a call's share of the pot once called (0 with nothing to call) |
+
 Cards: `sdk.Card`, with `c.Rank()` 0..12 (`sdk.Two` .. `sdk.Ace`),
 `c.Suit()` 0..3, `c.String()` like `"As"`. `sdk.ParseCard("Td")` reads one;
 `sdk.Strength(hole, board)` compares two hands on a board (higher wins).
