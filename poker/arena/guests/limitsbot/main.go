@@ -1,0 +1,74 @@
+// Command limitsbot is a six-seat session load fixture.
+package main
+
+import (
+	"fmt"
+
+	"github.com/open-bot-gaming-league/league/poker/engine/sdk"
+	"github.com/open-bot-gaming-league/league/poker/engine/sdk/wasmbot"
+)
+
+const (
+	pageStride    = 4096
+	retainedBytes = 1920 << 20
+	burstEvery    = 10
+	steadyRounds  = 3_150_000
+	burstRounds   = 31_000_000
+)
+
+// mode can be set at build time with -ldflags '-X main.mode=burst'.
+var mode = "steady"
+
+type bot struct {
+	pages []byte
+	state uint32
+	turn  uint8
+	burst bool
+}
+
+func touch(p []byte) {
+	for i := 0; i < len(p); i += pageStride {
+		p[i] = byte(i/pageStride%251 + 1)
+	}
+}
+
+func newBot() (sdk.Bot, error) {
+	if mode != "steady" && mode != "burst" {
+		return nil, fmt.Errorf("limitsbot: unknown mode %q", mode)
+	}
+	pages := make([]byte, retainedBytes)
+	touch(pages)
+	return &bot{pages: pages, state: 1, burst: mode == "burst"}, nil
+}
+
+func (b *bot) rounds() int {
+	if !b.burst {
+		return steadyRounds
+	}
+	b.turn++
+	if b.turn < burstEvery {
+		return 0
+	}
+	b.turn = 0
+	return burstRounds
+}
+
+// burn is a deterministic serial recurrence. Its result is carried to
+// the next decision and used to dirty one retained page.
+func burn(x uint32, n int) uint32 {
+	for i := 0; i < n; i++ {
+		x ^= x << 13
+		x ^= x >> 17
+		x ^= x << 5
+	}
+	return x
+}
+
+func (b *bot) Act(s sdk.State) sdk.Action {
+	b.state = burn(b.state, b.rounds())
+	b.pages[int(b.state%uint32(len(b.pages)/pageStride))*pageStride] = byte(b.state%251 + 1)
+	return s.CheckOrCall()
+}
+
+func init() { wasmbot.Register(newBot) }
+func main() {}
