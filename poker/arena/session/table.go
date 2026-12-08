@@ -21,6 +21,9 @@ const (
 	SmallBlind = 50
 	BigBlind   = 100
 	BuyIn      = 200 * BigBlind
+	// Cap is the most chips a seat has in play: between hands, before the
+	// deal, a seat with more moves the excess off the table (Entry.Off).
+	Cap = 2 * BuyIn
 )
 
 // Faulter is a player that can stop for good, as a wasm bot does
@@ -73,12 +76,13 @@ type HandRecord struct {
 	Ring   *engine.RingHand // the hand itself: its log, board and holes
 	Net    []int            // each chair's result in the hand
 	Stacks []int            // each chair's chips after it, before any rebuy
+	Off    []int            // each chair's entry's chips off the table as it was played (Entry.Off)
 	Seated []int            // each chair's entry: an index into Result.Entries
 }
 
 // Entry is one bot's time in a chair: from the hand it sat down for to the
 // last it played, with what it bought and what it left with. A seat that
-// stands up takes its chips with it.
+// stands up takes its chips with it, those off the table included.
 type Entry struct {
 	Chair      int
 	Player     sdk.Bot
@@ -87,8 +91,12 @@ type Entry struct {
 	Stack      int // chips at the end, or when it stood up
 	Bought     int // the first buy-in and every rebuy
 	Rebuys     int
-	Net        int          // Stack - Bought
-	Fault      *arena.Fault // why it stood up, if it did
+	// Off is the chips moved off the table: a seat holding more than Cap
+	// between hands keeps Cap in play and moves the rest here, where no pot
+	// can reach it. It counts in Net; it never comes back into play.
+	Off   int
+	Net   int          // Stack + Off - Bought
+	Fault *arena.Fault // why it stood up, if it did
 }
 
 // Result is how a table went.
@@ -280,7 +288,8 @@ func (t *Table) Result() Result { return t.result() }
 // faulted challenger; then the cutoff; then busted defenders stand up and
 // are replaced, if the table replaces the busted, and then faulted ones
 // (a replacement that faulted at load included); every seat with no chips
-// left rebuys, and the next hand is dealt.
+// left rebuys, every seat with more than Cap moves the excess off the
+// table, and the next hand is dealt.
 func (t *Table) between() error {
 	k := t.k + 1
 	if k > t.cfg.HandCap {
@@ -309,12 +318,16 @@ func (t *Table) between() error {
 	}
 	n := len(t.chair)
 	t.stacks = make([]int, n)
-	for i := range t.stacks { // rebuy in place, between hands
+	for i := range t.stacks { // rebuy in place, or move chips off, between hands
 		e := t.entry(i)
 		if e.Stack == 0 {
 			e.Stack = BuyIn
 			e.Bought += BuyIn
 			e.Rebuys++
+		}
+		if e.Stack > Cap {
+			e.Off += e.Stack - Cap
+			e.Stack = Cap
 		}
 		t.stacks[i] = e.Stack
 	}
@@ -336,10 +349,10 @@ func (t *Table) play(a sdk.Action) error {
 	}
 	n := len(t.chair)
 	rec := HandRecord{Hand: t.k, Button: t.hand.Button, Ring: t.hand, Net: make([]int, n), Stacks: make([]int, n),
-		Seated: append([]int(nil), t.chair...)}
+		Off: make([]int, n), Seated: append([]int(nil), t.chair...)}
 	for i, s := range t.hand.Seats {
 		e := t.entry(i)
-		rec.Stacks[i], rec.Net[i] = s.Stack, s.Stack-t.stacks[i]
+		rec.Stacks[i], rec.Net[i], rec.Off[i] = s.Stack, s.Stack-t.stacks[i], e.Off
 		e.Stack, e.To = s.Stack, t.k
 	}
 	t.res.Hands = t.k
@@ -472,7 +485,7 @@ func (t *Table) result() Result {
 	r.Entries = append([]Entry(nil), r.Entries...)
 	for i := range r.Entries {
 		e := &r.Entries[i]
-		e.Net = e.Stack - e.Bought
+		e.Net = e.Stack + e.Off - e.Bought
 		if e.Fault == nil {
 			e.Fault = faulted(e.Player)
 		}

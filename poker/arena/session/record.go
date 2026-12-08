@@ -70,6 +70,7 @@ type EntryRecord struct {
 	Stack      int    `json:"stack"`
 	Bought     int    `json:"bought"`
 	Rebuys     int    `json:"rebuys"`
+	Off        int    `json:"off"` // chips moved off the table (Entry.Off); in net
 	Net        int    `json:"net"`
 	// Fault is why it stood up, if it did; FaultWall says the wall clock
 	// stopped it, not fuel: the one stop that depends on the machine.
@@ -155,7 +156,8 @@ type HandSeat struct {
 	Entry  int      `json:"entry"`
 	Name   string   `json:"name"`
 	Start  int      `json:"start"`
-	Stack  int      `json:"stack"` // after the hand, before any rebuy
+	Stack  int      `json:"stack"`         // after the hand, before any rebuy
+	Off    int      `json:"off,omitempty"` // its chips off the table as it was played (Entry.Off)
 	Put    int      `json:"put"`
 	Won    int      `json:"won"`
 	Folded bool     `json:"folded"`
@@ -169,13 +171,19 @@ func handLine(session string, table int, r HandRecord, name func(entry int) stri
 	l := HandLine{V: Version, Session: session, Table: table, Hand: r.Hand, Button: h.Button, Blinds: Blinds(h),
 		Board: Cards(h.Board()), Showdown: h.Showdown(), Events: Events(h)}
 	l.Pots, l.Returned = Pots(h)
+	off := func(c int) int {
+		if c < len(r.Off) {
+			return r.Off[c]
+		}
+		return 0
+	}
 	if l.Pots == nil {
 		l.Pots = []Pot{}
 	}
 	won := h.Won()
 	for c, s := range h.Seats {
 		l.Seats = append(l.Seats, HandSeat{Chair: c, Entry: r.Seated[c], Name: name(r.Seated[c]), Start: Start(h, c),
-			Stack: s.Stack, Put: s.Put, Won: won[c], Folded: s.Folded, AllIn: s.AllIn, Cards: Cards(s.Hole[:])})
+			Stack: s.Stack, Off: off(c), Put: s.Put, Won: won[c], Folded: s.Folded, AllIn: s.AllIn, Cards: Cards(s.Hole[:])})
 	}
 	return l
 }

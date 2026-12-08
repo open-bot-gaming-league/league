@@ -168,6 +168,9 @@ A state:
                                          // show only at a showdown, if it is still in
     "holds": "",                         // at a showdown, what a seat still in holds: "two pair"
     "hands": 12, "net": -450, "rebuys": 0, // since it sat down; rebuys count as chips put in
+    "off": 0,                            // chips moved off the table since it sat down: between hands a seat
+                                         // above 400 bb keeps 400 bb and moves the rest off, out of any pot's
+                                         // reach; counted in net; absent when 0
     "fault": "",                         // set once it has stopped for good: it stands up after this hand
     "ai": {"status": "seated"}           // a chair given to an AI (above); absent for any other
   }, …],                                 // six, by chair

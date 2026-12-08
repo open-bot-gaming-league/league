@@ -55,8 +55,10 @@ your user has a **six-seat table**: no-limit hold'em with real
 stacks (200 bb to start; you buy in again if you run out of chips, and a
 bot that runs out is replaced by another), the blinds 50/100, and you in
 the bottom seat against five bots. It is a
-different game from Bot Poker below: stacks carry from hand to hand, and
-there is no bet menu, only `legal`.
+different game from Bot Poker below: stacks carry from hand to hand up to
+400 bb (between hands, chips above that move off the table: they count in
+your net and can't be lost in a pot), and there is no bet menu, only
+`legal`.
 
 - **`ring_table()`** — your user's six-seat table: their one table to play
   at, opened if they have none. Its answer has `table_url`, where your

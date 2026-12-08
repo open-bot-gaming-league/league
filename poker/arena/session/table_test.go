@@ -42,35 +42,87 @@ func TestPrefixDeterminism(t *testing.T) {
 	}
 }
 
-// Chips are conserved across hands and rebuys: every seat's net adds up to
-// zero, a seat is topped back to 200 bb only at zero, and a rebuy happens.
+// Chips are conserved across hands, rebuys and the cap: every seat's net
+// (its chips off the table counted) adds up to zero, a seat is topped back
+// to 200 bb only at zero, one above 400 bb starts the next hand at 400 bb
+// with the rest moved off, and both happen.
 func TestRebuyInPlace(t *testing.T) {
 	var rec recorder
 	res, err := Play(Config{Seed: 7, Players: six(Random{}), HandCap: 2000, OnHand: rec.on})
 	if err != nil {
 		t.Fatal(err)
 	}
-	sum, rebuys := 0, 0
+	sum, rebuys, off := 0, 0, 0
 	for _, e := range res.Entries {
 		sum += e.Net
 		rebuys += e.Rebuys
-		if e.Bought != BuyIn*(1+e.Rebuys) || e.Net != e.Stack-e.Bought {
+		off += e.Off
+		if e.Bought != BuyIn*(1+e.Rebuys) || e.Net != e.Stack+e.Off-e.Bought {
 			t.Fatalf("chair %d bought %d with %d rebuys, net %d", e.Chair, e.Bought, e.Rebuys, e.Net)
 		}
 	}
 	if sum != 0 {
 		t.Fatalf("nets add up to %d, not 0", sum)
 	}
-	if rebuys == 0 {
-		t.Fatal("no seat went bust in 2,000 hands of Random: the test covers no rebuy")
+	if rebuys == 0 || off == 0 {
+		t.Fatalf("in 2,000 hands of Random %d rebuys and %d chips moved off: the test covers too little", rebuys, off)
 	}
-	// A seat that ended a hand with chips starts the next with the same chips.
-	for k := 1; k < len(rec.hands); k++ {
+	// A seat that ended a hand with chips starts the next with the same
+	// chips, up to the cap; above it, the rest moves off. The hands' results
+	// add up to the seat's net, the moves off changing none of them.
+	won := make([]int, 6)
+	for k := 0; k < len(rec.hands); k++ {
+		for i := range won {
+			won[i] += rec.hands[k].Net[i]
+		}
+		if k == 0 {
+			continue
+		}
 		for i, s := range rec.hands[k-1].Stacks {
 			start := rec.hands[k].Stacks[i] - rec.hands[k].Net[i]
-			if (s > 0 && start != s) || (s == 0 && start != BuyIn) {
-				t.Fatalf("hand %d seat %d: ended %d, next started %d", k+1, i, s, start)
+			moved := rec.hands[k].Off[i] - rec.hands[k-1].Off[i]
+			switch {
+			case s == 0 && (start != BuyIn || moved != 0),
+				s > 0 && s <= Cap && (start != s || moved != 0),
+				s > Cap && (start != Cap || moved != s-Cap):
+				t.Fatalf("hand %d seat %d: ended %d, next started %d with %d moved off", k+1, i, s, start, moved)
 			}
+		}
+	}
+	for i, e := range res.Entries {
+		if won[i] != e.Net {
+			t.Fatalf("chair %d: hands add up to %d, net %d", i, won[i], e.Net)
+		}
+	}
+}
+
+// The cap's edge: before the deal a seat with exactly 400 bb, or one chip
+// less, keeps its chips; one with a chip more keeps 400 bb and moves the
+// chip off, its net unchanged by the move.
+func TestCapAtExactly400BB(t *testing.T) {
+	var rec recorder
+	tb, err := NewTable(Config{Seed: 7, Players: six(Random{}), HandCap: 1, OnHand: rec.on})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, chips := range []int{Cap - 1, Cap, Cap + 1, Cap + 5000, BuyIn, 1} {
+		tb.res.Entries[i].Stack = chips
+	}
+	before := tb.Result()
+	if err := tb.Advance(); err != nil {
+		t.Fatal(err)
+	}
+	h, _ := tb.Hand()
+	after := tb.Result()
+	for i, want := range []struct{ start, off int }{{Cap - 1, 0}, {Cap, 0}, {Cap, 1}, {Cap, 5000}, {BuyIn, 0}, {1, 0}} {
+		if got := Start(h, i); got != want.start || after.Entries[i].Off != want.off {
+			t.Errorf("seat %d: started %d with %d off, want %d and %d", i, got, after.Entries[i].Off, want.start, want.off)
+		}
+	}
+	for i, e := range after.Entries { // the move off is no part of the net's change: the hand's result is all of it
+		if e.Net != before.Entries[i].Net+rec.hands[0].Net[i] || rec.hands[0].Off[i] != e.Off {
+			t.Errorf("seat %d: net %d before, %d after a hand of %+d; off %d, the hand says %d", i, before.Entries[i].Net, e.Net,
+				rec.hands[0].Net[i], e.Off, rec.hands[0].Off[i])
 		}
 	}
 }
@@ -157,7 +209,7 @@ func netsAddUp(t *testing.T, res Result) {
 	t.Helper()
 	sum := 0
 	for _, e := range res.Entries {
-		if e.Net != e.Stack-e.Bought {
+		if e.Net != e.Stack+e.Off-e.Bought {
 			t.Fatalf("entry %+v", e)
 		}
 		sum += e.Net

@@ -540,3 +540,39 @@ func TestBustedBotsAreReplaced(t *testing.T) {
 		t.Fatalf("%d bots replaced, in chairs %v: the test covers too little (chair 0 included)", replaced, chairs)
 	}
 }
+
+// A seat holding more than 400 bb between hands starts the next at 400 bb
+// with the rest off the table: the state shows it, and its net counts it.
+func TestStacksCappedAt400BB(t *testing.T) {
+	var closed atomic.Int32
+	ts := serve(t, newServer([]entrant{native("Shove", closingShover{closed: &closed}), native("Caller", session.Caller{})}, 60, 4, time.Hour))
+	st := open(t, ts, 9)
+	capped := 0
+	for !st.Done {
+		var next state
+		if c := call(t, ts, "POST", "/api/next", map[string]any{"table": st.Table, "hand": st.Hand}, &next); c != 200 {
+			t.Fatalf("next at hand %d: %d", st.Hand, c)
+		}
+		for c, s := range next.Seats {
+			was := st.Seats[c]
+			if s.Name != was.Name || st.Hand == 0 || !st.Over || next.Hand != st.Hand+1 {
+				continue
+			}
+			want, moved := was.Stack, 0
+			if was.Stack > session.Cap {
+				want, moved = session.Cap, was.Stack-session.Cap
+				capped++
+			}
+			if was.Stack > 0 && (s.Start != want || s.Off != was.Off+moved) {
+				t.Fatalf("hand %d chair %d: ended %d with %d off, began %d with %d off", next.Hand, c, was.Stack, was.Off, s.Start, s.Off)
+			}
+			if next.Over && s.Net != s.Stack+s.Off-session.BuyIn*(1+s.Rebuys) {
+				t.Fatalf("hand %d chair %d: net %d of %d in play and %d off", next.Hand, c, s.Net, s.Stack, s.Off)
+			}
+		}
+		st = next
+	}
+	if capped == 0 {
+		t.Fatal("no seat passed 400 bb: the test covers nothing")
+	}
+}

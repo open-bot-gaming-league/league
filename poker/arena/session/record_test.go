@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 
@@ -28,8 +29,9 @@ func TestTallyIsExact(t *testing.T) {
 }
 
 // From the hand log alone: each line's chips add up, and summing a seat's
-// hands gives every entry's net in the table's result, rebuys and all,
-// without playing the table again.
+// hands gives every entry's net in the table's result, rebuys and chips
+// moved off the table and all, without playing the table again; each
+// seat's off is its entry's.
 func TestHandLogNeedsNoRerun(t *testing.T) {
 	var lines []HandLine
 	names := func(e int) string { return fmt.Sprintf("p%d", e) }
@@ -41,7 +43,7 @@ func TestHandLogNeedsNoRerun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	net := make([]int, len(res.Entries))
+	net, off := make([]int, len(res.Entries)), make([]int, len(res.Entries))
 	showdowns := 0
 	for i, l := range lines {
 		b, _ := json.Marshal(l)
@@ -59,6 +61,7 @@ func TestHandLogNeedsNoRerun(t *testing.T) {
 			}
 			put, start, stack = put+s.Put, start+s.Start, stack+s.Stack
 			net[s.Entry] += s.Stack - s.Start
+			off[s.Entry] = s.Off
 		}
 		for _, x := range l.Blinds {
 			inPots += x.Amount
@@ -83,15 +86,16 @@ func TestHandLogNeedsNoRerun(t *testing.T) {
 	if len(lines) != res.Hands || showdowns == 0 {
 		t.Fatalf("%d lines for %d hands, %d showdowns", len(lines), res.Hands, showdowns)
 	}
-	rebuys := 0
+	rebuys, moved := 0, 0
 	for e, x := range res.Entries {
-		if net[e] != x.Net {
-			t.Errorf("entry %d: the log sums to %d, the table says %d", e, net[e], x.Net)
+		if net[e] != x.Net || off[e] != x.Off {
+			t.Errorf("entry %d: the log sums to %d with %d off, the table says %d with %d", e, net[e], off[e], x.Net, x.Off)
 		}
 		rebuys += x.Rebuys
+		moved += x.Off
 	}
-	if rebuys == 0 || len(res.Entries) != 7 {
-		t.Fatalf("%d rebuys, %d entries: the test does not see them", rebuys, len(res.Entries))
+	if rebuys == 0 || moved == 0 || len(res.Entries) != 7 {
+		t.Fatalf("%d rebuys, %d chips moved off, %d entries: the test does not see them", rebuys, moved, len(res.Entries))
 	}
 }
 
@@ -216,4 +220,21 @@ func splitLines(b []byte) [][]byte {
 		b = b[min(i+1, len(b)):]
 	}
 	return out
+}
+
+// A table record's entry carries its chips off the table, counted in its
+// net, as the table's Entry has them.
+func TestEntryRecordCarriesOff(t *testing.T) {
+	r := &runner{seated: []Entrant{{Name: "a"}}}
+	x := r.entry(0, Entry{Chair: 2, Stack: Cap, Off: 1234, Bought: BuyIn, Net: Cap + 1234 - BuyIn}, false)
+	b, _ := json.Marshal(x)
+	var back map[string]any
+	json.Unmarshal(b, &back)
+	if x.Off != 1234 || back["off"] != 1234.0 || back["net"] != float64(Cap+1234-BuyIn) {
+		t.Fatalf("%s", b)
+	}
+	x = r.entry(0, Entry{Stack: BuyIn, Bought: BuyIn}, false)
+	if b, _ := json.Marshal(x); !strings.Contains(string(b), `"off":0`) {
+		t.Fatalf("no off when none moved: %s", b)
+	}
 }

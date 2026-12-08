@@ -276,7 +276,7 @@ func (r *runner) write(last bool) {
 // entry is entry i of the table, with its sandbox's report if it has one.
 func (r *runner) entry(i int, e Entry, last bool) EntryRecord {
 	x := EntryRecord{Chair: e.Chair, Name: r.seated[i].Name, Module: r.seated[i].Module, Data: r.seated[i].Data, Challenger: e.Challenger,
-		From: e.From, To: e.To, Stack: e.Stack, Bought: e.Bought, Rebuys: e.Rebuys, Net: e.Net}
+		From: e.From, To: e.To, Stack: e.Stack, Bought: e.Bought, Rebuys: e.Rebuys, Off: e.Off, Net: e.Net}
 	if e.Fault != nil {
 		x.Fault, x.FaultWall = e.Fault.String(), e.Fault.Kind == arena.FaultDeadline
 	}

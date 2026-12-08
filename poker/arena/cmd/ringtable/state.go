@@ -55,6 +55,7 @@ type seat struct {
 	Hands   int      `json:"hands"`           // hands played in this chair since sitting down
 	Net     int      `json:"net"`             // chips won since sitting down, rebuys counted as chips put in
 	Rebuys  int      `json:"rebuys"`
+	Off     int      `json:"off,omitempty"`   // chips moved off the table since sitting down (above the cap); in net
 	Fault   string   `json:"fault,omitempty"` // why it will stand up, if it stopped
 	AI      *aiSeat  `json:"ai,omitempty"`    // a chair the owner has given to an AI (seats.go)
 }
@@ -112,7 +113,7 @@ func (tb *table) view(you int, owner bool) state {
 func (tb *table) chair(c int, h *engine.RingHand, you int, owner bool) seat {
 	e := tb.t.Seated(c)
 	s := seat{Chair: c, Name: tb.name(c, you), Stack: e.Stack, Start: e.Stack, Cards: []string{},
-		Hands: max(0, e.To-e.From+1), Net: e.Net, Rebuys: e.Rebuys, AI: tb.aiSeat(c, owner)}
+		Hands: max(0, e.To-e.From+1), Net: e.Net, Rebuys: e.Rebuys, Off: e.Off, AI: tb.aiSeat(c, owner)}
 	if e.Fault != nil {
 		s.Fault = e.Fault.String()
 	}
