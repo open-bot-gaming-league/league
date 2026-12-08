@@ -13,15 +13,19 @@
 #   example   poker/engine/sdk/example, the bot the docs tell coaches to start from
 #   seats     poker/arena/testdata/guests/seats, which errors on any decision whose
 #             State has the button and seats disagreeing with the rest of it
-# and, from a git archive of <release-sha>, runs the release's own tools on each:
-#   botcheck  the check the league's server runs on every submission: must exit 0
-#             and say "abi 2", a six-seat bot
-#   try       plays it as a session does, at a six-seat table of up to 300 hands
-#             with a ring seat's limits against the beginner fish (try -seats 6):
-#             must exit 0, so no fault and no decision played for it. A release
-#             whose try has no six-seat check fails here. The script gives no
-#             fish data, so Piranha and Sturgeon are left out (try says so, and
-#             the script prints it), and it prints the chairs and the hands played.
+# and, in a git archive of <release-sha>, runs on each:
+#   botcheck  the release's own: the check the league's server runs on every
+#             submission: must exit 0 and say "abi 2", a six-seat bot
+#   try       <sha>'s cmd/try, built inside the release's archive, so against the
+#             release's session package, wasm sandbox and beginner fish: it plays
+#             the bot as the release's sessions do, at a six-seat table of up to
+#             300 hands with a ring seat's limits (try -seats 6), and must exit 0,
+#             so no fault and no decision played for it. This tests the release's
+#             session code, not the try command it shipped, which may predate the
+#             six-seat check. A release whose session code lacks what try calls
+#             does not build it, and fails here. The script gives no fish data,
+#             so Piranha and Sturgeon are left out (try says so, and the script
+#             prints it), and it prints the chairs and the hands played.
 # Control: botcheck must refuse a file that is not a wasm module, so a run that
 # passes has shown the check can fail.
 #
@@ -64,7 +68,9 @@ build seats poker/arena ./testdata/guests/seats
 
 cd "$WORK/release/poker/arena" || die "no poker/arena at $REL"
 go build -o "$WORK/botcheck" ./cmd/botcheck || { echo "FAIL: the release's botcheck does not build"; exit 1; }
-go build -o "$WORK/try" ./cmd/try || { echo "FAIL: the release's try does not build"; exit 1; }
+# The candidate's try, over the release's session code (see above).
+rm -rf ./cmd/try && cp -R "$WORK/at/poker/arena/cmd/try" ./cmd/try || die "no cmd/try at $SHA"
+go build -o "$WORK/try" ./cmd/try || { echo "FAIL: try at $SHA does not build against the release's session code"; exit 1; }
 
 printf 'not a wasm module\n' > "$WORK/bots/control.txt"
 if "$WORK/botcheck" "$WORK/bots/control.txt" 2>/dev/null; then
@@ -81,13 +87,13 @@ for n in example seats; do
   fi
   # try runs from poker/arena: it builds the beginner fish from their source there.
   if ! out=$("$WORK/try" "$WORK/bots/$n.wasm" -seats 6 -hands "$HANDS" 2>&1); then
-    echo "FAIL $n: the release's six-seat try refuses it or cannot run:"; printf '%s\n' "$out" | sed 's/^/    /'; fail=1; continue
+    echo "FAIL $n: the six-seat try refuses it at the release's table, or cannot run:"; printf '%s\n' "$out" | sed 's/^/    /'; fail=1; continue
   fi
   played=$(printf '%s\n' "$out" | sed -n 's/^\([0-9]*\) hands (stopped: \([a-z_]*\)).*/\1 hands, stopped: \2/p')
   chairs=$(printf '%s\n' "$out" | sed -n 's/^chairs: //p')
   echo "ok $n: botcheck says abi 2; at a six-seat table ($chairs) it played $played, no fault, no forfeit"
   printf '%s\n' "$out" | grep ' is left out: ' | sed 's/^/    /'
-  [ -n "$played" ] || { echo "FAIL $n: the release's try did not say how many hands it played"; fail=1; }
+  [ -n "$played" ] || { echo "FAIL $n: try did not say how many hands it played"; fail=1; }
 done
 [ $fail -eq 0 ] && echo "release-contract: holds" || echo "release-contract: BROKEN"
 exit $fail
