@@ -184,7 +184,7 @@ func play(ctx context.Context, c config, m pubsub.Received) error {
 	run := session.Execution{Attempt: max(1, m.DeliveryAttempt), Started: c.now()}
 	log := c.log.With("session", p.Session, "attempt", run.Attempt)
 	log.Info("plan", "plan_sha", p.SHA(), "tables", p.Tables, "hand_cap", p.HandCap)
-	mods, err := fetch(ctx, c, pm, p, log)
+	mods, err := fetch(ctx, c.files, c.work, pm.Modules, pm.Data, append([]session.Entrant{p.Challenger}, p.Pool...), c.now, log)
 	if err != nil {
 		return err
 	}
@@ -213,27 +213,39 @@ func play(ctx context.Context, c config, m pubsub.Received) error {
 	return nil
 }
 
-// fetch brings each entrant's module and data into c.work, each sha once,
-// and loads them; a module or data whose sha is not the plan's is refused.
-func fetch(ctx context.Context, c config, pm planMessage, p session.Plan, log *slog.Logger) (map[string]*session.Module, error) {
+// fetcher is what fetch needs: where the files are, where they go, and a
+// clock for the log.
+type fetcher struct {
+	files files
+	work  string
+	now   func() time.Time
+	log   *slog.Logger
+}
+
+// fetch brings each entrant's module and data into work, each sha once,
+// from where modules and data say they are, and loads them; a module or
+// data whose sha is not the entrant's is refused.
+func fetch(ctx context.Context, fs files, work string, modules map[string]string, data map[string]map[string]string,
+	entrants []session.Entrant, now func() time.Time, log *slog.Logger) (map[string]*session.Module, error) {
+	c := fetcher{files: fs, work: work, now: now, log: log}
 	mods := map[string]*session.Module{}
-	for _, e := range append([]session.Entrant{p.Challenger}, p.Pool...) {
+	for _, e := range entrants {
 		wasm := filepath.Join(c.work, "modules", e.Module+".wasm")
 		if _, err := os.Stat(wasm); err != nil {
-			if err := getModule(ctx, c, pm.Modules, e.Module, wasm, log); err != nil {
+			if err := getModule(ctx, c, modules, e.Module, wasm, log); err != nil {
 				return nil, fmt.Errorf("sessionjob: %s's module: %w", e.Name, err)
 			}
 		}
-		data := ""
+		dir := ""
 		if e.Data != "" {
-			data = filepath.Join(c.work, "data", e.Data)
-			if _, err := os.Stat(data); err != nil {
-				if err := getData(ctx, c, pm.Data, e.Data, data, log); err != nil {
+			dir = filepath.Join(c.work, "data", e.Data)
+			if _, err := os.Stat(dir); err != nil {
+				if err := getData(ctx, c, data, e.Data, dir, log); err != nil {
 					return nil, fmt.Errorf("sessionjob: %s's data: %w", e.Name, err)
 				}
 			}
 		}
-		m, err := session.Load(e.Name, wasm, data)
+		m, err := session.Load(e.Name, wasm, dir)
 		if err != nil {
 			return nil, err
 		}
@@ -247,7 +259,7 @@ func fetch(ctx context.Context, c config, pm planMessage, p session.Plan, log *s
 }
 
 // getModule downloads the module the plan message gives for sha to path.
-func getModule(ctx context.Context, c config, where map[string]string, sha, path string, log *slog.Logger) error {
+func getModule(ctx context.Context, c fetcher, where map[string]string, sha, path string, log *slog.Logger) error {
 	gs, ok := where[sha]
 	if !ok {
 		return fmt.Errorf("the plan message gives no place for %s", sha)
@@ -267,7 +279,7 @@ func getModule(ctx context.Context, c config, where map[string]string, sha, path
 // getData downloads each file the plan message gives for the data sha
 // into the directory dir, at its path there. Load then checks the whole
 // directory against the sha.
-func getData(ctx context.Context, c config, where map[string]map[string]string, sha, dir string, log *slog.Logger) error {
+func getData(ctx context.Context, c fetcher, where map[string]map[string]string, sha, dir string, log *slog.Logger) error {
 	files := where[sha]
 	if len(files) == 0 {
 		return fmt.Errorf("the plan message gives no files for %s", sha)
@@ -301,7 +313,7 @@ func getData(ctx context.Context, c config, where map[string]map[string]string, 
 }
 
 // download writes the object at gs (gs://bucket/object) to path.
-func download(ctx context.Context, c config, gs, path string) error {
+func download(ctx context.Context, c fetcher, gs, path string) error {
 	bucket, name, err := storage.Split(gs)
 	if err != nil {
 		return err

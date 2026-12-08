@@ -1,0 +1,339 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/open-bot-gaming-league/league/poker/arena/session"
+	"github.com/open-bot-gaming-league/league/poker/arena/storage"
+)
+
+// runBucket is fakeFiles with small objects read whole: the run bucket
+// "run" in memory (Read), the bots' files as fakeFiles serves them.
+type runBucket struct {
+	*fakeFiles
+	mu      sync.Mutex
+	objects map[string][]byte // "bucket/name"
+	reads   map[string]int
+	fail    map[string]error // a Read of "bucket/name" fails so
+}
+
+func (b *runBucket) Read(_ context.Context, bucket, name string, max int64) ([]byte, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	k := bucket + "/" + name
+	b.reads[k]++
+	if err := b.fail[k]; err != nil {
+		return nil, err
+	}
+	v, ok := b.objects[k]
+	if !ok {
+		return nil, storage.ErrNotFound
+	}
+	if int64(len(v)) > max {
+		return nil, fmt.Errorf("over %d", max)
+	}
+	return v, nil
+}
+
+func (b *runBucket) put(k string, v []byte) {
+	b.mu.Lock()
+	b.objects[k] = v
+	b.mu.Unlock()
+}
+
+// filed is an open plan of the animals for session sess-1, its run
+// request and secret in the run bucket, and the wave config for task
+// `task` of a wave of `tables` tables from `first`, perTask to a task.
+func filed(t *testing.T, first, tables, perTask, task int, deadline time.Time) (session.Plan, *runBucket, *published, wave) {
+	t.Helper()
+	wasm := tgenWasm(t)
+	files := &fakeFiles{local: map[string]string{}, got: map[string]int{}}
+	msg := planMessage{Modules: map[string]string{}, Data: map[string]map[string]string{}}
+	var es []session.Entrant
+	for _, a := range []string{"badger", "jaguar", "cheetah", "anglerfish", "lynx", "orca"} {
+		dir := guests + "tgen/animals/" + a
+		if _, err := os.Stat(dir); err != nil {
+			continue
+		}
+		m, err := session.Load(a, wasm, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		es = append(es, m.Entrant)
+		msg.Modules[m.Module] = "gs://bots/modules/" + m.Module
+		files.local["bots/modules/"+m.Module] = wasm
+		putData(t, &msg, files, m.Data, dir)
+	}
+	p, err := session.OpenPlan("sess-1", 7, es[0], es[1:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, _ := json.Marshal(request{V: 1, Plan: p.JSON(), PlanSHA: p.SHA(), Modules: msg.Modules, Data: msg.Data})
+	b := &runBucket{fakeFiles: files, objects: map[string][]byte{"run/sessions/sess-1/request.json": req,
+		"run/sessions/sess-1/secret": []byte("s3cret")}, reads: map[string]int{}, fail: map[string]error{}}
+	pub := &published{}
+	w := wave{files: b, records: pub, bucket: "run", session: "sess-1", first: first, tables: tables, perTask: perTask, task: task,
+		attempt: 1, execution: "exec-a", deadline: deadline, work: t.TempDir(), now: time.Now,
+		log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	return p, b, pub, w
+}
+
+// lastRecords is each table's last record published, by table.
+func lastRecords(t *testing.T, pub *published) map[string]session.TableRecord {
+	t.Helper()
+	pub.mu.Lock()
+	defer pub.mu.Unlock()
+	out := map[string]session.TableRecord{}
+	for i, m := range pub.msgs {
+		if m["kind"] != "record" {
+			continue
+		}
+		var r session.TableRecord
+		if err := json.Unmarshal(pub.data[i], &r); err != nil {
+			t.Fatal(err)
+		}
+		if old, ok := out[m["table"]]; !ok || r.Seq > old.Seq {
+			out[m["table"]] = r
+		}
+	}
+	return out
+}
+
+func TestWaveNumbers(t *testing.T) {
+	for _, c := range []struct {
+		first, tables, per, task int
+		want                     string
+	}{
+		{0, 1, 1, 0, "[0]"}, {4, 5, 2, 0, "[4 5]"}, {4, 5, 2, 1, "[6 7]"}, {4, 5, 2, 2, "[8]"}, {4, 5, 2, 3, "[]"},
+		{10, 8, 8, 0, "[10 11 12 13 14 15 16 17]"}, {10, 8, 8, 1, "[]"},
+	} {
+		w := wave{first: c.first, tables: c.tables, perTask: c.per, task: c.task}
+		if got := fmt.Sprint(w.numbers()); got != c.want {
+			t.Errorf("%+v: %s, want %s", c, got, c.want)
+		}
+	}
+}
+
+// A task plays its own tables of the wave, drawn from the open plan by
+// number, until the stop marker is written: their records and hand logs
+// are published signed for the plan, with the execution's name and task,
+// and neither the plan nor a result is. Only the bots its tables seat
+// come down, each once.
+func TestWavePlaysItsTablesUntilStopped(t *testing.T) {
+	p, b, pub, w := filed(t, 4, 5, 2, 1, time.Now().Add(2*time.Minute))
+	go func() {
+		for {
+			time.Sleep(50 * time.Millisecond)
+			if r := lastRecords(t, pub); r["6"].Hands > 20 && r["7"].Hands > 20 {
+				b.put("run/sessions/sess-1/stop", nil)
+				return
+			}
+		}
+	}()
+	if err := w.play(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	last := lastRecords(t, pub)
+	var tables []string
+	for k := range last {
+		tables = append(tables, k)
+	}
+	sort.Strings(tables)
+	if fmt.Sprint(tables) != "[6 7]" {
+		t.Fatalf("records for tables %v", tables)
+	}
+	for k, r := range last {
+		if r.Stop != "stopped" || r.Hands == 0 {
+			t.Fatalf("table %s: stop %q after %d hands", k, r.Stop, r.Hands)
+		}
+	}
+	for _, m := range pub.msgs {
+		if m["kind"] == "plan" || m["kind"] == "result" {
+			t.Fatalf("a %s message from a wave", m["kind"])
+		}
+		if m["plan_sha"] != p.SHA() || m["execution"] != "exec-a/1" || m["attempt"] != "1" || m["session"] != "sess-1" {
+			t.Fatalf("%v", m)
+		}
+	}
+	dirs, _ := os.ReadDir(filepath.Join(w.work, "data"))
+	var got, want []string
+	for _, d := range dirs {
+		got = append(got, d.Name())
+	}
+	for _, e := range seated(p, []int{6, 7}) {
+		if !slices.Contains(want, e.Data) {
+			want = append(want, e.Data)
+		}
+	}
+	sort.Strings(got)
+	sort.Strings(want)
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("data fetched %v, the seated bots' %v", got, want)
+	}
+	for k, n := range b.got {
+		if n != 1 {
+			t.Fatalf("%s came down %d times", k, n)
+		}
+	}
+}
+
+// seated is the challenger and the pool bots at the tables asked for,
+// each once: from a pool of nine, two tables seat at most ten of them.
+func TestSeated(t *testing.T) {
+	var pool []session.Entrant
+	for i := range 9 {
+		pool = append(pool, session.Entrant{Name: fmt.Sprint("b", i), Module: fmt.Sprint("m", i)})
+	}
+	p, err := session.OpenPlan("s", 3, session.Entrant{Name: "me", Module: "c"}, pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]bool{"me": true}
+	for _, tn := range []int{5, 40} {
+		for _, e := range session.DrawTable(p.Seed, tn, 9).Seats {
+			if e >= 0 {
+				want[pool[e].Name] = true
+			}
+		}
+	}
+	got := seated(p, []int{5, 40})
+	names := map[string]bool{}
+	for _, e := range got {
+		names[e.Name] = true
+	}
+	if len(got) != len(names) || fmt.Sprint(names) != fmt.Sprint(want) || len(got) == 10 {
+		t.Fatalf("seated %v, want %v", names, want)
+	}
+}
+
+// With no stop marker, the tables stop at the deadline; a stop marker
+// that can't be read is a "no", not a stop and not a failure.
+func TestWaveStopsAtTheDeadline(t *testing.T) {
+	_, b, pub, w := filed(t, 0, 1, 1, 0, time.Now().Add(1500*time.Millisecond))
+	b.fail["run/sessions/sess-1/stop"] = errors.New("503 try again")
+	if err := w.play(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if r := lastRecords(t, pub)["0"]; r.Stop != "deadline" || r.Hands == 0 {
+		t.Fatalf("stop %q after %d hands", r.Stop, r.Hands)
+	}
+	if b.reads["run/sessions/sess-1/stop"] == 0 {
+		t.Fatal("the stop marker was never read")
+	}
+}
+
+// A task with no tables of the wave, or started past the deadline, plays
+// nothing, reads nothing and succeeds.
+func TestWaveWithNothingToPlay(t *testing.T) {
+	for name, edit := range map[string]func(*wave){
+		"past the last table": func(w *wave) { w.task = 3 },
+		"after the deadline":  func(w *wave) { w.deadline = time.Now().Add(-time.Second) },
+	} {
+		_, b, pub, w := filed(t, 0, 5, 2, 0, time.Now().Add(time.Minute))
+		edit(&w)
+		if err := w.play(context.Background()); err != nil || len(pub.msgs) != 0 || len(b.reads) != 0 {
+			t.Fatalf("%s: %v, %d messages, reads %v", name, err, len(pub.msgs), b.reads)
+		}
+	}
+}
+
+// A request that is not this session's open plan, as the queue filed it,
+// or no secret, plays nothing.
+func TestWaveRefuses(t *testing.T) {
+	for name, c := range map[string]struct {
+		edit func(*request, *runBucket, *wave)
+		want string
+	}{
+		"no request":            {func(_ *request, _ *runBucket, w *wave) { w.bucket = "run2" }, "run request"},
+		"wrong session":         {func(r *request, _ *runBucket, w *wave) { w.session = "sess-2" }, "for session"},
+		"a sha not the queue's": {func(r *request, _ *runBucket, _ *wave) { r.PlanSHA = "abc" }, "sha"},
+		"a fixed plan": {func(r *request, _ *runBucket, _ *wave) {
+			var p session.Plan
+			json.Unmarshal(r.Plan, &p)
+			p.Tables, p.Table = 1, []session.TablePlan{session.DrawTable(p.Seed, 0, len(p.Pool))}
+			p.HandCap, p.Seconds, p.Grace = 10, 60, 10
+			r.Plan, r.PlanSHA = p.JSON(), p.SHA()
+		}, "fixed"},
+		"version 2":      {func(r *request, _ *runBucket, _ *wave) { r.V = 2 }, "version"},
+		"no secret":      {func(_ *request, b *runBucket, _ *wave) { delete(b.objects, "run/sessions/sess-1/secret") }, "secret"},
+		"a blank secret": {func(_ *request, b *runBucket, _ *wave) { b.objects["run/sessions/sess-1/secret"] = []byte(" \n") }, "empty"},
+	} {
+		_, b, pub, w := filed(t, 0, 1, 1, 0, time.Now().Add(time.Minute))
+		var r request
+		json.Unmarshal(b.objects["run/sessions/sess-1/request.json"], &r)
+		c.edit(&r, b, &w)
+		if w.bucket == "run" { // filed where this task reads it
+			bs, _ := json.Marshal(r)
+			b.objects["run/"+w.object("request.json")] = bs
+			if s, ok := b.objects["run/sessions/sess-1/secret"]; ok {
+				b.objects["run/"+w.object("secret")] = s
+			}
+		}
+		err := w.play(context.Background())
+		if err == nil || !strings.Contains(err.Error(), c.want) || len(pub.msgs) != 0 || len(b.got) != 0 {
+			t.Fatalf("%s: %v, %d messages, %d downloads", name, err, len(pub.msgs), len(b.got))
+		}
+	}
+	_, b, _, w := filed(t, 0, 1, 1, 0, time.Now().Add(time.Minute))
+	b.objects["run/sessions/sess-1/request.json"] = []byte(`{"v":1,"plan":{},"plan_sha":"","modules":{},"data":{},"extra":1}`)
+	if err := w.play(context.Background()); err == nil {
+		t.Fatal("a request with a field left over")
+	}
+}
+
+// A cancelled execution (SIGTERM) stops its tables and fails the task.
+func TestWaveCancelled(t *testing.T) {
+	_, _, pub, w := filed(t, 0, 1, 1, 0, time.Now().Add(time.Minute))
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		for lastRecords(t, pub)["0"].Hands < 5 {
+			time.Sleep(20 * time.Millisecond)
+		}
+		cancel()
+	}()
+	if err := w.play(ctx); err == nil {
+		t.Fatal("a cancelled task succeeded")
+	}
+	if r := lastRecords(t, pub)["0"]; r.Stop != "host" {
+		t.Fatalf("stop %q", r.Stop)
+	}
+}
+
+func TestWaveFromEnv(t *testing.T) {
+	base := map[string]string{"OBGL_SESSION_ID": "s-1", "OBGL_SESSION_RUN_BUCKET": "run", "OBGL_SESSION_FIRST": "8",
+		"OBGL_SESSION_TABLES": "5", "OBGL_SESSION_PER_TASK": "2", "OBGL_SESSION_DEADLINE": "1800000000",
+		"CLOUD_RUN_TASK_INDEX": "2", "CLOUD_RUN_TASK_ATTEMPT": "0", "CLOUD_RUN_EXECUTION": "obgl-session-c2m4-abc"}
+	env := func(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
+	w, ok, err := waveFromEnv(env(base))
+	if err != nil || !ok || fmt.Sprint(w.numbers()) != "[12]" || w.attempt != 1 || w.deadline.Unix() != 1800000000 ||
+		w.execution != "obgl-session-c2m4-abc" || w.bucket != "run" {
+		t.Fatalf("%+v %v %v", w, ok, err)
+	}
+	if _, ok, err := waveFromEnv(env(map[string]string{})); ok || err != nil {
+		t.Fatalf("no session: %v %v", ok, err)
+	}
+	for k, v := range map[string]string{"OBGL_SESSION_RUN_BUCKET": "", "OBGL_SESSION_ID": "a/b", "OBGL_SESSION_TABLES": "0",
+		"OBGL_SESSION_PER_TASK": "x", "OBGL_SESSION_FIRST": "-1", "OBGL_SESSION_DEADLINE": "", "CLOUD_RUN_TASK_INDEX": "-2"} {
+		m := map[string]string{}
+		for a, b := range base {
+			m[a] = b
+		}
+		m[k] = v
+		if _, ok, err := waveFromEnv(env(m)); !ok || err == nil {
+			t.Errorf("%s=%q: no error", k, v)
+		}
+	}
+}

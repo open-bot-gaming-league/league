@@ -72,6 +72,27 @@ func TestDownload(t *testing.T) {
 	}
 }
 
+// Read is an object's bytes, tried again when cut short; a missing
+// object is ErrNotFound and nothing else is; an object over max is an
+// error.
+func TestRead(t *testing.T) {
+	srv := fake(t, map[string]string{"s/stop": "", "s/req": strings.Repeat("r", 100)}, true)
+	defer srv.Close()
+	c, ctx := client(srv.URL), context.Background()
+	if b, err := c.Read(ctx, "b", "s/req", 100); err != nil || string(b) != strings.Repeat("r", 100) {
+		t.Fatalf("%q %v", b, err)
+	}
+	if b, err := c.Read(ctx, "b", "s/stop", 10); err != nil || len(b) != 0 {
+		t.Fatalf("an empty object: %q %v", b, err)
+	}
+	if _, err := c.Read(ctx, "b", "s/none", 10); err != ErrNotFound {
+		t.Fatalf("a missing object: %v", err)
+	}
+	if _, err := c.Read(ctx, "b", "s/req", 99); err == nil || err == ErrNotFound {
+		t.Fatalf("an object over max: %v", err)
+	}
+}
+
 func TestSplit(t *testing.T) {
 	if b, n, err := Split("gs://bots/m/abc.wasm"); b != "bots" || n != "m/abc.wasm" || err != nil {
 		t.Fatalf("%q %q %v", b, n, err)

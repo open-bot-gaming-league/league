@@ -113,6 +113,16 @@ def test_place_packs_tables_by_vcpu_and_memory():
     assert ss.place(1, Field(table_bytes=40 * ss.GIB, data_bytes=0, rate=1)) is None
 
 
+def test_one_table_of_the_limits_bots_takes_two_vcpus_not_four():
+    # A table of six limits bots at the 1 GiB cap reserves about 6.4-7 GiB
+    # (measured, at 5.3-6.0 hands a second): one fits 2 vCPU / 8 GiB, at
+    # half c4m16's price, where c4m16's second table would sit empty.
+    size, per_task = ss.place(1, Field(table_bytes=6_900_000_000, data_bytes=200_000_000, rate=5.5))
+    assert (size.name, per_task) == ("c2m8", 1)
+    size, per_task = ss.place(2, Field(table_bytes=6_900_000_000, data_bytes=200_000_000, rate=5.5))
+    assert size.usd_per_s * math.ceil(2 / per_task) == 2 * ss.CLASSES[[c.name for c in ss.CLASSES].index("c2m8")].usd_per_s
+
+
 def test_nothing_is_decided_before_the_first_hand():
     l = Launch(ss.CLASSES[0], 0, 5, 1, 0.0)
     d = ss.step(Snapshot(10.0, None, (l,), {}), SMALL, 5)

@@ -28,6 +28,28 @@
 //
 // It exits 0 when it published a result or found no plan, 1 otherwise.
 // Run it from anywhere; the bots it plays come from the plan.
+//
+// With OBGL_SESSION_ID set it plays one task of a wave of a session's
+// tables instead (wave.go): an open plan whose run request and secret
+// are in the run bucket, at sessions/<session>/request.json and
+// sessions/<session>/secret, played until sessions/<session>/stop is
+// there (read every 2 s) or the deadline. It publishes each table's
+// records and hand log to OBGL_SESSION_RECORDS, and no result: the
+// session worker merges the tables of every wave. Its environment, besides
+// GOOGLE_CLOUD_PROJECT, OBGL_SESSION_RECORDS and OBGL_SESSION_WORK:
+//
+//	OBGL_SESSION_RUN_BUCKET  the run bucket
+//	OBGL_SESSION_ID          the session
+//	OBGL_SESSION_FIRST       the wave's first table number
+//	OBGL_SESSION_TABLES      how many tables the wave has
+//	OBGL_SESSION_PER_TASK    how many of them each task plays
+//	OBGL_SESSION_DEADLINE    when every table stops, a Unix time in seconds
+//	CLOUD_RUN_TASK_INDEX, CLOUD_RUN_TASK_ATTEMPT, CLOUD_RUN_EXECUTION (Cloud Run's)
+//
+// Task i plays tables first+i*per_task, up to per_task of them and none
+// past the wave's last. It exits 0 when its tables have ended, whatever
+// their stop, and 1 when it could not play them or was stopped from
+// outside (SIGTERM: a cancelled execution).
 package main
 
 import (
@@ -60,9 +82,13 @@ func run(log *slog.Logger) error {
 		}
 		return def
 	}
+	w, isWave, err := waveFromEnv(os.Getenv)
+	if err != nil {
+		return err
+	}
 	project, plans, records := os.Getenv("GOOGLE_CLOUD_PROJECT"), os.Getenv("OBGL_SESSION_PLANS"), os.Getenv("OBGL_SESSION_RECORDS")
-	if project == "" || plans == "" || records == "" {
-		return fmt.Errorf("sessionjob: set GOOGLE_CLOUD_PROJECT, OBGL_SESSION_PLANS and OBGL_SESSION_RECORDS")
+	if project == "" || records == "" || plans == "" && !isWave {
+		return fmt.Errorf("sessionjob: set GOOGLE_CLOUD_PROJECT, OBGL_SESSION_RECORDS, and OBGL_SESSION_PLANS or OBGL_SESSION_ID")
 	}
 	wait, err := time.ParseDuration(env("OBGL_SESSION_WAIT", "2m"))
 	if err != nil {
@@ -82,6 +108,10 @@ func run(log *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	ps := pubsub.New(project)
+	if isWave {
+		w.files, w.records, w.work, w.now, w.log = storage.New(), ps.Topic(records), work, time.Now, log
+		return w.play(ctx)
+	}
 	err = job(ctx, config{plans: ps.Subscription(plans), records: ps.Topic(records), files: storage.New(), work: work,
 		wait: wait, lease: lease, every: time.Duration(lease) * time.Second / 3, now: time.Now, log: log})
 	if errors.Is(err, errNoPlan) {

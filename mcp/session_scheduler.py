@@ -78,6 +78,7 @@ class SizeClass:
 CLASSES = (
     SizeClass("c1m2", 1, 2 * GIB),
     SizeClass("c2m4", 2, 4 * GIB),
+    SizeClass("c2m8", 2, 8 * GIB),
     SizeClass("c4m8", 4, 8 * GIB),
     SizeClass("c8m8", 8, 8 * GIB),
     SizeClass("c4m16", 4, 16 * GIB),

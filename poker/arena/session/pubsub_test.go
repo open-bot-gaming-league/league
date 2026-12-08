@@ -342,4 +342,33 @@ func TestPubSubRefuses(t *testing.T) {
 	}
 }
 
+// A plan filed elsewhere is not published, but the sink signs for it:
+// its records carry the plan's sha, and the execution's name when it has
+// one. A plan filed, then given again, is refused.
+func TestPubSubFiled(t *testing.T) {
+	ctx, pub := context.Background(), &published{}
+	s, _ := NewPubSub(ctx, pub, "k", Execution{Attempt: 1, Started: time.Unix(1, 0), Name: "exec-1/3"})
+	p := plan(t, 1)
+	if err := s.Filed(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Record(TableRecord{Table: 0, Seq: 1}); err != nil || len(pub.msgs) != 1 {
+		t.Fatalf("%v, %d sent", err, len(pub.msgs))
+	}
+	m := pub.msgs[0]
+	if m.attrs["kind"] != "record" || m.attrs["plan_sha"] != p.SHA() || m.attrs["execution"] != "exec-1/3" {
+		t.Fatalf("%v", m.attrs)
+	}
+	verify(t, "k", m)
+	if s.Filed(p) == nil || s.Plan(p) == nil {
+		t.Fatal("a second plan after Filed, no error")
+	}
+	s2, _ := NewPubSub(ctx, pub, "k", Execution{Attempt: 1, Started: time.Unix(1, 0)})
+	s2.Filed(p)
+	s2.Record(TableRecord{Table: 0, Seq: 1})
+	if _, ok := pub.msgs[1].attrs["execution"]; ok {
+		t.Fatal("an execution attribute with no name")
+	}
+}
+
 const signVector = "d30ef4d5f9026e3a22489d49be2b61f1c584c186fca83958a789900341753555"

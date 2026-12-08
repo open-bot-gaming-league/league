@@ -28,6 +28,10 @@ type Publisher interface {
 type Execution struct {
 	Attempt int
 	Started time.Time
+	// Name, if set, is which execution and task of a session's job this
+	// is (one of several playing a session's tables), sent as the
+	// attribute "execution".
+	Name string
 }
 
 // MaxChunk is the most hand-log bytes one hands message may hold before
@@ -109,6 +113,9 @@ func (s *PubSub) publish(kind string, table, seq int, extra map[string]string, b
 	}
 	attrs := map[string]string{"v": "1", "kind": kind, "session": p.Session, "plan_sha": sha, "seq": strconv.Itoa(seq),
 		"attempt": strconv.Itoa(s.run.Attempt), "started": strconv.FormatInt(s.run.Started.UnixNano(), 10)}
+	if s.run.Name != "" {
+		attrs["execution"] = s.run.Name
+	}
 	key := p.Session
 	if table >= 0 {
 		attrs["table"] = strconv.Itoa(table)
@@ -135,6 +142,19 @@ func (s *PubSub) Plan(p Plan) error {
 	s.plan, s.sha = p, p.SHA()
 	s.mu.Unlock()
 	return s.publish("plan", -1, 0, nil, p.JSON())
+}
+
+// Filed is Plan for a plan the session's reader already has (a run
+// request it filed): the sink signs its messages for p, but does not
+// publish it.
+func (s *PubSub) Filed(p Plan) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.sha != "" {
+		return fmt.Errorf("session: pubsub sink: a second plan")
+	}
+	s.plan, s.sha = p, p.SHA()
+	return nil
 }
 
 func (s *PubSub) Record(r TableRecord) error {

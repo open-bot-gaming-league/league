@@ -98,6 +98,30 @@ acked is delivered again by Pub/Sub), and a 900 s task timeout. It needs:
    Copy each file there for each new image. The names are content
    shas, so a file already there is the same file.
 
+## The wave jobs
+
+Each size class has its own job; a wave of a session's tables is one
+execution of one class's job, stopped by a marker in the run bucket.
+Sessions in this version are played by the session job above. Each
+class's job is the same but for its vCPU and memory; write them all with
+
+    python mcp/session_jobs.py --image IMAGE --project PROJECT [--bucket BUCKET] --out DIR
+
+and `gcloud run jobs replace DIR/obgl-session-<class>.yaml` for each.
+They need:
+
+- the account `obgl-session` as above, and `roles/storage.objectViewer` on
+  the run bucket (default `<project>-session-run`), to read each
+  session's `request.json`, `secret` and `stop`;
+- no `parallelism` (an execution can't override it): a wave's tasks all
+  run at once;
+- no retries: a task that dies has its tables replaced under new numbers.
+
+A wave's execution sets `OBGL_SESSION_ID`, `OBGL_SESSION_FIRST`,
+`OBGL_SESSION_TABLES`, `OBGL_SESSION_PER_TASK` and `OBGL_SESSION_DEADLINE`
+on its tasks, with its task count and timeout (sessionjob's `main.go`
+says what each is).
+
 Coaches start sessions with `POST /table/sessions/api/new` from the
 signed-in browser, or with the `start_session` tool from their agent
 (mcp/session_start.py). A bot must be built for six seats.

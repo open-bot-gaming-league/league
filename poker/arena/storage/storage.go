@@ -6,6 +6,7 @@ package storage
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -85,4 +86,37 @@ func (c *Client) Download(ctx context.Context, bucket, name, path string) error 
 		return fmt.Errorf("storage: gs://%s/%s: %w", bucket, name, err)
 	}
 	return nil
+}
+
+// ErrNotFound is an object that is not there (404).
+var ErrNotFound = errors.New("storage: no such object")
+
+// Read is the object's bytes, at most max of them (a longer object is an
+// error), or ErrNotFound if there is no such object.
+func (c *Client) Read(ctx context.Context, bucket, name string, max int64) ([]byte, error) {
+	u := c.Base + "/storage/v1/b/" + url.PathEscape(bucket) + "/o/" + url.PathEscape(name) + "?alt=media"
+	var b []byte
+	err := c.Retry.Do(ctx, func(ctx context.Context) error {
+		resp, err := gcp.Open(ctx, c.HTTP, c.Token, "GET", u, nil)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		b, err = io.ReadAll(io.LimitReader(resp.Body, max+1))
+		if err != nil {
+			return err
+		}
+		if int64(len(b)) > max {
+			return fmt.Errorf("storage: gs://%s/%s is over %d bytes", bucket, name, max)
+		}
+		return nil
+	})
+	var e *gcp.Error
+	if errors.As(err, &e) && e.Status == 404 {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("storage: gs://%s/%s: %w", bucket, name, err)
+	}
+	return b, nil
 }
