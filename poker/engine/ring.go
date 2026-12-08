@@ -163,6 +163,16 @@ func (h *RingHand) Pot() int {
 	return p
 }
 
+// Clone is an independent copy of h: playing on one leaves the other as
+// it was. A solver's traversal branches with it.
+func (h *RingHand) Clone() *RingHand {
+	c := *h
+	c.Seats = slices.Clone(h.Seats)
+	c.Log = slices.Clone(h.Log)
+	c.won = slices.Clone(h.won)
+	return &c
+}
+
 // Won is what each seat took from the pots, uncalled chips returned
 // included; nil until the hand is over. A seat's result for the hand is
 // Won[i] - Seats[i].Put.

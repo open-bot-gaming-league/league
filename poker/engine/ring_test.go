@@ -342,3 +342,24 @@ func TestRingHandName(t *testing.T) {
 		}
 	}
 }
+
+// A clone plays on without touching the hand it was cloned from, and the
+// two settle the same way when played the same way.
+func TestRingClone(t *testing.T) {
+	h := newRing(t, []int{1000, 3000, 5000}, 0, 50, 100,
+		"As Ah Ks Kh 2c 7d Ad Kd 9c 4h 3s")
+	play(t, h, 0, ActBet, 300)
+	c := h.Clone()
+	play(t, c, 1, ActBet, 3000)
+	play(t, c, 2, ActCall, 0)
+	play(t, c, 0, ActCall, 0)
+	if !c.Over() || h.Over() || h.ToAct() != 1 || len(h.Log) != 1 || h.Seats[1].Stack != 2950 {
+		t.Fatalf("the original moved with its clone: over %v, to act %d, log %d, seat 1 stack %d", h.Over(), h.ToAct(), len(h.Log), h.Seats[1].Stack)
+	}
+	play(t, h, 1, ActBet, 3000)
+	play(t, h, 2, ActCall, 0)
+	play(t, h, 0, ActCall, 0)
+	if !eq(stacks(h), stacks(c)) || !eq(h.Won(), c.Won()) {
+		t.Fatalf("same play, different results: %v %v vs %v %v", stacks(h), h.Won(), stacks(c), c.Won())
+	}
+}
