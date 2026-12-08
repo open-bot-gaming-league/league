@@ -2,6 +2,7 @@ package session
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/open-bot-gaming-league/league/poker/arena"
 	"github.com/open-bot-gaming-league/league/poker/engine/sdk"
@@ -24,7 +25,7 @@ const (
 // chairs in turn (each started afresh; a defender that faults or busts is
 // replaced the same way, and closed as it stands up), under a ring seat's
 // limits but for its memory, held to MeasureLimit. It returns the bot's
-// peak memory, or, as why, the reason it has none: it faulted (out of the
+// Measurement, or, as why, the reason it has none: it faulted (out of the
 // limit's memory, or anything else, which leaves its peak a lower bound).
 // A bot whose constructor returned an error (with its data there) is a
 // *Refused error: it says it cannot play. A fault (out of memory, a trap,
@@ -33,23 +34,23 @@ const (
 // as an error is refused too, with that error as the reason. Any other err is
 // the measurement's own failure: no house bot, the data or a house bot
 // that would not load.
-func Measure(p *arena.Program, dataDir string, house []*Module) (peak uint64, why string, err error) {
+func Measure(p *arena.Program, dataDir string, house []*Module) (m Measurement, why string, err error) {
 	if len(house) == 0 {
-		return 0, "", fmt.Errorf("session: no house bots to measure against")
+		return m, "", fmt.Errorf("session: no house bots to measure against")
 	}
 	var data arena.Files
 	if dataDir != "" {
 		if data, err = dataFiles(dataDir); err != nil {
-			return 0, "", fmt.Errorf("session: the data to measure with: %w", err)
+			return m, "", fmt.Errorf("session: the data to measure with: %w", err)
 		}
 	}
 	bot, err := SeatWithin(p, data, MeasureLimit)
 	if err != nil {
-		return 0, "", err
+		return m, "", err
 	}
 	if f := bot.Report().Fault; f != nil && f.Kind == arena.FaultStart {
 		bot.Close()
-		return 0, "", &Refused{Reason: f.Detail}
+		return m, "", &Refused{Reason: f.Detail}
 	}
 	players := []sdk.Bot{bot}
 	// Every bot started is closed: a defender as it stands up (Retire),
@@ -79,23 +80,36 @@ func Measure(p *arena.Program, dataDir string, house []*Module) (peak uint64, wh
 	for len(players) < Seats {
 		b, err := defender()
 		if err != nil {
-			return 0, "", fmt.Errorf("session: a house bot to measure against: %w", err)
+			return m, "", fmt.Errorf("session: a house bot to measure against: %w", err)
 		}
 		players = append(players, b)
 	}
 	_, err = Play(Config{Seed: measureSeed, Players: players, Challenger: 0, HandCap: MeasureHands,
 		ReplaceBusted: true, Replace: func(int) (sdk.Bot, error) { return defender() }, Retire: retire})
 	if err != nil {
-		return 0, "", fmt.Errorf("session: the table to measure at: %w", err)
+		return m, "", fmt.Errorf("session: the table to measure at: %w", err)
 	}
 	r := bot.Report()
 	switch {
 	case r.Fault != nil && r.Fault.Kind == arena.FaultMemory:
-		return 0, fmt.Sprintf("it needs more than the %d MiB a check gives it", MeasureLimit>>20), nil
+		return m, fmt.Sprintf("it needs more than the %d MiB a check gives it", MeasureLimit>>20), nil
 	case r.Fault != nil:
-		return 0, fmt.Sprintf("it stopped in the check (%s: %s)", r.Fault.Kind, r.Fault.Detail), nil
+		return m, fmt.Sprintf("it stopped in the check (%s: %s)", r.Fault.Kind, r.Fault.Detail), nil
 	}
-	return r.MemoryBytes, "", nil
+	m.Peak = r.MemoryBytes
+	if r.Decisions > 0 {
+		m.Decision = r.DecisionTime / time.Duration(r.Decisions)
+	}
+	return m, "", nil
+}
+
+// Measurement is what Measure saw of a bot: its peak wasm memory, and the
+// wall time it took a decision on average, from which a session predicts
+// how fast its tables play (the slowest seats set a table's pace). The
+// time is this machine's, not the one the session runs on.
+type Measurement struct {
+	Peak     uint64
+	Decision time.Duration
 }
 
 // Refused is Measure's answer for a bot that said it cannot play: its

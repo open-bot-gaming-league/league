@@ -44,10 +44,10 @@ type Plan struct {
 	Owner      string      `json:"owner,omitempty"` // the account the session is for, as the league names it
 	Seed       uint64      `json:"seed,string"`     // a decimal string: JSON numbers do not hold every uint64
 	Runner     string      `json:"runner"`          // the runner's source revision (league.RunnerVersion)
-	Tables     int         `json:"tables"`          // X
-	HandCap    int         `json:"hand_cap"`        // each table's: SessionHands / X, rounded up
+	Tables     int         `json:"tables"`          // X; 0 for an open plan (OpenPlan)
+	HandCap    int         `json:"hand_cap"`        // each table's: SessionHands / X, rounded up; 0: none
 	Setup      int         `json:"setup_s"`
-	Seconds    int         `json:"table_s"` // of play from each table's hand 2
+	Seconds    int         `json:"table_s"` // of play from each table's hand 2; 0: no minute, and no deadline of the plan's own
 	Grace      int         `json:"grace_s"`
 	Limits     PlanLimits  `json:"limits"`
 	Challenger Entrant     `json:"challenger"`
@@ -61,7 +61,7 @@ type TablePlan struct {
 	Seed  uint64 `json:"seed,string"`
 	// Seats is each chair's entrant: an index into the plan's pool, or -1
 	// for the challenger. A pool entrant may sit in more than one chair
-	// when the pool has fewer bots than defenders' chairs (NewPlan).
+	// when the pool has fewer bots than defenders' chairs (DrawTable).
 	Seats []int `json:"seats"`
 }
 
@@ -75,11 +75,8 @@ type PlanLimits struct {
 	DecisionTimeoutMS int64  `json:"decision_timeout_ms"`
 }
 
-// NewPlan draws a session: x tables for the challenger, each with its own
-// seed from the session's and Seats-1 defenders drawn from the pool by that
-// seed, per table, the challenger in a chair drawn the same way. A table's
-// defenders are all different when the pool has a bot for every defender's
-// chair; a smaller pool is drawn from per chair, with repeats.
+// NewPlan draws a session: x tables for the challenger, each drawn by
+// DrawTable.
 func NewPlan(id string, seed uint64, x int, challenger Entrant, pool []Entrant) (Plan, error) {
 	if x < 1 {
 		return Plan{}, fmt.Errorf("session: %d tables", x)
@@ -87,33 +84,10 @@ func NewPlan(id string, seed uint64, x int, challenger Entrant, pool []Entrant) 
 	if len(pool) == 0 {
 		return Plan{}, fmt.Errorf("session: the pool is empty")
 	}
-	l := Limits().Filled()
-	p := Plan{Session: id, Seed: seed, Runner: league.RunnerVersion(), Tables: x, HandCap: (SessionHands + x - 1) / x,
-		Setup: SetupSeconds, Seconds: TableSeconds, Grace: GraceSeconds,
-		Limits: PlanLimits{MemoryBytes: l.MemoryBytes, StartFuel: l.StartFuel, StartTimeoutMS: l.StartTimeout.Milliseconds(),
-			FuelPerDecision: l.FuelPerDecision, DecisionFuel: l.DecisionFuel, DecisionTimeoutMS: l.DecisionTimeout.Milliseconds()},
-		Challenger: challenger, Pool: pool}
+	p := newPlan(id, seed, challenger, pool)
+	p.Tables, p.HandCap, p.Seconds, p.Grace = x, (SessionHands+x-1)/x, TableSeconds, GraceSeconds
 	for t := range x {
-		ts := TableSeed(seed, t)
-		seats, at, draw := make([]int, Seats), stream(ts, "seats", 0).IntN(Seats), stream(ts, "defenders", 0)
-		left := make([]int, len(pool)) // the pool's bots not yet seated at this table
-		for i := range left {
-			left[i] = i
-		}
-		for c := range seats {
-			seats[c] = -1
-			if c == at {
-				continue
-			}
-			if len(pool) < Seats-1 {
-				seats[c] = draw.IntN(len(pool))
-				continue
-			}
-			k := draw.IntN(len(left))
-			seats[c] = left[k]
-			left = append(left[:k], left[k+1:]...)
-		}
-		p.Table = append(p.Table, TablePlan{Table: t, Seed: ts, Seats: seats})
+		p.Table = append(p.Table, DrawTable(seed, t, len(pool)))
 	}
 	if err := p.Check(); err != nil {
 		return Plan{}, err
@@ -121,15 +95,70 @@ func NewPlan(id string, seed uint64, x int, challenger Entrant, pool []Entrant) 
 	return p, nil
 }
 
+// OpenPlan is a session whose tables are not fixed in advance: any table
+// number is drawn by DrawTable when it is played (RunTables), and a table
+// plays until the session stops it (Options.Stop, Options.Deadline), with
+// no hand cap and no minute of its own. Its plan has no tables, and
+// Tables, HandCap, Seconds and Grace are 0.
+func OpenPlan(id string, seed uint64, challenger Entrant, pool []Entrant) (Plan, error) {
+	p := newPlan(id, seed, challenger, pool)
+	if err := p.Check(); err != nil {
+		return Plan{}, err
+	}
+	return p, nil
+}
+
+func newPlan(id string, seed uint64, challenger Entrant, pool []Entrant) Plan {
+	l := Limits().Filled()
+	return Plan{Session: id, Seed: seed, Runner: league.RunnerVersion(), Setup: SetupSeconds,
+		Limits: PlanLimits{MemoryBytes: l.MemoryBytes, StartFuel: l.StartFuel, StartTimeoutMS: l.StartTimeout.Milliseconds(),
+			FuelPerDecision: l.FuelPerDecision, DecisionFuel: l.DecisionFuel, DecisionTimeoutMS: l.DecisionTimeout.Milliseconds()},
+		Challenger: challenger, Pool: pool}
+}
+
+// DrawTable is table t (from 0) of a session with this seed and a pool of
+// pool entrants: its own seed (TableSeed), and Seats-1 defenders drawn
+// from the pool by that seed, the challenger in a chair drawn the same
+// way. A table's defenders are all different when the pool has a bot for
+// every defender's chair; a smaller pool is drawn from per chair, with
+// repeats. It depends on nothing but its arguments, so a table drawn late
+// is the same as one drawn with the plan.
+func DrawTable(seed uint64, t, pool int) TablePlan {
+	ts := TableSeed(seed, t)
+	seats, at, draw := make([]int, Seats), stream(ts, "seats", 0).IntN(Seats), stream(ts, "defenders", 0)
+	left := make([]int, pool) // the pool's bots not yet seated at this table
+	for i := range left {
+		left[i] = i
+	}
+	for c := range seats {
+		seats[c] = -1
+		if c == at {
+			continue
+		}
+		if pool < Seats-1 {
+			seats[c] = draw.IntN(pool)
+			continue
+		}
+		k := draw.IntN(len(left))
+		seats[c] = left[k]
+		left = append(left[:k], left[k+1:]...)
+	}
+	return TablePlan{Table: t, Seed: ts, Seats: seats}
+}
+
 // Check is whether a plan can be played as it says, however it was made:
-// its tables are the X it names, numbered from 0 in order, each with Seats chairs, one of them the
-// challenger's and the rest the pool's; every entrant has a name of its
-// own and a module; and no entrant's memory is above the plan's seat
-// limit, which is this runner's (SeatMemory), the limit a seat is started
-// within when its entrant names none.
+// its tables are the X it names, numbered from 0 in order (an open plan,
+// X = 0, has none: OpenPlan), each a table checkTable passes; it has a
+// pool; every entrant has a name of its own and a module; and no
+// entrant's memory is above the plan's seat limit, which is this
+// runner's (SeatMemory), the limit a seat is started within when its
+// entrant names none.
 func (p Plan) Check() error {
-	if len(p.Table) != p.Tables || p.Tables < 1 {
+	if len(p.Table) != p.Tables || p.Tables < 0 {
 		return fmt.Errorf("session: the plan has %d tables of %d", len(p.Table), p.Tables)
+	}
+	if len(p.Pool) == 0 {
+		return fmt.Errorf("session: the pool is empty")
 	}
 	if m := SeatMemory(); p.Limits.MemoryBytes != m {
 		return fmt.Errorf("session: the plan's seat memory limit is %d bytes, this runner's %d", p.Limits.MemoryBytes, m)
@@ -151,21 +180,30 @@ func (p Plan) Check() error {
 		if tp.Table != i {
 			return fmt.Errorf("session: the plan's table %d is numbered %d", i, tp.Table)
 		}
-		if len(tp.Seats) != Seats {
-			return fmt.Errorf("session: table %d has %d chairs, not %d", tp.Table, len(tp.Seats), Seats)
+		if err := p.checkTable(tp); err != nil {
+			return err
 		}
-		challengers := 0
-		for c, e := range tp.Seats {
-			switch {
-			case e == -1:
-				challengers++
-			case e < 0 || e >= len(p.Pool):
-				return fmt.Errorf("session: table %d's chair %d seats entrant %d of a pool of %d", tp.Table, c, e, len(p.Pool))
-			}
+	}
+	return nil
+}
+
+// checkTable is whether tp has Seats chairs, one of them the challenger's
+// and the rest the pool's.
+func (p Plan) checkTable(tp TablePlan) error {
+	if len(tp.Seats) != Seats {
+		return fmt.Errorf("session: table %d has %d chairs, not %d", tp.Table, len(tp.Seats), Seats)
+	}
+	challengers := 0
+	for c, e := range tp.Seats {
+		switch {
+		case e == -1:
+			challengers++
+		case e < 0 || e >= len(p.Pool):
+			return fmt.Errorf("session: table %d's chair %d seats entrant %d of a pool of %d", tp.Table, c, e, len(p.Pool))
 		}
-		if challengers != 1 {
-			return fmt.Errorf("session: table %d seats the challenger %d times", tp.Table, challengers)
-		}
+	}
+	if challengers != 1 {
+		return fmt.Errorf("session: table %d seats the challenger %d times", tp.Table, challengers)
 	}
 	return nil
 }

@@ -169,6 +169,9 @@ func decode(m pubsub.Received) (planMessage, session.Plan, error) {
 	if err := p.Check(); err != nil { // before any module is fetched
 		return pm, p, fmt.Errorf("sessionjob: plan message %s: %w", m.ID, err)
 	}
+	if p.Tables == 0 { // a queued plan is a fixed one: an open plan's tables are started another way
+		return pm, p, fmt.Errorf("sessionjob: plan message %s: an open plan, which this job does not play", m.ID)
+	}
 	return pm, p, nil
 }
 

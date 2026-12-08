@@ -28,13 +28,15 @@ type TableRecord struct {
 	PlanSHA string `json:"plan_sha"`
 	Runner  string `json:"runner"` // the source revision of the program that played it (league.RunnerVersion), which may not be the plan's
 	Seed    uint64 `json:"table_seed,string"`
-	HandCap int    `json:"hand_cap"`
+	HandCap int    `json:"hand_cap"` // 0: none (an open plan)
 	// State is loading (the seats starting), hand1 (the untimed first
 	// hand), running, done or failed (the table could not go on: Error).
 	State string `json:"state"`
 	// Stop, once done or failed, is why: cap (the hand cap), clock (the
-	// table's minute), session_deadline, fault (the challenger stopped for
-	// good) or error.
+	// table's minute), session_deadline, deadline (Options.Deadline),
+	// stopped (Options.Stop), outgrowth (a seat outgrew its memory:
+	// Options.EndOnOutgrowth; its entry has Outgrew), fault (the
+	// challenger stopped for good) or error.
 	Stop    string        `json:"stop_reason,omitempty"`
 	Error   string        `json:"error,omitempty"`
 	Hands   int           `json:"hands"`
@@ -76,6 +78,9 @@ type EntryRecord struct {
 	// stopped it, not fuel: the one stop that depends on the machine.
 	Fault     string `json:"fault,omitempty"`
 	FaultWall bool   `json:"fault_wallclock,omitempty"`
+	// Outgrew says its fault was a memory fault: it needed more than its
+	// seat's memory. Its Memory is then a lower bound of what it needs.
+	Outgrew   bool   `json:"outgrew,omitempty"`
 	Decisions int    `json:"decisions"`
 	Played    int    `json:"played"`  // its own move played
 	Illegal   int    `json:"illegal"` // an illegal move, checked or folded for it

@@ -439,3 +439,176 @@ func TestRunRetiresBeforeReplacing(t *testing.T) {
 		}
 	}
 }
+
+// openPlan is an open session with the test pool.
+func openPlan(t *testing.T) Plan {
+	t.Helper()
+	ch, pool := testPool()
+	p, err := OpenPlan("s", 5, ch, pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// Run plays a fixed plan; an open plan's tables are played by number.
+func TestRunRefusesAnOpenPlan(t *testing.T) {
+	c := newClock()
+	if _, err := Run(context.Background(), openPlan(t), Options{Seat: seatTicking(c, time.Millisecond), Sink: newCalls(t), Clock: c}); err == nil {
+		t.Fatal("an open plan was run")
+	}
+}
+
+// RunTables plays the tables asked for and no others, writes no plan, and
+// with an open plan plays until its Deadline: no hand cap, no minute.
+func TestRunTablesPlaysTheTablesAskedFor(t *testing.T) {
+	p, c, s := openPlan(t), newClock(), newCalls(t)
+	until := c.Now().Add(90 * time.Second)
+	recs, err := RunTables(context.Background(), p, []int{7, 3}, Options{Seat: seatTicking(c, 50*time.Millisecond), Sink: s, Clock: c, Deadline: until})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.order) == 0 || s.order[0] == "plan" || len(recs) != 2 || len(s.records) != 2 {
+		t.Fatalf("calls %v, %d records", s.order[:1], len(recs))
+	}
+	for i, n := range []int{7, 3} {
+		r := recs[i]
+		if r.Table != n || r.Seed != TableSeed(p.Seed, n) || r.Stop != "deadline" || r.HandCap != 0 || r.PlanSHA != p.SHA() {
+			t.Fatalf("table %d: %+v", n, r)
+		}
+		if end, _ := time.Parse(time.RFC3339Nano, r.Wall.UpdatedAt); end.Before(until) {
+			t.Fatalf("table %d stopped at %v, before its deadline %v", n, end, until)
+		}
+	}
+	fixed := plan(t, 4)
+	recs, err = RunTables(context.Background(), fixed, []int{2}, Options{Seat: seatTicking(c, time.Millisecond), Sink: newCalls(t), Clock: c})
+	if err != nil || recs[0].Seed != fixed.Table[2].Seed || recs[0].Stop != "cap" && recs[0].Stop != "clock" && recs[0].Stop != "session_deadline" {
+		t.Fatalf("fixed plan's table 2: %+v, %v", recs, err)
+	}
+	for _, n := range [][]int{{4}, {-1}, {1, 1}} {
+		if _, err := RunTables(context.Background(), fixed, n, Options{Seat: seatTicking(c, time.Millisecond), Sink: newCalls(t), Clock: c}); err == nil {
+			t.Errorf("tables %v of a plan of 4 were played", n)
+		}
+	}
+}
+
+// Once Stop says the session is stopped, every table stops after its hand
+// in play; Stop is asked at most once every StopEvery, however many tables.
+func TestRunStopsWhenTold(t *testing.T) {
+	p, c, s := openPlan(t), newClock(), newCalls(t)
+	start := c.Now()
+	var mu sync.Mutex
+	asked := 0
+	stop := func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		asked++
+		return c.Now().Sub(start) >= 30*time.Second
+	}
+	recs, err := RunTables(context.Background(), p, []int{0, 1, 2}, Options{Seat: seatTicking(c, 50*time.Millisecond), Sink: s, Clock: c, Stop: stop,
+		Deadline: start.Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var end time.Time
+	played := 0
+	for _, r := range recs {
+		// The tables share the clock, so one may play past 30 s while
+		// another has yet to deal: that one deals nothing (told before
+		// hand 1), or stops after hand 1 if it was dealt.
+		if r.Stop != "stopped" {
+			t.Fatalf("table %d: stopped %q after %d hands", r.Table, r.Stop, r.Hands)
+		}
+		played += r.Hands
+		if e, _ := time.Parse(time.RFC3339Nano, r.Wall.UpdatedAt); e.After(end) {
+			end = e
+		}
+	}
+	if most := int(end.Sub(start)/StopEvery) + 1; asked > most || asked < most/2 {
+		t.Fatalf("Stop asked %d times in %v; at most %d", asked, end.Sub(start), most)
+	}
+	if played < 10 { // 30 s of 50 ms decisions on one clock: about 600 decisions, ~30 hands
+		t.Fatalf("%d hands in all before the stop", played)
+	}
+	if end.Sub(start) > 40*time.Second {
+		t.Fatalf("stopped %v after the start, told at 30 s", end.Sub(start))
+	}
+}
+
+// With EndOnOutgrowth a seat that outgrows its memory ends its table, and
+// its record says which entry outgrew it and what memory it had.
+func TestRunEndsATableOnOutgrowth(t *testing.T) {
+	p, c, s := plan(t, 1), newClock(), newCalls(t)
+	doomed := false // one defender outgrows its memory in hand 3
+	seat := func(_ int, e Entrant) (sdk.Bot, error) {
+		var b sdk.Bot = Random{}
+		if e.Name != p.Challenger.Name && !doomed {
+			doomed, b = true, &dies{name: e.Name, at: 3, kind: arena.FaultMemory}
+		}
+		return &ticking{Bot: b, c: c, d: time.Millisecond}, nil
+	}
+	recs, err := Run(context.Background(), p, Options{Seat: seat, Sink: s, Clock: c, EndOnOutgrowth: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, outgrew := recs[0], 0
+	for _, e := range r.Entries {
+		if e.Outgrew {
+			outgrew++
+		}
+	}
+	if r.Stop != "outgrowth" || r.Hands != 3 || outgrew != 1 || len(r.Entries) != Seats {
+		t.Fatalf("stopped %q after %d hands, %d outgrew, %d entries", r.Stop, r.Hands, outgrew, len(r.Entries))
+	}
+}
+
+// An open plan's tables need a Deadline: nothing else of the plan's ends them.
+func TestRunTablesOpenNeedsADeadline(t *testing.T) {
+	c := newClock()
+	if _, err := RunTables(context.Background(), openPlan(t), []int{0}, Options{Seat: seatTicking(c, time.Millisecond), Sink: newCalls(t), Clock: c,
+		Stop: func() bool { return false }}); err == nil {
+		t.Fatal("an open plan's table ran with no deadline")
+	}
+}
+
+// A table the caller has stopped before hand 1, its Deadline passed or Stop
+// saying yes, whether before its seats load or while they load, deals
+// nothing: its record says done, 0 hands, and why.
+func TestRunTablesStoppedBeforeHandOneDealsNothing(t *testing.T) {
+	for name, tc := range map[string]struct {
+		stopAt time.Duration // Stop says yes from this time
+		until  time.Duration // the Deadline
+		load   time.Duration // each seat's load
+		want   string
+	}{
+		"stopped already":        {0, time.Hour, 0, "stopped"},
+		"deadline passed":        {time.Hour, -time.Second, 0, "deadline"},
+		"stopped while loading":  {time.Second, time.Hour, time.Second, "stopped"},
+		"deadline while loading": {time.Hour, 3 * time.Second, time.Second, "deadline"},
+	} {
+		p, c, s := openPlan(t), newClock(), newCalls(t)
+		start, seated := c.Now(), 0
+		seat := func(_ int, _ Entrant) (sdk.Bot, error) {
+			seated++
+			c.add(tc.load)
+			return &ticking{Bot: Random{}, c: c, d: time.Millisecond}, nil
+		}
+		stop := func() bool { return c.Now().Sub(start) >= tc.stopAt }
+		recs, err := RunTables(context.Background(), p, []int{0}, Options{Seat: seat, Sink: s, Clock: c, Stop: stop, Deadline: start.Add(tc.until)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := recs[0]
+		if r.Stop != tc.want || r.Hands != 0 || r.State != "done" || len(s.lines[0]) != 0 {
+			t.Fatalf("%s: stopped %q after %d hands, state %s", name, r.Stop, r.Hands, r.State)
+		}
+		if loads := map[bool]int{true: Seats, false: 0}[tc.load > 0]; seated != loads { // stopped before loading: nothing loads
+			t.Fatalf("%s: %d seats loaded", name, seated)
+		}
+		for _, x := range s.records[0] {
+			if x.State == "hand1" {
+				t.Fatalf("%s: announced hand 1", name)
+			}
+		}
+	}
+}

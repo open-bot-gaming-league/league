@@ -167,10 +167,12 @@ func TestDeckDependsOnlyOnSeedAndHand(t *testing.T) {
 }
 
 // dies plays Caller and faults in hand at (0: before the first hand),
-// as a wasm bot that breaks: from then on it checks or folds.
+// as a wasm bot that breaks: from then on it checks or folds. Its fault in
+// a hand is a trap, or kind if set.
 type dies struct {
 	name  string
 	at    int
+	kind  arena.FaultKind
 	fault *arena.Fault
 }
 
@@ -179,7 +181,11 @@ func (d *dies) Act(s sdk.State) sdk.Action {
 		return s.CheckOrFold()
 	}
 	if s.Hand == d.at {
-		d.fault = &arena.Fault{Kind: arena.FaultTrap, Hand: s.Hand, Detail: d.name}
+		kind := d.kind
+		if kind == "" {
+			kind = arena.FaultTrap
+		}
+		d.fault = &arena.Fault{Kind: kind, Hand: s.Hand, Detail: d.name}
 		return s.CheckOrFold()
 	}
 	return s.CheckOrCall()
@@ -216,6 +222,43 @@ func netsAddUp(t *testing.T, res Result) {
 	}
 	if sum != 0 {
 		t.Fatalf("nets add up to %d", sum)
+	}
+}
+
+// With EndOnOutgrowth a seat that outgrows its memory, a defender or the
+// challenger, ends the table after the hand it outgrew in, which counts:
+// it is not replaced. A seat's other faults stand it up as before, and
+// without EndOnOutgrowth a memory fault does too.
+func TestOutgrowthEndsTheTable(t *testing.T) {
+	for _, chair := range []int{3, 0} {
+		d := &dies{name: "d", at: 5, kind: arena.FaultMemory}
+		r := &replacements{bots: []sdk.Bot{Caller{}}}
+		ps := six(Random{})
+		ps[chair] = d
+		res, err := Play(Config{Seed: 1, Players: ps, Challenger: 0, HandCap: 50, Replace: r.next, EndOnOutgrowth: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Stopped != "outgrowth" || res.Hands != 5 || len(r.asked) != 0 || res.Entries[chair].Fault == nil ||
+			res.Entries[chair].Fault.Kind != arena.FaultMemory {
+			t.Fatalf("chair %d: stopped %q after %d hands, replacements %v, entry %+v", chair, res.Stopped, res.Hands, r.asked, res.Entries[chair])
+		}
+		netsAddUp(t, res)
+	}
+	for _, c := range []struct {
+		kind arena.FaultKind
+		end  bool
+	}{{arena.FaultTrap, true}, {arena.FaultMemory, false}} {
+		r := &replacements{bots: []sdk.Bot{Caller{}}}
+		ps := six(Random{})
+		ps[3] = &dies{name: "d", at: 5, kind: c.kind}
+		res, err := Play(Config{Seed: 1, Players: ps, Challenger: 0, HandCap: 50, Replace: r.next, EndOnOutgrowth: c.end})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Stopped != "cap" || res.Hands != 50 || len(r.asked) != 1 {
+			t.Fatalf("%s fault, EndOnOutgrowth %v: stopped %q after %d hands, replacements %v", c.kind, c.end, res.Stopped, res.Hands, r.asked)
+		}
 	}
 }
 

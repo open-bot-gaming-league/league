@@ -67,6 +67,12 @@ type Config struct {
 	Stop func(played int) bool
 	// OnHand, if set, is called after every hand.
 	OnHand func(HandRecord)
+	// EndOnOutgrowth: a seat, the challenger's or a defender's, that has
+	// outgrown its memory (a memory fault) ends the table before the next
+	// hand, Stopped "outgrowth", instead of standing up for a replacement.
+	// The hand it outgrew in is played out, its seat checking or folding,
+	// and counts.
+	EndOnOutgrowth bool
 }
 
 // HandRecord is a finished hand.
@@ -103,7 +109,8 @@ type Entry struct {
 type Result struct {
 	Hands int
 	// Stopped is why no more hands were played: "cap", "stop", "fault"
-	// (the challenger faulted), or "error" (a move a player was asked for
+	// (the challenger faulted), "outgrowth" (a seat outgrew its memory:
+	// Config.EndOnOutgrowth), or "error" (a move a player was asked for
 	// could not be played, or the table could not seat or deal; Advance
 	// returned the error, and the hand it stopped in is not counted). A challenger that faults in the hand that
 	// reaches the cap leaves "cap"; its Entry has the Fault.
@@ -296,6 +303,15 @@ func (t *Table) between() error {
 		t.done = true
 		return nil
 	}
+	if t.cfg.EndOnOutgrowth {
+		for i := range t.chair {
+			if e := t.entry(i); outgrew(e.Player) {
+				e.Fault = faulted(e.Player)
+				t.res.Stopped, t.done = "outgrowth", true
+				return nil
+			}
+		}
+	}
 	if t.cfg.Challenger != NoChallenger {
 		if c := t.entry(t.cfg.Challenger); faulted(c.Player) != nil {
 			c.Fault = faulted(c.Player)
@@ -476,6 +492,12 @@ func faulted(p sdk.Bot) *arena.Fault {
 		return f.Fault()
 	}
 	return nil
+}
+
+// outgrew is whether p has a memory fault.
+func outgrew(p sdk.Bot) bool {
+	f := faulted(p)
+	return f != nil && f.Kind == arena.FaultMemory
 }
 
 // result is the table's Result. A seat that faulted in the last hand

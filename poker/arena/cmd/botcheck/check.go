@@ -45,12 +45,12 @@ func measure(p *arena.Program, v int32, dataDir string, house []*session.Module)
 	if v != abi.Version {
 		return "memory unmeasured: a heads-up bot, which plays no ring table", nil
 	}
-	peak, why, err := session.Measure(p, dataDir, house)
+	m, why, err := session.Measure(p, dataDir, house)
 	switch {
 	case err != nil:
 		return "", err
 	case why != "":
 		return "memory unmeasured: " + strings.ReplaceAll(why, "\n", " "), nil
 	}
-	return fmt.Sprintf("memory %d", peak), nil
+	return fmt.Sprintf("memory %d", m.Peak), nil
 }

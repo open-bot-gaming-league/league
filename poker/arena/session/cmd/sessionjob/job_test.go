@@ -279,6 +279,10 @@ func TestJobHandsBackOnFailure(t *testing.T) {
 	twice.Tables, twice.Table = 2, []session.TablePlan{p.Table[0], p.Table[0]}
 	om["plan"] = json.RawMessage(twice.JSON())
 	twiceMsg, _ := json.Marshal(om)
+	open := p // an open plan, signed as queued
+	open.Tables, open.Table, open.HandCap = 0, nil, 0
+	om["plan"] = json.RawMessage(open.JSON())
+	openMsg, _ := json.Marshal(om)
 	var bad planMessage // a data file outside its folder, and a data sha with no files
 	json.Unmarshal(msg, &bad)
 	var dsha string
@@ -310,6 +314,7 @@ func TestJobHandsBackOnFailure(t *testing.T) {
 		"not a plan":    {[]byte("[]"), p.Session, sha, false, "plan message"},
 		"memory":        {overMsg, p.Session, over.SHA(), false, "above the plan's seat limit"},
 		"table twice":   {twiceMsg, p.Session, twice.SHA(), false, "numbered 0"},
+		"open plan":     {openMsg, p.Session, open.SHA(), false, "an open plan"},
 		"outside":       {outsideMsg, p.Session, sha, false, "not a path inside its folder"},
 		"no files":      {noFilesMsg, p.Session, sha, false, "gives no files"},
 	} {
@@ -335,7 +340,7 @@ func TestJobHandsBackOnFailure(t *testing.T) {
 		if len(pub.msgs) != 0 {
 			t.Fatalf("%s: %d messages published", name, len(pub.msgs))
 		}
-		if (name == "memory" || name == "table twice") && len(fs.got) != 0 { // refused before anything came down
+		if (name == "memory" || name == "table twice" || name == "open plan") && len(fs.got) != 0 { // refused before anything came down
 			t.Fatalf("%s: downloads %v", name, fs.got)
 		}
 	}

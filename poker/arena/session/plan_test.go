@@ -1,9 +1,12 @@
 package session
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"reflect"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -229,7 +232,9 @@ func TestPlanCheck(t *testing.T) {
 		"a raised limit":           {func(p *Plan) { p.Limits.MemoryBytes = 2 * limit; p.Pool[0].Memory = 2 * limit }, "seat memory limit"},
 		"a lowered limit":          {func(p *Plan) { p.Limits.MemoryBytes = limit / 2 }, "seat memory limit"},
 		"too few tables":           {func(p *Plan) { p.Table = p.Table[:1] }, "tables of"},
-		"no tables":                {func(p *Plan) { p.Tables, p.Table = 0, nil }, "tables of"},
+		"no tables: an open plan":  {func(p *Plan) { p.Tables, p.Table = 0, nil }, ""},
+		"a count below 0":          {func(p *Plan) { p.Tables, p.Table = -1, nil }, "tables of"},
+		"no pool":                  {func(p *Plan) { p.Pool = nil }, "pool is empty"},
 		"a table numbered twice":   {func(p *Plan) { p.Table[1].Table = 0 }, "numbered 0"},
 		"a table numbered past X":  {func(p *Plan) { p.Table[1].Table = 2 }, "numbered 2"},
 		"tables out of order":      {func(p *Plan) { p.Table[0], p.Table[1] = p.Table[1], p.Table[0] }, "numbered 1"},
@@ -254,5 +259,84 @@ func TestPlanCheck(t *testing.T) {
 	ch.Memory = limit + 1
 	if _, err := NewPlan("s1", 42, 2, ch, pool); err == nil || !strings.Contains(err.Error(), "Mine's memory") {
 		t.Fatalf("NewPlan drew a plan with the challenger above the limit: %v", err)
+	}
+}
+
+// NewPlan draws its tables with DrawTable and draws them as it did before
+// DrawTable existed: these are the shas of the tables' JSON from the
+// code before it (so every plan made then is the same plan now).
+func TestNewPlanTablesAreUnchanged(t *testing.T) {
+	ch, pool := testPool()
+	for x, want := range map[int]string{
+		8:   "105d635f882b6e36fe37d83ede02244f60dd24eb9115d2c1b60b599692950462",
+		600: "be2fa31609edd2448dc4dfb0dbfbbdf988a5a8e247145446b4ea75dd9bb9b8a7",
+	} {
+		p, err := NewPlan("s", 42, x, ch, pool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := json.Marshal(p.Table)
+		if s := sha256.Sum256(b); hex.EncodeToString(s[:]) != want {
+			t.Errorf("%d tables: the tables drawn have changed", x)
+		}
+	}
+	// A pool of six is drawn without repeats; these are from the code
+	// before DrawTable, which drew that way in NewPlan.
+	var six []Entrant
+	for i := range 6 {
+		six = append(six, Entrant{Name: fmt.Sprintf("Fish%d", i), Module: fmt.Sprintf("m%d", i)})
+	}
+	for x, want := range map[int]string{
+		8:   "d77fbdc8640de5286620cfa540e4be74e20730f6c914f54abc548b625ad7e0d0",
+		600: "f88abce58c217c47321511f0ea39925ddc8d3d8faf1bc848a878ab581d609661",
+	} {
+		p, err := NewPlan("s", 42, x, ch, six)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := json.Marshal(p.Table)
+		if s := sha256.Sum256(b); hex.EncodeToString(s[:]) != want {
+			t.Errorf("%d tables of a pool of six: the tables drawn have changed", x)
+		}
+	}
+}
+
+// An open plan has no tables, no hand cap and no minute; any table number
+// is drawn the same whenever it is drawn, as a fixed plan's would be.
+func TestOpenPlan(t *testing.T) {
+	ch, pool := testPool()
+	p, err := OpenPlan("s", 42, ch, pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Tables != 0 || p.Table != nil || p.HandCap != 0 || p.Seconds != 0 || p.Grace != 0 || p.Setup != SetupSeconds {
+		t.Fatalf("%+v", p)
+	}
+	fixed, _ := NewPlan("s", 42, 8, ch, pool)
+	for tn := range 8 {
+		if d := DrawTable(42, tn, len(pool)); !reflect.DeepEqual(d, fixed.Table[tn]) {
+			t.Fatalf("table %d: %+v, the fixed plan's %+v", tn, d, fixed.Table[tn])
+		}
+	}
+	for _, tn := range []int{8, 1000, 1 << 30} {
+		if err := p.checkTable(DrawTable(42, tn, len(pool))); err != nil {
+			t.Fatalf("table %d: %v", tn, err)
+		}
+	}
+	for _, tn := range []int{8, 1000, 1 << 30} { // a pool of five: every table seats all five, late tables too
+		seen := map[int]bool{}
+		for _, e := range DrawTable(42, tn, Seats-1).Seats {
+			seen[e] = true
+		}
+		if len(seen) != Seats {
+			t.Fatalf("table %d of a pool of five seats %d different entrants", tn, len(seen))
+		}
+	}
+	if _, err := OpenPlan("s", 42, ch, nil); err == nil {
+		t.Error("an open plan with no pool")
+	}
+	p.Table = fixed.Table[:1]
+	if err := p.Check(); err == nil {
+		t.Error("an open plan with a table in it")
 	}
 }

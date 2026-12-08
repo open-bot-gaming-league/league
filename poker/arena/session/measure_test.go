@@ -3,6 +3,7 @@ package session
 import (
 	"errors"
 	"strings"
+	"time"
 
 	"testing"
 )
@@ -28,24 +29,28 @@ func measureHouse(t *testing.T) []*Module {
 func TestMeasure(t *testing.T) {
 	house := measureHouse(t)
 	tgen := program(t, "tgen")
-	peak, why, err := Measure(tgen, "../guests/tgen/animals/badger", house)
+	m, why, err := Measure(tgen, "../guests/tgen/animals/badger", house)
+	peak := m.Peak
 	if err != nil || why != "" || peak == 0 || peak >= MeasureLimit {
 		t.Fatalf("badger: peak %d, why %q, err %v", peak, why, err)
 	}
-	if again, _, _ := Measure(tgen, "../guests/tgen/animals/badger", house); again != peak {
-		t.Errorf("badger measured %d, then %d", peak, again)
+	if m.Decision <= 0 || m.Decision >= time.Second {
+		t.Errorf("badger: %v a decision, on average", m.Decision)
+	}
+	if again, _, _ := Measure(tgen, "../guests/tgen/animals/badger", house); again.Peak != peak {
+		t.Errorf("badger measured %d, then %d", peak, again.Peak)
 	}
 	var refused *Refused
-	if peak, why, err := Measure(tgen, "", house); !errors.As(err, &refused) || peak != 0 || why != "" || !strings.Contains(refused.Reason, "config.json") {
-		t.Errorf("tgen without its data: peak %d, why %q, err %v; want refused, naming the file it could not open", peak, why, err)
+	if m, why, err := Measure(tgen, "", house); !errors.As(err, &refused) || m != (Measurement{}) || why != "" || !strings.Contains(refused.Reason, "config.json") {
+		t.Errorf("tgen without its data: %+v, why %q, err %v; want refused, naming the file it could not open", m, why, err)
 	}
 	// A bot that starts and then stops (here, a trap) is not refused: it
 	// is filed unmeasured.
-	if peak, why, err := Measure(program(t, "recurse"), "", house); err != nil || peak != 0 || !strings.Contains(why, "stopped in the check (trap:") {
-		t.Errorf("recurse: peak %d, why %q, err %v", peak, why, err)
+	if m, why, err := Measure(program(t, "recurse"), "", house); err != nil || m != (Measurement{}) || !strings.Contains(why, "stopped in the check (trap:") {
+		t.Errorf("recurse: %+v, why %q, err %v", m, why, err)
 	}
-	if peak, why, err := Measure(program(t, "membomb"), "", house); err != nil || peak != 0 || !strings.Contains(why, "more than the 512 MiB") {
-		t.Errorf("membomb: peak %d, why %q, err %v", peak, why, err)
+	if m, why, err := Measure(program(t, "membomb"), "", house); err != nil || m != (Measurement{}) || !strings.Contains(why, "more than the 512 MiB") {
+		t.Errorf("membomb: %+v, why %q, err %v", m, why, err)
 	}
 	if _, _, err := Measure(tgen, "", nil); err == nil {
 		t.Error("measured with no house bots")
@@ -53,5 +58,5 @@ func TestMeasure(t *testing.T) {
 	if _, _, err := Measure(tgen, "no/such/dir", house); err == nil {
 		t.Error("measured with data that is not there")
 	}
-	t.Logf("badger's peak: %d MiB", peak>>20)
+	t.Logf("badger's peak: %d MiB, %v a decision", peak>>20, m.Decision)
 }

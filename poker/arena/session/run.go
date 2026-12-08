@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"sync"
 	"time"
 
@@ -31,45 +32,129 @@ type Options struct {
 	// its record while it plays: 1 s if zero.
 	Clock Clock
 	Every time.Duration
+	// Stop, if set, is asked whether the session has been told to stop
+	// (a stop marker): at most once every StopEvery for all the tables
+	// together, between hands. Once it says yes every table stops after
+	// its hand in play, stop reason "stopped".
+	Stop func() bool
+	// Deadline, if not zero, is when every table stops (between hands),
+	// stop reason "deadline": the latest the session's caller lets its
+	// tables run, whatever the plan's own times.
+	Deadline time.Time
+	// EndOnOutgrowth: a seat that outgrows its memory (a memory fault) ends
+	// its table after that hand, stop reason "outgrowth", rather than
+	// standing up for a replacement (Config.EndOnOutgrowth): the session
+	// replays the table with the seat's memory raised.
+	EndOnOutgrowth bool
 }
+
+// StopEvery is how often Options.Stop is asked.
+const StopEvery = 2 * time.Second
 
 // Reporter is a bot whose sandbox reports on it, as arena.Bot does.
 type Reporter interface{ Report() arena.Report }
 
 // Run plays a session: it writes the plan, then plays every table at once,
 // one goroutine each, to its hand cap, its minute of play from hand 2, the
-// session's deadline (launch + setup + table + grace seconds) or ctx's
-// end, each checked only between hands. Every table writes its record
+// session's deadline (launch + setup + table + grace seconds), the
+// Options' Deadline and Stop, or ctx's end, each checked only between
+// hands. Every table writes its record
 // when it starts loading, when it deals hand 1, while it plays, and when it
 // ends. The answer is each table's last record, in table order; an error
 // is the sink's or the plan's, and every table has stopped by then.
 func Run(ctx context.Context, p Plan, o Options) ([]TableRecord, error) {
+	if err := p.Check(); err != nil {
+		return nil, err
+	}
+	if p.Tables == 0 {
+		return nil, fmt.Errorf("session: an open plan's tables are played by number (RunTables)")
+	}
+	if err := o.Sink.Plan(p); err != nil {
+		return nil, err
+	}
+	return play(ctx, p, p.Table, o)
+}
+
+// RunTables plays the tables numbered n of a session whose plan was
+// written elsewhere (one run among several playing a session's tables): a
+// fixed plan's tables by number, an open plan's drawn by DrawTable. It
+// does not write the plan. An open plan's tables need Options.Deadline:
+// they have no hand cap or minute, and Stop alone is a read that can
+// fail. As Run, otherwise; and a table the caller has stopped (Deadline
+// passed, Stop said yes) before it deals hand 1 deals nothing.
+func RunTables(ctx context.Context, p Plan, n []int, o Options) ([]TableRecord, error) {
+	if err := p.Check(); err != nil {
+		return nil, err
+	}
+	if p.Tables == 0 && o.Deadline.IsZero() {
+		return nil, fmt.Errorf("session: an open plan's tables need a Deadline: nothing else of the plan's stops them")
+	}
+	tps, seen := make([]TablePlan, len(n)), map[int]bool{}
+	for i, t := range n {
+		switch {
+		case t < 0 || p.Tables > 0 && t >= p.Tables:
+			return nil, fmt.Errorf("session: no table %d in a plan of %d", t, p.Tables)
+		case seen[t]:
+			return nil, fmt.Errorf("session: table %d asked for twice", t)
+		case p.Tables > 0:
+			tps[i] = p.Table[t]
+		default:
+			tps[i] = DrawTable(p.Seed, t, len(p.Pool))
+		}
+		seen[t] = true
+	}
+	return play(ctx, p, tps, o)
+}
+
+// play plays the tables tps of the plan p at once, one goroutine each.
+func play(ctx context.Context, p Plan, tps []TablePlan, o Options) ([]TableRecord, error) {
 	if o.Clock == nil {
 		o.Clock = wall{}
 	}
 	if o.Every == 0 {
 		o.Every = time.Second
 	}
-	if err := p.Check(); err != nil {
-		return nil, err
-	}
-	if err := o.Sink.Plan(p); err != nil {
-		return nil, err
-	}
 	sha := p.SHA()
-	deadline := o.Clock.Now().Add(time.Duration(p.Setup+p.Seconds+p.Grace) * time.Second)
-	out, errs := make([]TableRecord, p.Tables), make([]error, p.Tables)
+	start := o.Clock.Now()
+	var deadline time.Time
+	if p.Seconds > 0 {
+		deadline = start.Add(time.Duration(p.Setup+p.Seconds+p.Grace) * time.Second)
+	}
+	stop := &poll{ask: o.Stop, clock: o.Clock}
+	out, errs := make([]TableRecord, len(tps)), make([]error, len(tps))
 	var wg sync.WaitGroup
-	for i, tp := range p.Table {
+	for i, tp := range tps {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			r := &runner{p: p, tp: tp, o: o, sha: sha, ctx: ctx, deadline: deadline}
+			r := &runner{p: p, tp: tp, o: o, sha: sha, ctx: ctx, deadline: deadline, stopped: stop}
 			out[i], errs[i] = r.run()
 		}()
 	}
 	wg.Wait()
 	return out, errors.Join(errs...)
+}
+
+// poll is Options.Stop asked for all of a run's tables: at most once
+// every StopEvery, and yes for good once it has said yes.
+type poll struct {
+	ask   func() bool
+	clock Clock
+	mu    sync.Mutex
+	at    time.Time
+	yes   bool
+}
+
+func (s *poll) stop() bool {
+	if s.ask == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if now := s.clock.Now(); !s.yes && (s.at.IsZero() || now.Sub(s.at) >= StopEvery) {
+		s.at, s.yes = now, s.ask()
+	}
+	return s.yes
 }
 
 // runner is one table of a session.
@@ -79,7 +164,8 @@ type runner struct {
 	o        Options
 	sha      string
 	ctx      context.Context
-	deadline time.Time
+	deadline time.Time // the plan's own: launch + setup + table + grace; zero for none
+	stopped  *poll
 
 	seated   []Entrant // each entry's entrant, in the order it sat down
 	bots     []sdk.Bot
@@ -114,6 +200,9 @@ func (r *runner) run() (TableRecord, error) {
 	r.rec = TableRecord{V: Version, Session: r.p.Session, Table: r.tp.Table, PlanSHA: r.sha, Runner: league.RunnerVersion(),
 		Seed: r.tp.Seed, HandCap: r.p.HandCap, State: "loading", Entries: []EntryRecord{}}
 	r.write(false)
+	if stop := r.told(r.o.Clock.Now()); stop != "" { // stopped before it started: load nothing
+		return r.end(stop)
+	}
 	start := r.o.Clock.Now()
 	players := make([]sdk.Bot, len(r.tp.Seats))
 	for c, e := range r.tp.Seats {
@@ -128,10 +217,17 @@ func (r *runner) run() (TableRecord, error) {
 		players[c] = b
 	}
 	r.loadMS = r.o.Clock.Now().Sub(start).Milliseconds()
+	if stop := r.told(r.o.Clock.Now()); stop != "" { // stopped while it loaded: deal nothing
+		return r.end(stop)
+	}
 	r.rec.State = "hand1"
 	r.write(false)
-	t, err := NewTable(Config{Seed: r.tp.Seed, Players: players, Challenger: r.tp.Challenger(), HandCap: r.p.HandCap,
-		Replace: r.replace, Retire: retire, Stop: r.cut, OnHand: r.hand})
+	hands := r.p.HandCap
+	if hands == 0 {
+		hands = math.MaxInt
+	}
+	t, err := NewTable(Config{Seed: r.tp.Seed, Players: players, Challenger: r.tp.Challenger(), HandCap: hands,
+		Replace: r.replace, Retire: retire, Stop: r.cut, OnHand: r.hand, EndOnOutgrowth: r.o.EndOnOutgrowth})
 	if err != nil {
 		return r.fail(err)
 	}
@@ -148,6 +244,14 @@ func (r *runner) run() (TableRecord, error) {
 	if r.rec.Stop == "stop" {
 		r.rec.Stop = r.stop
 	}
+	r.write(true)
+	return r.rec, r.err
+}
+
+// end ends a table that dealt no hand, the session's caller having
+// stopped it.
+func (r *runner) end(stop string) (TableRecord, error) {
+	r.rec.State, r.rec.Stop = "done", stop
 	r.write(true)
 	return r.rec, r.err
 }
@@ -201,14 +305,28 @@ func (r *runner) cut(played int) bool {
 		r.stop = "error"
 	case r.ctx.Err() != nil:
 		r.stop = "host"
-	case !now.Before(r.deadline):
+	case !r.deadline.IsZero() && !now.Before(r.deadline):
 		r.stop = "session_deadline"
-	case r.playedFor(now) >= time.Duration(r.p.Seconds)*time.Second:
+	case r.p.Seconds > 0 && r.playedFor(now) >= time.Duration(r.p.Seconds)*time.Second:
 		r.stop = "clock"
 	default:
-		return false
+		r.stop = r.told(now)
+		return r.stop != ""
 	}
 	return true
+}
+
+// told is why the session's caller has stopped the table (Options.Deadline,
+// then Options.Stop), or "". It is asked before hand 1 as well as between
+// hands: a table that loads after either has said stop deals nothing.
+func (r *runner) told(now time.Time) string {
+	switch {
+	case !r.o.Deadline.IsZero() && !now.Before(r.o.Deadline):
+		return "deadline"
+	case r.stopped.stop():
+		return "stopped"
+	}
+	return ""
 }
 
 // hand takes a finished hand into the sums and the log, and writes the
@@ -278,7 +396,7 @@ func (r *runner) entry(i int, e Entry, last bool) EntryRecord {
 	x := EntryRecord{Chair: e.Chair, Name: r.seated[i].Name, Module: r.seated[i].Module, Data: r.seated[i].Data, Challenger: e.Challenger,
 		From: e.From, To: e.To, Stack: e.Stack, Bought: e.Bought, Rebuys: e.Rebuys, Off: e.Off, Net: e.Net}
 	if e.Fault != nil {
-		x.Fault, x.FaultWall = e.Fault.String(), e.Fault.Kind == arena.FaultDeadline
+		x.Fault, x.FaultWall, x.Outgrew = e.Fault.String(), e.Fault.Kind == arena.FaultDeadline, e.Fault.Kind == arena.FaultMemory
 	}
 	rep, ok := e.Player.(Reporter)
 	if !ok {
@@ -292,7 +410,7 @@ func (r *runner) entry(i int, e Entry, last bool) EntryRecord {
 		x.Output = string(a.Output)
 	}
 	if x.Fault == "" && a.Fault != nil { // stopped in the last hand: it would stand up after it
-		x.Fault, x.FaultWall = a.Fault.String(), a.Fault.Kind == arena.FaultDeadline
+		x.Fault, x.FaultWall, x.Outgrew = a.Fault.String(), a.Fault.Kind == arena.FaultDeadline, a.Fault.Kind == arena.FaultMemory
 	}
 	return x
 }
