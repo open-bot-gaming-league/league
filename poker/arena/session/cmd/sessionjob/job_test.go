@@ -59,10 +59,15 @@ type fakeFiles struct {
 	mu    sync.Mutex
 	local map[string]string // "bucket/name" -> a local file
 	got   map[string]int
+	first func() // called before the first download, if set
 }
 
 func (f *fakeFiles) note(k string) {
 	f.mu.Lock()
+	if f.first != nil {
+		f.first()
+		f.first = nil
+	}
 	f.got[k]++
 	f.mu.Unlock()
 }

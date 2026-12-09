@@ -34,7 +34,7 @@ class Clock:
 
 class FakeWaves:
     def __init__(self):
-        self.runs, self.cancels, self.reads, self.done, self.fail = [], [], [], {}, None
+        self.runs, self.reads, self.done, self.fail, self.cancels = [], [], {}, None, []
 
     def run(self, job, env, tasks, timeout_s):
         if self.fail is not None:
@@ -47,7 +47,7 @@ class FakeWaves:
         self.reads.append(name)
         return {"name": name, "completionTime": self.done.get(name)}
 
-    def cancel(self, name):
+    def cancel(self, name):  # not in Waves: a stop must never cancel (a cancel kills a table's last record)
         self.cancels.append(name)
 
 
@@ -122,12 +122,12 @@ def test_steps_are_one_every_five_seconds_however_many_records_ask():
     clock.t += 1
     asyncio.run(many())
     assert progress(store)["step"] == 2 and len(waves.runs) == 2  # inside the 5 s: no step
-    assert waves.cancels == [] and not bucket.objects  # not stopped: nothing cancelled, no marker
+    assert not bucket.objects  # not stopped: no marker
     second = p["launches"][1]
     assert second["first"] == n0 and p["next_table"] == n0 + second["tables"]
 
 
-def test_a_stop_writes_the_marker_and_cancels_each_running_wave_once():
+def test_a_stop_writes_the_marker_once_and_cancels_nothing():
     r, store, bucket, waves, clock = world()
     asyncio.run(r.launch(SID, progress(store)["launches"][0]))
     n = progress(store)["next_table"]
@@ -136,12 +136,12 @@ def test_a_stop_writes_the_marker_and_cancels_each_running_wave_once():
     asyncio.run(r.step(SID))
     p = progress(store)
     assert p["stop"] == "target" and bucket.objects[f"sessions/{SID}/stop"] == b"target\n"
-    assert waves.cancels == [waves.runs[0]["name"]] and p["launches"][0]["cancelled_at"] == clock()
-    # a cancel asked for is not the wave ended
-    assert p["launches"][0]["ended"] is None
+    assert waves.cancels == [] and p["launches"][0]["ended"] is None and p["marked"] == clock()
+    del bucket.objects[f"sessions/{SID}/stop"]
     clock.t += 6
     asyncio.run(r.step(SID))
-    assert waves.cancels == [waves.runs[0]["name"]] and progress(store)["launches"][0]["ended"] is None
+    assert f"sessions/{SID}/stop" not in bucket.objects  # marked: not written again
+    assert progress(store)["launches"][0]["ended"] is None  # its tables stop at the marker; it ends on completion
     # its execution completed: ended then, and not before
     waves.done[waves.runs[0]["name"]] = iso(clock.t - 2)
     clock.t += 6
@@ -208,7 +208,7 @@ def test_a_known_wave_ends_on_its_completion_not_its_deadline():
 
 
 def test_a_known_wave_read_and_not_complete_has_not_ended_however_late():
-    # The API says it is running: its cost stays held and a stop cancels it.
+    # The API says it is running: its cost stays held, stopped or not.
     r, store, bucket, waves, clock = world()
     w = progress(store)["launches"][0]
     asyncio.run(r.launch(SID, w))
@@ -218,7 +218,8 @@ def test_a_known_wave_read_and_not_complete_has_not_ended_however_late():
     assert p["launches"][0]["ended"] is None and p["spent"] > 0
     asyncio.run(store.transact([(so.PROGRESS, SID)], lambda got: {(so.PROGRESS, SID): {**got[(so.PROGRESS, SID)], "stop": "budget"}}))
     asyncio.run(r.step(SID, force=True))
-    assert waves.cancels == [waves.runs[0]["name"]] and progress(store)["launches"][0]["ended"] is None
+    p = progress(store)
+    assert p["launches"][0]["ended"] is None and p["spent"] > 0
 
 def test_a_known_wave_whose_completion_is_never_read_ends_at_its_latest_end():
     r, store, bucket, waves, clock = world()
@@ -387,12 +388,11 @@ def test_outgrowths_from_tables_seated_below_a_seat_never_stop_the_session():
     asyncio.run(r.step(SID, force=True))
     p = progress(store)
     assert not p.get("stop") and p["memory"]["raised"] == {"Mine": SEAT} and sorted(p["outgrown"]) == [0, 1]
-    assert waves.cancels == []
     clock.t += 6
     outgrew(store, clock, old["first"], ("Mine", "c" * 64, near))
     asyncio.run(r.step(SID, force=True))
     p = progress(store)
-    assert not p.get("stop") and p["memory"]["raised"] == {"Mine": SEAT} and waves.cancels == []
+    assert not p.get("stop") and p["memory"]["raised"] == {"Mine": SEAT}
     assert asyncio.run(store.get(sr.PEAKS, "c" * 64 + ".-"))["outgrowths"] == 3
     w = sr.launch_dict(p, ss.Launch(l.size, p["next_table"], 1, 1, clock(), None), p["step"] + 1, 1.0)
     assert w["raised"] == {"Mine": SEAT}
@@ -404,6 +404,76 @@ def test_outgrowths_from_tables_seated_below_a_seat_never_stop_the_session():
     assert progress(store)["stop"] == "outgrown"
 
 
+def loading(store, clock, tables, state="loading", seq=1):
+    """Each table's record before its first hand, heard now: a task's
+    loading record (before it fetches), or the runner's hand1 record
+    (seated, dealing hand 1)."""
+    for t in tables:
+        asyncio.run(store.put(*so.table_key(SID, t), {"claim": "e", "record": {"table": t, "state": state, "hands": 0,
+                    "seq": seq, "wall": {"hz": 0.0}}, "chunks": {"next": 0, "hands": 0, "got": {}}, "updated": clock()}))
+
+
+def test_a_first_wave_not_heard_from_61_s_after_launch_is_still_starting():
+    """A step 61 s after the launch, before any record came (the tasks
+    were fetching their bots), must not stop the session start_failed."""
+    r, store, bucket, waves, clock = world()
+    asyncio.run(r.launch(SID, progress(store)["launches"][0]))
+    clock.t += 61
+    asyncio.run(r.step(SID, force=True))
+    assert progress(store)["stop"] is None and f"sessions/{SID}/stop" not in bucket.objects
+
+
+def test_a_table_not_yet_playing_heard_lately_is_alive_past_the_start_window():
+    r, store, bucket, waves, clock = world()
+    tables = range(progress(store)["launches"][0]["tables"])
+    asyncio.run(r.launch(SID, progress(store)["launches"][0]))
+    clock.t += 140
+    loading(store, clock, tables)
+    asyncio.run(r.step(SID, force=True))
+    assert progress(store)["stop"] is None
+    # Past the window, seated and dealing hand 1 (the runner's record after
+    # its load), heard now. Nothing is heard during a fetch: a fetch past
+    # START_LOST_AFTER is lost, whatever this rule says.
+    clock.t += ss.START_LOST_AFTER - 140 + 5
+    loading(store, clock, tables, state="hand1", seq=2)
+    clock.t += ss.LOST_AFTER - 1
+    asyncio.run(r.step(SID, force=True))
+    assert progress(store)["stop"] is None
+    clock.t += 2  # and now silent past LOST_AFTER
+    asyncio.run(r.step(SID, force=True))
+    assert progress(store)["stop"] == "start_failed"
+
+
+def test_a_start_never_heard_from_stops_at_the_start_window():
+    r, store, bucket, waves, clock = world()
+    asyncio.run(r.launch(SID, progress(store)["launches"][0]))
+    clock.t += ss.START_LOST_AFTER
+    asyncio.run(r.step(SID, force=True))
+    assert progress(store)["stop"] is None
+    clock.t += 1
+    asyncio.run(r.step(SID, force=True))
+    assert progress(store)["stop"] == "start_failed" and bucket.objects[f"sessions/{SID}/stop"] == b"start_failed\n"
+
+
+class NoReads(MemoryBlobs):
+    """The worker's grant on the run bucket: create, never read."""
+
+    def get(self, name):
+        raise PermissionError("403: no storage.objects.get")
+
+
+def test_a_stop_marker_already_there_is_the_marker():
+    r, store, _, waves, clock = world()
+    bucket = NoReads()
+    r.bucket = bucket
+    bucket.objects[f"sessions/{SID}/stop"] = b"budget\n"  # an earlier writer's
+    key = (so.PROGRESS, SID)
+    asyncio.run(store.transact([key], lambda got: {key: {**got[key], "stop": "start_failed"}}))
+    asyncio.run(r._stopping(SID))
+    assert progress(store)["marked"] is not None and bucket.objects[f"sessions/{SID}/stop"] == b"budget\n"
+
+
+
 def test_a_refused_wave_ended_and_a_session_that_never_played_stops_start_failed():
     r, store, bucket, waves, clock = world()
     waves.fail = RunApiError(403, "denied")
@@ -412,15 +482,15 @@ def test_a_refused_wave_ended_and_a_session_that_never_played_stops_start_failed
     clock.t += 6
     asyncio.run(r.step(SID))
     p = progress(store)
-    assert p["stop"] == "start_failed" and f"sessions/{SID}/stop" in bucket.objects and waves.cancels == []
+    assert p["stop"] == "start_failed" and f"sessions/{SID}/stop" in bucket.objects
 
 
-def test_tables_that_never_come_up_stop_the_session_and_cancel_their_wave():
+def test_tables_that_never_come_up_stop_the_session():
     r, store, bucket, waves, clock = world()
     asyncio.run(r.launch(SID, progress(store)["launches"][0]))
     clock.t += ss.START_LOST_AFTER + 1
     asyncio.run(r.step(SID))
-    assert progress(store)["stop"] == "start_failed" and waves.cancels == [waves.runs[0]["name"]]
+    assert progress(store)["stop"] == "start_failed" and f"sessions/{SID}/stop" in bucket.objects and waves.cancels == []
 
 
 def test_a_wave_whose_start_timed_out_is_never_started_again_and_is_replaced_under_new_numbers():

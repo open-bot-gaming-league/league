@@ -89,9 +89,12 @@ def test_the_budget_wins_over_the_target():
 
 
 def test_a_lost_table_is_replaced_under_a_new_number():
-    r = play(SMALL, 18, lost=frozenset({0}))
+    # Two of five never come up: once the rate is measured the shortfall is
+    # made up by a new table. (One lost of five is only counted lost after
+    # START_LOST_AFTER, and the four reach the target by then.)
+    r = play(SMALL, 18, lost=frozenset({0, 1}))
     assert r["stop"] == "target" and len(r["launches"]) == 2
-    assert 0 not in r["launches"][1].numbers()
+    assert not {0, 1} & set(r["launches"][1].numbers())
 
 
 def test_no_table_is_started_too_late_to_play_its_billed_minute():

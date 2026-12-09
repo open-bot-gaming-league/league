@@ -38,3 +38,12 @@ def test_a_put_is_create_only_at_the_bucket(blobs):
 
     with pytest.raises(PreconditionFailed):
         blobs.bucket.blob(name).upload_from_string(b"other", if_generation_match=0)
+
+
+def test_create_never_reads(blobs, monkeypatch):
+    """create is the stop marker's write: a name already there is False,
+    with no read (the worker's account can't read the run bucket)."""
+    name = "sessions/s-1/stop"
+    assert blobs.create(name, b"budget\n") is True
+    monkeypatch.setattr(blobs, "get", lambda n: pytest.fail("create read the object"))
+    assert blobs.create(name, b"start_failed\n") is False

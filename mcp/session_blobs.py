@@ -32,6 +32,11 @@ class Blobs(Protocol):
         """The object's bytes, or None if there is none (or it expired)."""
         ...
 
+    def create(self, name: str, data: bytes) -> bool:
+        """File data under name if nothing is there: True if it was filed,
+        False if the name already held something (not read)."""
+        ...
+
 
 def chunk_name(session_id: str, run: tuple[int, int], table: int, chunk: int) -> str:
     """A chunk's object name; run is (attempt, started), so two runs of one
@@ -52,6 +57,12 @@ class MemoryBlobs:
             raise Differs(name)
         return False
 
+    def create(self, name: str, data: bytes) -> bool:
+        if name in self.objects:
+            return False
+        self.objects[name] = bytes(data)
+        return True
+
     def get(self, name: str) -> bytes | None:
         return self.objects.get(name)
 
@@ -68,14 +79,20 @@ class GcsBlobs:
         self.bucket, self.content_type = client.bucket(bucket), content_type
 
     def put_once(self, name: str, data: bytes) -> bool:
+        if self.create(name, data):
+            return True
+        if self.get(name) != data:
+            raise Differs(name)
+        return False
+
+    def create(self, name: str, data: bytes) -> bool:
+        """A create-only write: no read, so it needs no storage.objects.get."""
         from google.api_core.exceptions import PreconditionFailed
 
         try:
             self.bucket.blob(name).upload_from_string(data, content_type=self.content_type, if_generation_match=0)
             return True
         except PreconditionFailed:
-            if self.get(name) != data:
-                raise Differs(name) from None
             return False
 
     def get(self, name: str) -> bytes | None:

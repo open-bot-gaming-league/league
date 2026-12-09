@@ -127,11 +127,10 @@ They need:
    that dies has its tables replaced under new numbers).
 3. **The web server** (it files each session and starts its first wave)
    and **the worker** (it steps each session on its tables' records, and
-   starts, stops and cancels waves): `OBGL_SESSION_RUN_BUCKET`,
+   starts waves and writes a session's stop marker): `OBGL_SESSION_RUN_BUCKET`,
    `OBGL_SESSION_WAVES=projects/<p>/locations/<r>`; each account
    `roles/storage.objectCreator` on the run bucket, and, on each class's
-   job, `run.jobs.runWithOverrides`, `run.executions.get` and
-   `run.executions.cancel`.
+   job, `run.jobs.runWithOverrides` and `run.executions.get`.
 4. **The sweep** (`POST /sweep`, as above) takes a step for each open
    session each time it runs, so call it every minute or two: a session
    whose tables never send anything is stopped by it, and one whose last

@@ -321,3 +321,32 @@ def test_the_sweep_steps_an_open_session_and_gives_it_up_only_long_after():
     assert ix["state"] == "failed" and ix["stats"]["partial"] and ix.get("result") is None
     assert run(w.open().get("session-secrets", SID)) is None
     assert run(store.get("session-sweep", "open")) == {}  # dropped as it was given up
+
+
+def test_a_stopped_sessions_tables_send_their_last_records_and_it_closes():
+    """A stop that cancelled the wave killed a table before its last
+    record went out, so the session never closed. The stop is the marker
+    only: the tables
+    stop at it, their last records come, and the session closes, with no
+    wave cancelled and no sweep."""
+    import session_run as sr
+    import session_worker as sw
+    from test_session_run import FakeWaves
+    w = Open()
+    waves, now = FakeWaves(), [5000.0]
+    store = w.open()
+    v = sw.Validator(store, w.blobs, clock=lambda: now[0], runner=sr.Runner(store, w.blobs, waves, clock=lambda: now[0]))
+    run(store.transact([(so.PROGRESS, SID)], lambda got: {(so.PROGRESS, SID): {
+        **got[(so.PROGRESS, SID)], "step": 1, "last_step_at": 0.0, "first_hand": None, "spent": 0.0, "stop": "start_failed",
+        "field": {"table_bytes": 1 << 30, "data_bytes": 0, "rate": 50.0},
+        "launches": [{"step": 1, "size": "c4m8", "first": 0, "tables": TABLES, "per_task": TABLES, "at": 4990.0,
+                      "deadline": 99999.0, "timeout_s": 900, "execution": "projects/p/locations/r/jobs/j/executions/e0",
+                      "ended": None}]}}))
+    for m in tables_messages():
+        now[0] += 0.5
+        assert run(v.handle(*m)).status == "filed"
+    assert w.blobs.get(f"sessions/{SID}/stop") == b"start_failed\n"
+    ix = w.index()
+    assert ix["state"] == "done" and ix["result"] == FIXED_RESULT
+    assert run(w.open().get(so.PROGRESS, SID))["closed"] and run(w.open().get("session-secrets", SID)) is None
+    assert waves.cancels == []

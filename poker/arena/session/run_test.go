@@ -452,6 +452,33 @@ func openPlan(t *testing.T) Plan {
 }
 
 // Run plays a fixed plan; an open plan's tables are played by number.
+// Loading is the record a table's runner writes first, and with Loaded
+// the runner goes on from it: its records start at seq 2.
+func TestLoadingIsTheRunnersFirstRecord(t *testing.T) {
+	for _, p := range []Plan{openPlan(t), plan(t, 3)} {
+		c, s := newClock(), newCalls(t)
+		o := Options{Seat: seatTicking(c, time.Millisecond), Sink: s, Clock: c, Deadline: c.Now().Add(5 * time.Second)}
+		if _, err := RunTables(context.Background(), p, []int{2}, o); err != nil {
+			t.Fatal(err)
+		}
+		own, made := s.records[2][0], Loading(p, 2, c.Now())
+		own.Wall, made.Wall = Wall{}, Wall{}
+		if !reflect.DeepEqual(own, made) {
+			t.Fatalf("runner's\n%+v\nLoading's\n%+v", own, made)
+		}
+		c, s = newClock(), newCalls(t)
+		o.Clock, o.Sink, o.Seat, o.Loaded, o.Deadline = c, s, seatTicking(c, time.Millisecond), true, c.Now().Add(5*time.Second)
+		if _, err := RunTables(context.Background(), p, []int{2}, o); err != nil {
+			t.Fatal(err)
+		}
+		for i, r := range s.records[2] {
+			if r.Seq != i+2 {
+				t.Fatalf("with Loaded, record %d has seq %d", i, r.Seq)
+			}
+		}
+	}
+}
+
 func TestRunRefusesAnOpenPlan(t *testing.T) {
 	c := newClock()
 	if _, err := Run(context.Background(), openPlan(t), Options{Seat: seatTicking(c, time.Millisecond), Sink: newCalls(t), Clock: c}); err == nil {

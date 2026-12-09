@@ -104,9 +104,8 @@ class CloudRunJob(_RunApi):
 class CloudRunWaves(_RunApi):
     """The session's wave jobs in one project and region (session_jobs.py:
     one job per size class, named by job_name): run one with overrides,
-    read an execution, cancel one. Running needs run.jobs.runWithOverrides
-    on the jobs; reading and cancelling, run.executions.get and
-    run.executions.cancel."""
+    read an execution. Running needs run.jobs.runWithOverrides on the
+    jobs; reading, run.executions.get."""
 
     def __init__(self, parent: str, session: Any = None, timeout: float = 10) -> None:
         if not PARENT.fullmatch(parent):
@@ -129,9 +128,6 @@ class CloudRunWaves(_RunApi):
     def execution(self, name: str) -> dict:
         """The execution (run.googleapis.com/v2 Execution)."""
         return self._call("GET", name)
-
-    def cancel(self, name: str) -> None:
-        self._call("POST", f"{name}:cancel", {})
 
 
 def starter_from_env(env: Mapping[str, str], var: str) -> JobStarter | None:

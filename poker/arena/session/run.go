@@ -46,6 +46,23 @@ type Options struct {
 	// standing up for a replacement (Config.EndOnOutgrowth): the session
 	// replays the table with the seat's memory raised.
 	EndOnOutgrowth bool
+	// Loaded says a Loading record (seq 1) was already written for every
+	// table, so each table's own records go on from seq 2.
+	Loaded bool
+}
+
+// Loading is table t's first record, state loading, as its runner writes
+// it before it seats anyone: for a caller to write before it fetches the
+// table's bots (then Options.Loaded), so the session hears of the table
+// while that runs.
+func Loading(p Plan, t int, now time.Time) TableRecord {
+	tp := DrawTable(p.Seed, t, len(p.Pool))
+	if p.Tables > 0 {
+		tp = p.Table[t]
+	}
+	return TableRecord{V: Version, Session: p.Session, Table: t, Seq: 1, PlanSHA: p.SHA(), Runner: league.RunnerVersion(),
+		Seed: tp.Seed, HandCap: p.HandCap, State: "loading", Entries: []EntryRecord{},
+		Wall: Wall{UpdatedAt: now.UTC().Format(time.RFC3339Nano)}}
 }
 
 // StopEvery is how often Options.Stop is asked.
@@ -199,7 +216,11 @@ func (r *runner) run() (TableRecord, error) {
 	}()
 	r.rec = TableRecord{V: Version, Session: r.p.Session, Table: r.tp.Table, PlanSHA: r.sha, Runner: league.RunnerVersion(),
 		Seed: r.tp.Seed, HandCap: r.p.HandCap, State: "loading", Entries: []EntryRecord{}}
-	r.write(false)
+	if r.o.Loaded {
+		r.seq = 1 // Loading's, already written
+	} else {
+		r.write(false)
+	}
 	if stop := r.told(r.o.Clock.Now()); stop != "" { // stopped before it started: load nothing
 		return r.end(stop)
 	}

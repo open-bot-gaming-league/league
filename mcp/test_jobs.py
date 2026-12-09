@@ -164,8 +164,7 @@ def test_a_wave_runs_its_class_job_with_overrides_and_names_its_execution():
     for meta in ({}, {"name": f"{PARENT}/jobs/other/executions/e"}, {"name": 7}):
         assert CloudRunWaves(PARENT, Session(Response(200, {"metadata": meta}))).run("obgl-session-c2m4", {}, 1, 60) is None
     waves.execution(ex)
-    waves.cancel(ex)
-    assert session.gets == [f"https://run.googleapis.com/v2/{ex}"] and session.posts[-1][0] == f"https://run.googleapis.com/v2/{ex}:cancel"
+    assert session.gets == [f"https://run.googleapis.com/v2/{ex}"]
 
 
 def test_a_wave_the_api_refuses_raises_with_its_status():

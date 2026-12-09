@@ -12,16 +12,19 @@ wave starts its execution, after the write, and then files the
 execution's name; nothing starts a wave a second time.
 
 A stop is the marker sessions/<id>/stop in the run bucket, which every
-task reads every 2 s, and a cancel of each wave's execution. A wave has
+task reads every 2 s: each table stops after its hand in play and
+publishes its last record, which closes the session. Waves are not
+cancelled (a cancel kills a task before its last record goes out); a
+task that never reads the marker stops at its deadline. A wave has
 ended (Launch.ended) only on evidence that its tasks are gone: its
-execution's completion (completionTime: a cancel confirmed is one), or,
+execution's completion (completionTime), or,
 for a wave whose execution is not known (its start got no answer, or an
 answer that leaves it unknown whether it ran: a 5xx, 408, 429), the
 latest its tasks can last (latest_end: its deadline plus the execution's
 task timeout, which counts from each task's start; an estimate, that
 assumes each task started by its deadline). A wave whose start the API
 refused (RunApiError.refused) never started, and ended then. Never on
-silence, and never on a cancel asked for alone; a wave known, whose
+silence; a wave known, whose
 execution can't be read, ends at latest_end too, so a session closes.
 One read and not complete has not ended, however late.
 
@@ -52,7 +55,7 @@ the session stops, "outgrown".
                                (tables counted), launches: [
                                {step, size, first, tables, per_task, at,
                                 deadline, timeout_s, execution, ended,
-                                cancelled_at, raised}]}
+                                raised}]}
     store "bot-peaks"         "<module sha>.<data sha, - if none>":
                               {peak_bytes, outgrowths, at}: numbers about a
                               module, no account's
@@ -81,18 +84,18 @@ log = logging.getLogger("obgl.sessions")
 STEP_EVERY = 5.0  # seconds between a session's steps
 DEADLINE_MARGIN = 60.0  # a task's timeout past its deadline: a hand in play, a late task's fetch
 RESERVE = 2.0  # budgets the waves' deadlines may hold together, if the worker stops stepping
-PREDICTED_RATE = 50.0  # hands a second a table is predicted to play before one is measured (chunk 7 tunes it)
+PREDICTED_RATE = 50.0  # hands a second a table is predicted to play before one is measured
 CLASSES = {c.name: c for c in ss.CLASSES}
 
 
 class Waves(Protocol):
     def run(self, job: str, env: Mapping[str, str], tasks: int, timeout_s: int) -> str | None: ...
     def execution(self, name: str) -> dict: ...
-    def cancel(self, name: str) -> None: ...
 
 
 class RunBucket(Protocol):
     def put_once(self, name: str, data: bytes) -> bool: ...
+    def create(self, name: str, data: bytes) -> bool: ...
 
 
 PEAKS = "bot-peaks"  # store kind: {peak_bytes, outgrowths, at} by bot (peak_key), max-only
@@ -316,8 +319,7 @@ class Runner:
         STEP_EVERY seconds (force: whatever the time). It files which
         waves have ended, and, until the session is stopped, what the
         scheduler decides; then starts the wave decided, or stops the
-        session; and asks every running wave of a stopped session to
-        cancel, once."""
+        session (its stop marker)."""
         key = (session_open.PROGRESS, sid)
         now = self.clock()
         progress = await self.store.get(*key)
@@ -401,8 +403,7 @@ class Runner:
         the evidence: its execution's completion, or, for one not known (or
         whose read fails), its latest_end past. An execution read and not
         complete is running, past its latest_end too: its cost stays held
-        and a stop still cancels it (the sweep gives the session up at
-        OPEN_GIVE_UP)."""
+        (the sweep gives the session up at OPEN_GIVE_UP)."""
         out = {}
         for w in progress.get("launches", []):
             if w.get("ended") is not None:
@@ -424,29 +425,21 @@ class Runner:
         return out
 
     async def _stopping(self, sid: str) -> None:
-        """A stopped session: its stop marker written, and its running waves
-        asked to cancel, each once. What fails is tried again at the next
-        step."""
+        """A stopped session: its stop marker written, once. What fails is
+        tried again at the next step."""
         key = (session_open.PROGRESS, sid)
         p = await self.store.get(*key)
-        if p is None or not p.get("stop"):
+        if p is None or not p.get("stop") or p.get("marked") is not None:
             return
-        if p.get("marked") is None:
-            try:
-                await anyio.to_thread.run_sync(self.bucket.put_once, f"sessions/{sid}/stop", f"{p['stop']}\n".encode())
-            except Exception:
-                log.exception("session %s: its stop marker was not written", sid)
-            else:
-                await self.store.transact([key], lambda got: None if got[key] is None else {key: {**got[key], "marked": self.clock()}})
-        for w in p["launches"]:
-            if w.get("ended") is None and w.get("execution") and w.get("cancelled_at") is None:
-                try:
-                    await anyio.to_thread.run_sync(self.waves.cancel, w["execution"])
-                except Exception:
-                    log.exception("session %s: wave %s not cancelled; it stops at the marker or its deadline",
-                                  sid, w["execution"])
-                    continue
-                await self._wave(sid, w["step"], cancelled_at=self.clock())
+        try:
+            # Create-only: a marker already there (an earlier step's, or
+            # another worker's) is the marker, whatever it says; the
+            # worker's account has no read of the bucket.
+            await anyio.to_thread.run_sync(self.bucket.create, f"sessions/{sid}/stop", f"{p['stop']}\n".encode())
+        except Exception:
+            log.exception("session %s: its stop marker was not written", sid)
+            return
+        await self.store.transact([key], lambda got: None if got[key] is None else {key: {**got[key], "marked": self.clock()}})
 
 
 def runner_from_env(env: Mapping[str, str], store) -> Runner | None:

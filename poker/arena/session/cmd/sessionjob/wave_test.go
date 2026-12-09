@@ -190,6 +190,89 @@ func TestWavePlaysItsTablesUntilStopped(t *testing.T) {
 	}
 }
 
+// Each table's loading record (seq 1) is published before any bot is
+// fetched, and the table's own records go on from seq 2, one each.
+func TestWaveFilesLoadingBeforeFetching(t *testing.T) {
+	_, b, pub, w := filed(t, 4, 5, 2, 1, time.Now().Add(2*time.Minute))
+	fetchedAt := -1
+	b.first = func() {
+		pub.mu.Lock()
+		fetchedAt = len(pub.msgs)
+		pub.mu.Unlock()
+		b.put("run/sessions/sess-1/stop", nil) // stopped while it fetches: the tables end at their first poll
+	}
+	if err := w.play(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	pub.mu.Lock()
+	defer pub.mu.Unlock()
+	seqs := map[string][]int{}
+	for i, m := range pub.msgs {
+		if m["kind"] != "record" {
+			continue
+		}
+		var r session.TableRecord
+		if err := json.Unmarshal(pub.data[i], &r); err != nil {
+			t.Fatal(err)
+		}
+		if r.Seq == 1 && (r.State != "loading" || i >= fetchedAt) {
+			t.Errorf("table %d's first record: state %q, message %d, first fetch after message %d", r.Table, r.State, i, fetchedAt)
+		}
+		seqs[m["table"]] = append(seqs[m["table"]], r.Seq)
+	}
+	if len(seqs) != 2 {
+		t.Fatalf("records for %v", seqs)
+	}
+	for k, s := range seqs {
+		for i, q := range s {
+			if q != i+1 {
+				t.Fatalf("table %s: seqs %v", k, s)
+			}
+		}
+	}
+}
+
+// A session already stopped when the task starts: no bot is fetched, and
+// each table ends with a last record of no hands; the task succeeds.
+func TestWaveAlreadyStoppedFetchesNothingAndEndsItsTables(t *testing.T) {
+	_, b, pub, w := filed(t, 4, 5, 2, 1, time.Now().Add(2*time.Minute))
+	b.local = map[string]string{} // no bot can come down
+	b.put("run/sessions/sess-1/stop", []byte("budget\n"))
+	if err := w.play(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(b.got) != 0 {
+		t.Fatalf("fetched %v", b.got)
+	}
+	last := lastRecords(t, pub)
+	if len(last) != 2 {
+		t.Fatalf("last records %v", last)
+	}
+	for k, r := range last {
+		if r.State != "done" || r.Stop != "stopped" || r.Hands != 0 {
+			t.Fatalf("table %s ended %q %q with %d hands", k, r.State, r.Stop, r.Hands)
+		}
+	}
+}
+
+// A fetch that fails fails each table with its last record, and the task.
+func TestWaveFetchFailureEndsItsTables(t *testing.T) {
+	_, b, pub, w := filed(t, 4, 5, 2, 1, time.Now().Add(2*time.Minute))
+	b.local = map[string]string{}
+	if err := w.play(context.Background()); err == nil {
+		t.Fatal("a task with no bots succeeded")
+	}
+	last := lastRecords(t, pub)
+	if len(last) != 2 {
+		t.Fatalf("last records %v", last)
+	}
+	for k, r := range last {
+		if r.State != "failed" {
+			t.Fatalf("table %s left %q", k, r.State)
+		}
+	}
+}
+
 // seated is the challenger and the pool bots at the tables asked for,
 // each once: from a pool of nine, two tables seat at most ten of them.
 func TestSeated(t *testing.T) {

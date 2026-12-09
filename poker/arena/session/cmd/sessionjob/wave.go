@@ -106,12 +106,6 @@ func (w wave) play(ctx context.Context) error {
 	if err := raised(p, w.memory); err != nil {
 		return err
 	}
-	need := seated(p, n) // only the bots these tables seat come down
-	log.Info("tables", "tables", n, "bots", len(need), "deadline", w.deadline.UTC().Format(time.RFC3339))
-	mods, err := fetch(ctx, w.files, w.work, req.Modules, req.Data, need, w.now, log)
-	if err != nil {
-		return err
-	}
 	sink, err := session.NewPubSub(ctx, w.records, string(secret),
 		session.Execution{Attempt: w.attempt, Started: w.now(), Name: w.execution + "/" + strconv.Itoa(w.task)})
 	if err != nil {
@@ -120,19 +114,42 @@ func (w wave) play(ctx context.Context) error {
 	if err := sink.Filed(p); err != nil {
 		return err
 	}
+	// Each table's loading record before its bots come down, so the
+	// session hears of it while they do (the fetch takes tens of seconds).
+	for _, t := range n {
+		if err := sink.Record(session.Loading(p, t, w.now())); err != nil {
+			return err
+		}
+	}
+	// A session already stopped fetches nothing: its tables end at once,
+	// each with its last record (no hands), as a stop at the table does.
+	// A fetch that fails fails each table, with its last record too, so
+	// no table is left loading.
+	stop := w.stop(ctx, log)
+	stopped := stop()
+	var mods map[string]*session.Module
+	var fetched error
+	if !stopped {
+		need := seated(p, n) // only the bots these tables seat come down
+		log.Info("tables", "tables", n, "bots", len(need), "deadline", w.deadline.UTC().Format(time.RFC3339))
+		mods, fetched = fetch(ctx, w.files, w.work, req.Modules, req.Data, need, w.now, log)
+	}
 	seat := func(_ int, e session.Entrant) (sdk.Bot, error) {
+		if fetched != nil {
+			return nil, fetched
+		}
 		memory := e.Memory
 		if m, ok := w.memory[e.Name]; ok {
 			memory = m
 		}
 		return mods[e.Name].StartWithin(memory)
 	}
-	recs, err := session.RunTables(ctx, p, n, session.Options{Seat: seat, Sink: sink, Stop: w.stop(ctx, log),
-		Deadline: w.deadline, EndOnOutgrowth: true})
+	recs, err := session.RunTables(ctx, p, n, session.Options{Seat: seat, Sink: sink,
+		Stop: func() bool { return stopped || stop() }, Deadline: w.deadline, EndOnOutgrowth: true, Loaded: true})
 	for _, r := range recs {
 		log.Info("table", "table", r.Table, "hands", r.Hands, "stop", r.Stop)
 	}
-	if err != nil {
+	if err := errors.Join(err, fetched); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {

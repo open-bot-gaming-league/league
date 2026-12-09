@@ -46,7 +46,11 @@ START_S = 25.0  # a task's start-up and shut-down: cold start, loading the bots,
 BILLED_MIN = 60.0  # the least time an instance is billed for
 LOST_AFTER = 10.0  # a playing table silent this long is lost
 STOP_AFTER = 10.0  # from a stop decided to the tasks gone: the next step, the stop poll, the hand in play
-START_LOST_AFTER = START_S + 30.0  # a table not playing this long after its launch is lost
+# A table not playing this long after its launch, and not heard from in
+# LOST_AFTER, is lost. A task starts (~8 s on Cloud Run), then fetches and
+# loads its bots, one at a time (35-47 s for the five fish and a coach's
+# bot, measured on staging): 150 s, until a start is measured.
+START_LOST_AFTER = 150.0
 TABLES_MAX = 32  # the most tables a session has running at once
 GIB = 1 << 30
 TASK_OVERHEAD = GIB // 4  # a task's own memory, besides the tables and the bots' data
@@ -105,8 +109,8 @@ class Launch:
     tables: int
     per_task: int
     at: float
-    # When its execution is known to have ended (it completed, a cancel of
-    # it was confirmed, or its timeout passed), if it is: until then it may
+    # When its execution is known to have ended (it completed, or its
+    # timeout passed), if it is: until then it may
     # still be billing, whatever its tables have reported.
     ended: float | None = None
 
@@ -261,8 +265,11 @@ def _until(s: Snapshot, l: Launch, otherwise: float) -> float:
 def _alive(s: Snapshot) -> list[tuple[float | None, Table | None]]:
     """The tables still counted on: for each, the seconds it has left to
     start (None if it is playing) and its record (None if none yet). A
-    table ended, silent too long, not up in time, or of a wave whose
-    execution has ended (or was refused) is lost."""
+    table ended, silent too long, not up in time (START_LOST_AFTER from
+    its launch, and not heard from in LOST_AFTER: a table that has loaded
+    is heard dealing hand 1; nothing is heard while a task fetches its
+    bots, after its loading record), or of a wave whose execution has
+    ended (or was refused) is lost."""
     out = []
     for l in s.launches:
         if l.ended is not None:
@@ -275,7 +282,7 @@ def _alive(s: Snapshot) -> list[tuple[float | None, Table | None]]:
                 if t.heard is not None and s.now - t.heard > LOST_AFTER:
                     continue
                 out.append((None, t))
-            elif s.now - l.at <= START_LOST_AFTER:
+            elif s.now - l.at <= START_LOST_AFTER or (t is not None and t.heard is not None and s.now - t.heard <= LOST_AFTER):
                 out.append((max(0.0, l.at + START_S - s.now), t))
     return out
 
