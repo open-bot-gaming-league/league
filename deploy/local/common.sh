@@ -5,7 +5,6 @@
 # lines, sourced here):
 #   OBGL_LOCAL_ROOT   directory for trees/, venvs/, data/, state/ (created if missing)
 #   OBGL_BOT_SRC      directory holding the trained bot files (stage-data.sh only)
-#   OBGL_PILOT1_DATA  directory holding the neural player's pilot1.bin (stage-data.sh only)
 #   OBGL_PIRANHA_DATA directory holding Piranha's piranha.bin (stage-data.sh; release-contract.sh, optional)
 #   OBGL_STURGEON_DATA directory holding Sturgeon's blueprint, cfr6.bp (stage-data.sh; release-contract.sh, optional)
 

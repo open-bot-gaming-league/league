@@ -2,7 +2,7 @@
 # stage-data.sh: the local bot-data dir (what is staged into
 # deploy/cloudrun/data/ before an image build): the four files the served
 # bots need, named as served.example.json names them, plus served.json,
-# and the ring bots' data (pilot1/, piranha/, sturgeon/). Then verifies them against
+# and the ring bots' data (piranha/, sturgeon/). Then verifies them against
 # bot-data.sha256 and ring-data.sha256 (in this directory).
 #
 #   stage-data.sh                   make/refresh the dir, then verify
@@ -12,15 +12,14 @@
 # copies (~850 MB), so verifying matters: the manifest is what says the
 # bytes are still the ones that were reviewed.
 #
-# Required: OBGL_LOCAL_ROOT, OBGL_BOT_SRC, OBGL_PILOT1_DATA, OBGL_PIRANHA_DATA,
-# OBGL_STURGEON_DATA (see common.sh).
+# Required: OBGL_LOCAL_ROOT, OBGL_BOT_SRC, OBGL_PIRANHA_DATA, OBGL_STURGEON_DATA
+# (see common.sh).
 set -eu
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 . "$HERE/common.sh"
 need OBGL_LOCAL_ROOT
 need OBGL_BOT_SRC
-need OBGL_PILOT1_DATA
 need OBGL_PIRANHA_DATA
 need OBGL_STURGEON_DATA
 DATA=${OBGL_LOCAL_DATA:-$OBGL_LOCAL_ROOT/data}
@@ -72,18 +71,14 @@ sha256sum --quiet -c "$MANIFEST" || { echo "stage-data: $DATA does not match bot
 echo "stage-data: $DATA matches bot-data.sha256"
 
 # The ring bots' data (data/README.md), which every image build checks
-# against ring-data.sha256: the neural player's weights from
-# $OBGL_PILOT1_DATA, the directory holding pilot1.bin (the same variable
-# the arena's pilot1 tests read).
-# Piranha's weights and Sturgeon's blueprint (session-pool.json) are
-# checked the same way, from $OBGL_PIRANHA_DATA and $OBGL_STURGEON_DATA.
+# against ring-data.sha256: Piranha's weights and Sturgeon's blueprint
+# (session-pool.json), from $OBGL_PIRANHA_DATA and $OBGL_STURGEON_DATA.
 while read -r dir var file; do
   src=${!var}
   mkdir -p "$DATA/$dir"
   [ -e "$src/$file" ] || { echo "stage-data: missing $src/$file" >&2; exit 1; }
   ln -sfn "$src/$file" "$DATA/$dir/$file"
 done <<EOF
-pilot1 OBGL_PILOT1_DATA pilot1.bin
 piranha OBGL_PIRANHA_DATA piranha.bin
 sturgeon OBGL_STURGEON_DATA cfr6.bp
 EOF

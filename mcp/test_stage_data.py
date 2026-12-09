@@ -14,8 +14,7 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 STAGED = ["abs-200-200-200.bin", "abs-2000-2000-2000-p3.bin", "turtle-k200-1500.bp", "ox-k2000-1e9.bp"]
 SOURCES = ["abs-200-200-200.bin", "abs-2000-2000-2000-p3.bin", "cfrbr-k200-1500.bp", "plain-k2000-1000000000.bp"]
 # The six-seat bots' data: (the variable naming its directory, its staged directory, its file).
-RING = [("OBGL_PILOT1_DATA", "pilot1", "pilot1.bin"), ("OBGL_PIRANHA_DATA", "piranha", "piranha.bin"),
-        ("OBGL_STURGEON_DATA", "sturgeon", "cfr6.bp")]
+RING = [("OBGL_PIRANHA_DATA", "piranha", "piranha.bin"), ("OBGL_STURGEON_DATA", "sturgeon", "cfr6.bp")]
 
 
 def _sha(b):

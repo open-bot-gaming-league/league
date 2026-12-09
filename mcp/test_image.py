@@ -140,6 +140,26 @@ def test_the_ring_tables_default_pool_holds_the_session_pool_precompiled():
     assert {name: ring.get(name) for name in pool} == pool and len(ring) > len(pool)
 
 
+def test_every_ring_module_built_is_precompiled_and_every_ring_data_dir_is_seated():
+    """Nothing built or staged for the ring goes unused: each module the
+    guest builder writes to /out/ring/ is one the image precompiles, and
+    each directory ring-data.sha256 pins is the data of a bot the ring
+    table's default pool or the session pool seats."""
+    with open(DOCKERFILE, encoding="utf-8") as f:
+        text = f.read()
+    built = {"./arena/ring/" + m for m in re.findall(r"-o /out/ring/(\S+\.wasm) ", text)}
+    precompiled = set(re.search(r"^RUN ./arena/bin/ringtable precompile ./arena/ring/native (.+)$", text, re.M).group(1).split())
+    assert built and built <= precompiled, built - precompiled
+    with open(os.path.join(MCP, "..", "deploy", "cloudrun", "entrypoint.sh"), encoding="utf-8") as f:
+        default = re.search(r'RING_BOTS="\$\{OBGL_RING_BOTS:-([^}]*)\}"', f.read()).group(1)
+    seated = {spec.partition("@")[2].removeprefix("./table/data/") for spec in default.split() if "@" in spec}
+    with open(os.path.join(MCP, "..", "deploy", "cloudrun", "session-pool.json"), encoding="utf-8") as f:
+        seated |= {b["data"].removeprefix("table/data/") for b in json.load(f)["bots"] if "data" in b}
+    with open(os.path.join(MCP, "..", "deploy", "local", "ring-data.sha256"), encoding="utf-8") as f:
+        pinned = {line.split()[1].split("/")[0] for line in f if line.strip() and not line.startswith("#")}
+    assert pinned and pinned == seated, (pinned, seated)
+
+
 def _image_py():
     spec = importlib.util.spec_from_file_location(
         "image_py", os.path.join(MCP, "..", "deploy", "local", "image.py"))

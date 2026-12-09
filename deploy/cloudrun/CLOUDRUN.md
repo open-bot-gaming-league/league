@@ -45,8 +45,7 @@ Not in git. Stage it in `deploy/cloudrun/data/` (`data/README.md`):
 `served.json`, two bucket files (`abs-200-200-200.bin` and
 `abs-2000-2000-2000-p3.bin`, ~405 MB each) and two blueprints
 (`turtle-k200-1500.bp`, ~3.8 MB; `ox-k2000-1e9.bp`, ~37.7 MB), and the
-neural player's weights, `pilot1/pilot1.bin` (~18.8 MB, not published),
-and the data of two session-pool bots (`session-pool.json`): Piranha's
+data of two session-pool bots (`session-pool.json`): Piranha's
 weights, `piranha/piranha.bin` (~18.8 MB), and Sturgeon's blueprint,
 `sturgeon/cfr6.bp` (~163 MB). Every image needs all of them, whether or
 not the ring table is switched on (`OBGL_RING`, below): without the
@@ -517,13 +516,14 @@ wasmtime, or changed): the start is then that much slower, and nothing else
 differs.
 Every hand is played inside the request that
 asks for it (`api/next`), so the table needs no CPU between requests. A seat gains 100 million fuel a decision, banked, with the
-arena's ceiling for any one decision; the neural player uses about 90
-million.
+arena's ceiling for any one decision; pilot1, the neural player the table
+seated before the fish, used about 90 million.
 
 Each open table holds six wasm instances: measured outside a container,
 the ring table server's peak resident memory was about 0.9 GB with four
-tables open from the default pool and 1.3 GB with four tables of six
-neural players (about 50 MB an instance). `OBGL_RING_TABLES` caps how many
+tables open from the pool of then (the animals and pilot1, before the
+fish) and 1.3 GB with four tables of six pilot1s (about 50 MB an
+instance); not yet measured with the fish. `OBGL_RING_TABLES` caps how many
 tables are open, 2 by default; the least recently asked about closes
 first, and a table closes after 30 minutes unasked.
 

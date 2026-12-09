@@ -21,21 +21,21 @@ here:
   training have their own, more generic names and need renaming to
   match when staged here.
 
-- `pilot1/pilot1.bin` -- the neural player's weights, for the six-seat
-  ring table (`OBGL_RING`, see `../CLOUDRUN.md`): 18,833,468 bytes,
-  sha256 `80f89814bc78845fde40aecf624610b10e72171bf635aa3abe190712d290ae57`.
-  The bot checks that sha256 when it loads and refuses any other file, and
-  the image build checks it too (`../../local/ring-data.sha256`, which
-  `sha256sum -c` reads from this directory).
 - `piranha/piranha.bin` -- Piranha's weights, for sessions
   (`../session-pool.json`): 18,833,468 bytes, sha256
   `dd5f1965751b7c2106d689569630d997ea87ce2dd5d6f36588e114b63d2c4791`. The
-  bot checks that sha256 when it loads.
+  bot checks that sha256 when it loads, and the image build checks it too
+  (`../../local/ring-data.sha256`, which `sha256sum -c` reads from this
+  directory).
 - `sturgeon/cfr6.bp` -- Sturgeon's blueprint, for sessions: 162,931,995
   bytes, sha256
   `235d67290d39579c442ef6076c97f2cd251e87ea23b6f33bfc7b7cff0ad45681`. The
   bot checks only that the file is a blueprint of its abstraction; the
   image build's `ring-data.sha256` check is what pins the bytes.
+
+No bot uses the neural player's weights (`pilot1/pilot1.bin`) any more:
+a `pilot1/` left from an earlier staging is copied into the image for
+nothing, so delete it.
 
 Ask whoever trained the bots on offer for the current location of
 these files (they live on the training box's own output directory,

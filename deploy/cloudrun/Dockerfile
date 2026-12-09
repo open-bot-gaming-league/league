@@ -69,12 +69,10 @@ RUN go build -buildmode=c-shared -o /out/guests/dove.wasm ./guests/dove
 RUN go build -buildmode=c-shared -o /out/guests/clam.wasm ./guests/clam
 RUN go build -buildmode=c-shared -o /out/guests/shark.wasm ./guests/shark
 RUN go build -buildmode=c-shared -o /out/guests/house.wasm ./guests/house
-# The six-seat table's bots, as ring modules (cmd/ringtable, started by
-# entrypoint.sh when OBGL_RING=1): the rules engine with its four
-# characters' configs (copied in below), and the neural player, whose
-# weights are staged with the bot data (data/README.md).
+# Ring modules (cmd/ringtable precompiles them below). The rules engine
+# with its four characters' configs (copied in below): botcheck's house
+# opponents (OBGL_BOTCHECK_HOUSE).
 RUN go build -buildmode=c-shared -tags obgl_ring -o /out/ring/tgen.wasm ./guests/tgen
-RUN go build -buildmode=c-shared -tags obgl_ring -o /out/ring/pilot1.wasm ./guests/pilot1
 # Beginner Suite 1, the six fish (session-pool.json): Archerfish is an
 # arena guest; the other five are the SDK's own bots, built in the engine
 # module, whose go.sum has the rules engine's YAML reader. Piranha's and
@@ -157,8 +155,7 @@ COPY docs/ ./docs/
 COPY --from=tablebuilder /out/table ./table/bin/table
 COPY poker/engine/configs/table_50bb.json ./table/configs/table_50bb.json
 COPY deploy/cloudrun/data/ ./table/data/
-# The neural player's weights, and Piranha's and Sturgeon's data, must be
-# the files their bots were built for: fail the build here rather than at
+# Piranha's and Sturgeon's data must be the files their bots were built for: fail the build here rather than at
 # the first table that seats them.
 COPY deploy/local/ring-data.sha256 ./table/ring-data.sha256
 WORKDIR /app/table/data
