@@ -139,8 +139,8 @@ words. Then:
   > https://obgl.truemirrorgames.com/docs/SDK.md and follow the "For your
   > coding agent" section.
 
-- Tell them they will make a **program token** on the heads-up table's
-  page (https://obgl.truemirrorgames.com/table/, side panel, **Programs**), which downloads it as a file, and save that file
+- Tell them they will make a **program token** on **Your bots**
+  (https://obgl.truemirrorgames.com/table/bots/), which downloads it as a file, and save that file
   in their coding agent's workspace folder when it asks. Not in a chat:
   don't ask them to paste it to you either.
 - Learning some coding along the way is welcome, not required.

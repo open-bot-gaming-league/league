@@ -1,0 +1,31 @@
+/* Your bots (account_web.py). Plain CSS, in the session pages' colours. */
+:root {
+  --bg: #0f1216; --panel: #161b22; --line: #2a333e; --text: #d8dee6; --dim: #8b96a3; --accent: #4fb3ff; --bad: #ff9d8f;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--text); font-size: 14px; }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+[hidden] { display: none !important; }
+main.content { padding: 20px 24px 40px; max-width: 900px; }
+h1 { font-size: 20px; margin: 0 0 4px; }
+.sub, .dim { color: var(--dim); }
+.sub { margin: 0 0 18px; }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px; margin-bottom: 18px; }
+.panel h2 { font-size: 14px; margin: 0 0 10px; color: var(--dim); font-weight: 500; text-transform: uppercase; letter-spacing: .06em; }
+.row { display: flex; gap: .4rem; align-items: center; flex-wrap: wrap; margin: .3rem 0; }
+button { font: inherit; color: var(--text); background: #2a3a48; border: 1px solid #3a4a58; border-radius: 6px; padding: .35rem .8rem; cursor: pointer; }
+button.link { background: none; border: 0; color: var(--accent); padding: .35rem .2rem; }
+input[type=text] { font: inherit; color: var(--text); background: #0b0e10; border: 1px solid var(--line); border-radius: 6px; padding: .35rem .5rem; flex: 1; min-width: 0; max-width: 22rem; }
+#token-have { display: flex; flex-direction: column; gap: .3rem; margin: .3rem 0; }
+#token-new { display: flex; flex-direction: column; gap: .3rem; background: #17222b; border: 1px solid #2f4a60; border-radius: .5rem; padding: .5rem; margin-top: .4rem; }
+#token-box { display: flex; align-items: stretch; background: #0b0e10; border: 1px solid #2d3a44; border-radius: .5rem; overflow: hidden; }
+#token-value { flex: 1; font: .85rem/1.4 "Liberation Mono", Menlo, Consolas, monospace; color: #e8eef3; padding: .4rem .5rem; user-select: all; -webkit-user-select: all; white-space: pre-wrap; word-break: break-all; }
+#token-copy { border: 0; border-left: 1px solid #2d3a44; border-radius: 0; min-width: 5rem; font-weight: 700; }
+#token-copy.ok { background: #2e6a45; }
+#token-error, #versions-error { color: var(--bad); }
+table.list { width: 100%; border-collapse: collapse; }
+table.list th { text-align: left; font-weight: 500; color: var(--dim); font-size: 12px; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+table.list td { padding: 8px 10px; border-bottom: 1px solid var(--line); }
+table.list .num { text-align: right; font-variant-numeric: tabular-nums; }

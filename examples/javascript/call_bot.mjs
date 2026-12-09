@@ -4,8 +4,8 @@
 // repository). Once this runs, ask your coding agent to port it to Go, or start from
 // poker/engine/sdk/example. Node 18+, no packages.
 //
-// The program token: OBGL_TOKEN, else obgl-token.txt (downloaded from the table
-// page's Programs box) in this folder or the nearest one above it.
+// The program token: OBGL_TOKEN, else obgl-token.txt (downloaded from Your bots,
+// https://obgl.truemirrorgames.com/table/bots/) in this folder or the nearest one above it.
 //
 //   node call_bot.mjs 10            # play 10 hands; watch them on the table page
 
@@ -20,7 +20,7 @@ function findToken() {
     if (existsSync(join(d, "obgl-token.txt"))) return readFileSync(join(d, "obgl-token.txt"), "utf8").trim();
     if (dirname(d) === d) break;
   }
-  console.error("no program token: set OBGL_TOKEN, or save obgl-token.txt (the table page, side panel, Programs) in this folder or one above it");
+  console.error("no program token: set OBGL_TOKEN, or save obgl-token.txt (Your bots, https://obgl.truemirrorgames.com/table/bots/, makes it) in this folder or one above it");
   process.exit(1);
 }
 const HEADERS = { Authorization: `Bearer ${findToken()}`, "Content-Type": "application/json" };

@@ -121,7 +121,7 @@ class Fake(BaseHTTPRequestHandler):
             return self.send(404, {"error": "no file"})
         body = open(full, "rb").read()
         if name == "index.html":
-            body = with_league_header(body, "ring")  # as the league's proxy serves it (table_web.RingWeb.page)
+            body = with_league_header(body, "ring")  # as the league's proxy serves it (ring_web.RingWeb.page)
         self.send(200, body, TYPES.get(os.path.splitext(full)[1], "application/octet-stream"))
 
     def do_POST(self):
@@ -352,7 +352,7 @@ def main():
         def _():
             wait(lambda: page.locator("#actions button[data-key=F]").count() == 1, 5, "no Fold button at the person's decision")
             n = len(Fake.acts)
-            assert press_on_header(page) == "Heads-up table", "the header link did not keep the focus"
+            assert press_on_header(page) == "Your bots", "the header link did not keep the focus"
             page.wait_for_timeout(500)
             assert len(Fake.acts) == n, ("a key on the header sent a move", Fake.acts[n:])
             assert page.locator("#actions button[data-key=F]").count() == 1, "the decision went away"

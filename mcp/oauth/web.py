@@ -153,7 +153,7 @@ def _mark(idp_name: str) -> str:
 
 
 
-# The site's own pages sign in as this client (table_web.TableWeb, which
+# The site's own pages sign in as this client (account_web.AccountWeb, which
 # registers it): the sign-in page asks no third party's question for them.
 SITE_CLIENT_ID = "obgl-table"
 SITE_SIGN_IN = "Sign in to take advantage of the full range of features."

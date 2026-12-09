@@ -23,6 +23,10 @@ import (
 // API under it.
 const LeagueTable = "https://obgl.truemirrorgames.com/table/"
 
+// LeagueBots is Your bots, the league's page where a user makes their
+// program token and sees the bots they have submitted.
+const LeagueBots = "https://obgl.truemirrorgames.com/table/bots/"
+
 // Table plays a bot at a table over the table's HTTP API
 // (poker/engine/cmd/table/API.md): the requests the table page makes,
 // so the page shows the bot's hands as it plays them.
@@ -32,7 +36,7 @@ type Table struct {
 	// is "http://127.0.0.1:9790/".
 	URL string
 	// Token, when set, is sent as "Authorization: Bearer <Token>": a
-	// program token, made on the league's table page (Programs). It plays
+	// program token, made on the league's Your bots page (LeagueBots). It plays
 	// your account's table as you.
 	Token string
 	// Session is the table session to play. Empty: at the league, your
@@ -47,8 +51,8 @@ type Table struct {
 	HTTP *http.Client
 }
 
-// TokenFile is the name of the file a program token is saved in: the
-// table page's Programs box downloads it, and the user saves it in their
+// TokenFile is the name of the file a program token is saved in: Your
+// bots (LeagueBots) downloads it, and the user saves it in their
 // coding agent's workspace folder.
 const TokenFile = "obgl-token.txt"
 
@@ -135,7 +139,7 @@ func FindToken() (string, error) {
 		return "", fmt.Errorf("sdk: no program token: found %s, which is not read: rename it to %s", near, TokenFile)
 	}
 	return "", errors.New("sdk: no program token: set OBGL_TOKEN, or save " + TokenFile +
-		" (the table page, " + LeagueTable + ", side panel, Programs: Make a token downloads it) in this folder or one above it")
+		" (Your bots, " + LeagueBots + ": Make a token downloads it) in this folder or one above it")
 }
 
 // HandResult is one finished hand at the table.
@@ -252,8 +256,8 @@ type TableError struct {
 
 func (e *TableError) Error() string {
 	if e.Status == http.StatusUnauthorized {
-		return fmt.Sprintf("%d %s (the table needs your account: make a program token on the table page, "+
-			"under Programs, and set OBGL_TOKEN to it)", e.Status, e.Message)
+		return fmt.Sprintf("%d %s (the table needs your account: make a program token on Your bots, "+
+			LeagueBots+", and set OBGL_TOKEN to it)", e.Status, e.Message)
 	}
 	return fmt.Sprintf("%d %s", e.Status, e.Message)
 }

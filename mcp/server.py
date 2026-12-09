@@ -39,14 +39,17 @@ this server is the connector's OAuth authorization server, /mcp needs a
 bearer token, and /login is the sign-in page (GitHub or Google).
 Unset: no auth.
 
-With OAuth on, the same process also serves the browser table at /table
+With OAuth on, the same process also serves the site's sign-in, header
+and Your bots, the page where a user makes their program token and sees
+the bots they submitted (account_web.py), the browser table at /table
 (table_web.py: the Go table's own page, proxied, with sign-in), and
 tables.py gives each account one heads-up table, played by the user in
 the browser and the user's programs (programs.py): whoever moves first on
 a decision makes it.
 
 OBGL_RING_URL, if set, points at the six-seat ring table, to watch or play
-(poker/arena/cmd/ringtable), served at /table/ring/ with the same sign-in.
+(poker/arena/cmd/ringtable), served at /table/ring/ with the same sign-in
+(ring_web.py).
 
 OBGL_SESSIONS_DIR, if set, is a directory of sessions the arena's session
 runner wrote (poker/arena/session/cmd/session -out <dir>/<id>), shown to
@@ -89,7 +92,9 @@ from session_dir import SessionDir  # noqa: E402
 from session_web import SESSIONS_PATH, SessionWeb, register_session_routes  # noqa: E402
 from session_store import from_env as session_store_from_env  # noqa: E402
 from play_web import PlayWeb, register_play_routes  # noqa: E402
-from table_web import RING_PATH, ApiError, RingWeb, TableWeb, register_ring_routes, register_table_routes  # noqa: E402
+from account_web import AccountWeb, ApiError, register_account_routes  # noqa: E402
+from ring_web import RING_PATH, RingWeb, register_ring_routes  # noqa: E402
+from table_web import TableWeb, register_table_routes  # noqa: E402
 from ring_view import view as ring_view  # noqa: E402
 from bot_web import bots_from_env, register_bot_routes  # noqa: E402
 from bots import Bots  # noqa: E402
@@ -236,6 +241,9 @@ Connectors &gt; Add custom connector), gives your agent the docs and your
 ranked tables' results. {_SIGN_IN_LINE[oauth]}</p>""")
         tables = ('<li><a href="/table/">Your heads-up table</a> (play one of our house bots yourself, '
                   'or watch your own bot play it: the SDK)</li>\n') if oauth else ""
+    if oauth:
+        tables += ('<li><a href="/table/bots/">Your bots</a> (the program token your coding agent submits '
+                   'your bot with, and the versions it has submitted)</li>\n')
     return render(
         "Open Bot Gaming League",
         f"""<h1>Open Bot Gaming League</h1>
@@ -401,8 +409,8 @@ def build_server(base_url: str | None = None, oauth: OAuthConfig | None = None, 
             "tell them in a sentence or two that the next step is a poker bot of their own, "
             "which their coding agent sets up and writes (they only describe how it should "
             "play), and offer the prompt from docs('agents') ('When your user wants to play "
-            "faster') to paste into it. They download a program token file from the table "
-            "page (Programs) and save it in that agent's workspace folder, never in a chat. "
+            "faster') to paste into it. They download a program token file from Your bots "
+            "(/table/bots/ on this site) and save it in that agent's workspace folder, never in a chat. "
             "No git or Go commands unless they ask. "
             "If your user asks what a good score is, whether they are winning, who is the best, "
             "or how good their bot is, say that a ranked table is the real answer: their coding "
@@ -413,15 +421,15 @@ def build_server(base_url: str | None = None, oauth: OAuthConfig | None = None, 
         ),
     )
     _register_docs_routes(server, oauth, ring=bool(ring_url))
-    # With sign-in: each account's one table and who is at it (tables.py),
-    # program tokens (programs.py), and the browser table at /table
+    # With sign-in: the site's sign-in, header and Your bots with the
+    # program token (account_web.py, programs.py); each account's one table
+    # and who is at it (tables.py), and the browser table at /table
     # (table_web.py) on top of them.
-    tables = Tables(oauth.store, client) if oauth else None
-    web = TableWeb(provider, tables, ProgramTokens(oauth.store), client, oauth.public_url, oauth.resource_url,
-                   ranked=ranked) if oauth else None
+    web = AccountWeb(provider, ProgramTokens(oauth.store), oauth.public_url, oauth.resource_url) if oauth else None
     if provider is not None:
         register_login_routes(server, provider)
-        register_table_routes(server, web)
+        register_account_routes(server, web)
+        register_table_routes(server, TableWeb(web, Tables(oauth.store, client), client, ranked=ranked))
         if ring_url:
             ring = RingWeb(web, TableClient(ring_url))
             register_ring_routes(server, ring)

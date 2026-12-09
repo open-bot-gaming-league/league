@@ -75,7 +75,7 @@ class TableClient:
 
     def request_json(self, method: str, path: str, *, query: dict | None = None, body: dict | None = None) -> dict:
         """Any JSON call: for a server whose API this client does not
-        spell out (the ring table, table_web.RingWeb)."""
+        spell out (the ring table, ring_web.RingWeb)."""
         if method == "GET":
             return self._get(path, **(query or {}))
         return self._post(path, body or {})

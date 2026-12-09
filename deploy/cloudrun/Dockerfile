@@ -97,9 +97,12 @@ WORKDIR /app
 COPY mcp/requirements.txt ./mcp/requirements.txt
 RUN pip install --no-cache-dir -r ./mcp/requirements.txt
 COPY mcp/server.py mcp/table_client.py mcp/pages.py mcp/markdown_lite.py mcp/tables.py mcp/programs.py mcp/table_web.py mcp/ring_view.py mcp/play_web.py ./mcp/
+# The site's sign-in, header and Your bots (mcp/account_web.py), and the six-seat table's proxy (mcp/ring_web.py).
+COPY mcp/account_web.py mcp/ring_web.py ./mcp/
+COPY mcp/bots/ ./mcp/bots/
 # The league's header on every page (mcp/league_header.py): its script and style.
 COPY mcp/league_header.py ./mcp/
-# The Feedback box's send (table_web.py): what is typed, filed with its rates.
+# The Feedback box's send (account_web.py): what is typed, filed with its rates.
 COPY mcp/feedback.py ./mcp/
 COPY mcp/site/ ./mcp/site/
 # Submitted bots (mcp/bots.py; BOT-STORAGE.md): off until OBGL_BOT_STORE is set.

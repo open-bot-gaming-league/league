@@ -9,9 +9,9 @@ are written in Go with the SDK (`poker/engine/sdk`, start at its README).
 Run one to see your token work and your table move; then ask your coding
 agent to port it, or the tutorial you like, to Go.
 
-1. Sign in at https://obgl.truemirrorgames.com/table/ and, under **Programs**
-   in the side panel, make your token (one per account; Regenerate there
-   replaces it). It downloads as `obgl-token.txt`: save it in this folder
+1. Sign in at https://obgl.truemirrorgames.com/table/bots/ and, on **Your
+   bots**, make your token (one per account; Regenerate there replaces
+   it). It downloads as `obgl-token.txt`: save it in this folder
    or one above it (it is in the repository's `.gitignore`).
 2. Run one, and watch the table page:
 

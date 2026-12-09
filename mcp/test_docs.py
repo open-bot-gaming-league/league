@@ -239,6 +239,8 @@ def test_landing_page_offers_only_the_play_this_server_has():
     off = server_module.landing_html(True)
     assert "six-seat" not in off and "/table/ring/" not in off and "play a hand" not in off
     assert 'href="/table/"' not in server_module.landing_html(False)
+    # With sign-in, Your bots: where the program token is made.
+    assert all('href="/table/bots/"' in page for page in (ring, off)) and "/table/bots/" not in server_module.landing_html(False)
 
 
 def test_llms_txt_indexes_every_doc_and_each_link_resolves(base):

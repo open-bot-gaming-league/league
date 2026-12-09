@@ -34,10 +34,10 @@ import re
 from urllib.parse import quote
 
 import programs
+from account_web import ApiError
 from ring_view import view
 from starlette.requests import Request
 from starlette.responses import Response
-from table_web import ApiError
 
 PLAY_PATH = "/play"
 CODE = re.compile(r"seat_[0-9a-f]{32}")
@@ -181,7 +181,7 @@ GONE = ("This seat no longer plays: the chair was taken back, the code was not u
 
 
 class PlayWeb:
-    """The /play pages, over a RingWeb (table_web.py): every call is the
+    """The /play pages, over a RingWeb (ring_web.py): every call is the
     ring table's, made with the seat code in place of an owner."""
 
     def __init__(self, ring) -> None:

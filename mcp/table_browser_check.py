@@ -31,14 +31,10 @@ on stdout ("OK ..." or "FAIL ..."):
     CATCHUP <h> <s>  the page (busy with a backlog of moves) gets to hand h at step s and settles, within 40 s
     EXPECT <h> <s>   within 2.5 s the page shows hand h at step s (a move someone else made), and settles
     PRESENCE <words> within 5 s the presence line (who is at the table) contains <words>
-    TOKEN <label>    in the side panel's Programs box (no token yet: only Make a token; where the six-seat table is
-                     on, a line pointing to its Add AI help), make the token named
-                     <label>: it downloads as obgl-token.txt (the token and a newline), the box says to save it in
-                     the coding agent's workspace folder, the token as text (opened) Copies to the clipboard (or
-                     selects with no clipboard), and the box shows <label> with Regenerate and Revoke, no Make;
-                     answer "OK <token>"
-    REGENERATE       Regenerate (confirming): a new token file downloads, with a new token; "OK <token>"
-    REVOKE           revoke the token (confirming); the box offers Make a token again
+    TOKEN <label>    make the account's program token named <label>, as Your bots does (api/token, from this
+                     page: the page itself has none of it); answer "OK <token>"
+    REGENERATE       regenerate it: "OK <token>", the new one
+    REVOKE           revoke it
     SHOWN <h:n,...>  within 300 s the page has shown each hand h to its end with exactly n moves animated (the
                      moves its record has: no hand and no event skipped), some of them replayed (replay mode
                      came on by itself); no console errors so far; "OK <replayed> <hands>"
@@ -489,31 +485,6 @@ def faster(page):
     settle(page)
 
 
-def copy_works(page, button, code):
-    """A Copy button: it fills the clipboard and, with no clipboard, selects the text."""
-    text = page.locator(code).inner_text().strip()
-    page.context.grant_permissions(["clipboard-read", "clipboard-write"], origin=BASE)
-    page.locator(button).click()
-    page.wait_for_function("b => document.querySelector(b + ' span').textContent === 'Copied'", arg=button, timeout=3000)
-    assert page.evaluate("() => navigator.clipboard.readText()") == text, "Copy did not put the text on the clipboard"
-    page.wait_for_function("b => document.querySelector(b + ' span').textContent === 'Copy'", arg=button, timeout=4000)
-    page.evaluate("() => Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true })")   # as on plain http
-    page.evaluate("() => getSelection().removeAllRanges()")
-    page.locator(button).click()
-    assert page.evaluate("() => getSelection().toString().trim()") == text, "with no clipboard, Copy did not select the text"
-    page.wait_for_function("b => document.querySelector(b + ' span').textContent === 'Copy'", arg=button, timeout=4000)
-    return text
-
-
-def downloaded_token(download):
-    """A token file from the page: obgl-token.txt, the token and a newline, nothing else."""
-    assert download.suggested_filename == "obgl-token.txt", download.suggested_filename
-    with open(download.path()) as f:
-        data = f.read()
-    assert data.startswith("obgl_pt_") and data.endswith("\n") and data.count("\n") == 1, repr(data[:12])
-    return data.strip()
-
-
 def main():
     with sync_playwright() as p:
         chrome = os.environ.get("OBGL_BROWSER_CHROME")
@@ -544,7 +515,7 @@ def main():
                     page.wait_for_selector("#actions button[data-key=F]:not([disabled])", timeout=10000)
                     moves = []
                     page.on("request", lambda r: moves.append(r.url) if r.method == "POST" and r.url.endswith("/api/act") else None)
-                    assert press_on_header(page) == "Heads-up table", "the header link did not keep the focus"
+                    assert press_on_header(page) == "Your bots", "the header link did not keep the focus"
                     page.wait_for_timeout(500)
                     assert not moves, ("a key on the header sent a move", moves)
                     before = check_score(page)[0]
@@ -721,56 +692,15 @@ def main():
                                            arg=words, timeout=5000)
                     shot(page, "presence")
                     say("OK " + page.locator("#presence").inner_text())
-                elif cmd[0] == "TOKEN":
-                    label = " ".join(cmd[1:])
-                    programs = page.locator("#programs")
-                    if not programs.evaluate("d => d.open"):
-                        programs.locator(":scope > summary").click()
-                    page.wait_for_function("() => !document.getElementById('token-make-row').hidden", timeout=5000)
-                    # Where the six-seat table is on, the token plays it too, and the text says so.
-                    ring = page.evaluate("() => fetch('api/info').then(r => r.json()).then(i => !!(i.league && i.league.ring))")
-                    said = page.locator("#programs > p").first.inner_text()
-                    assert ("six-seat table" in said) == ring, (ring, said)
-                    # ... and points to Add AI help there, the way in for an agent that has no token yet.
-                    help_ = page.locator("#token-ring-help")
-                    assert help_.is_visible() == ring, (ring, help_.inner_text())
-                    if ring:
-                        assert "Add AI help" in help_.inner_text(), help_.inner_text()
-                        href = help_.locator("a").evaluate("a => new URL(a.href).pathname")
-                        assert href == "/table/ring/", href
-                    assert page.locator("#token-have").is_hidden(), "a token already shown before one was made"
-                    page.locator("#token-label").fill(label)
-                    with page.expect_download(timeout=5000) as dl:
-                        page.locator("#token-make").click()
-                    token = downloaded_token(dl.value)
-                    page.wait_for_function("() => !document.getElementById('token-new').hidden", timeout=5000)
-                    assert "workspace folder" in page.locator("#token-new").inner_text()
-                    page.locator("#token-where summary").click()  # where the file went, per system, and a second download's name
-                    where = page.locator("#token-where").inner_text()
-                    assert "Windows:" in where and "macOS:" in where and "obgl-token (1).txt" in where, where
-                    assert "/table/api/info" in page.locator("#token-check").inner_text()
-                    page.locator("#token-where summary").click()
-                    assert page.locator("#token-value").text_content().strip() == token
-                    page.wait_for_function("l => !document.getElementById('token-have').hidden && document.getElementById('token-name').textContent === l", arg=label, timeout=5000)
-                    assert page.locator("#token-make-row").is_hidden(), "Make a token is still offered with a token made"
-                    page.locator("#token-show summary").click()  # the token as text, too: secondary
-                    assert copy_works(page, "#token-copy", "#token-value") == token
-                    assert within_viewport(page, "#token-new"), "the new token is not wholly in view"
-                    shot(page, "token")
-                    say(f"OK {token}")
-                elif cmd[0] == "REGENERATE":
-                    old = page.locator("#token-value").text_content().strip()
-                    with page.expect_download(timeout=5000) as dl:
-                        page.locator("#token-regenerate").click()
-                    token = downloaded_token(dl.value)
-                    assert token != old and page.locator("#token-value").text_content().strip() == token
-                    assert page.locator("#token-have").is_visible() and page.locator("#token-make-row").is_hidden()
-                    say(f"OK {token}")
-                elif cmd[0] == "REVOKE":
-                    page.locator("#token-revoke").click()
-                    page.wait_for_function("() => !document.getElementById('token-make-row').hidden", timeout=5000)
-                    assert page.locator("#token-have").is_hidden() and page.locator("#token-new").is_hidden()
-                    say("OK revoked")
+                elif cmd[0] in ("TOKEN", "REGENERATE", "REVOKE"):
+                    # The program token, as Your bots makes it (its own page's check: site_browser_check.py),
+                    # through the API from this page: same origin, the signed-in cookies.
+                    path, body = {"TOKEN": ("token", {"label": " ".join(cmd[1:])}), "REGENERATE": ("token/regenerate", {}),
+                                  "REVOKE": ("token/revoke", {})}[cmd[0]]
+                    status, got = page.evaluate("""([path, body]) => fetch('/table/api/' + path, {method: 'POST',
+  headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)}).then(async r => [r.status, await r.json()])""", [path, body])
+                    assert status == 200, (status, got)
+                    say("OK " + (got["token"] if cmd[0] != "REVOKE" else "revoked"))
                 elif cmd[0] == "SHOWN":
                     want = {int(h): int(n) for h, n in (x.split(":") for x in cmd[1].split(","))}
                     page.wait_for_function(
@@ -824,7 +754,8 @@ def main():
                     # A phone: the header keeps its nav and Sign out on screen, above the felt.
                     fresh.set_viewport_size({"width": 390, "height": 844})
                     settle(fresh)
-                    assert within_viewport(fresh, "#league-signout, header.league-header nav a"), "the league's header is off the phone's screen"
+                    assert within_viewport(fresh, "#league-signout, header.league-header nav a:not(.lg-wide)"), "the league's header is off the phone's screen"
+                    assert fresh.locator("header.league-header nav a.lg-wide").is_hidden(), "Your bots is in a phone's nav"
                     assert not overlaps(fresh, "header.league-header", "#felt"), "the league's header covers the felt on a phone"
                     shot(fresh, "header-390")
                     fresh.set_viewport_size({"width": 1280, "height": 800})

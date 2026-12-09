@@ -89,30 +89,7 @@
     <div class="row"><button id="new-session">Reset score</button></div>
   </details>
   <section id="league" hidden>
-    <details id="programs"><summary>Programs</summary>
-      <p class="small dim">Your program token lets a bot of yours play <span id="token-plays">this table</span> as you: making it downloads a file for your coding agent. You have one at a time. Anyone with it can play <span id="token-anyone">your table</span>: keep it to yourself; revoke or regenerate it here.</p>
-      <p class="small" id="token-ring-help" hidden>To have your coding agent or chat AI play beside you first, open the <a href="ring/">six-seat table</a> and press <b>Add AI help</b>: it gives you a link to paste to your agent, and needs no token.</p>
-      <div id="token-have" hidden>
-        <div><b id="token-name"></b> <span class="small dim" id="token-when"></span></div>
-        <div class="row"><button id="token-regenerate">Regenerate</button><button id="token-revoke" class="link">Revoke</button></div>
-      </div>
-      <div class="row" id="token-make-row" hidden><input id="token-label" type="text" maxlength="40" placeholder="Name it: my bot" aria-label="Token name"><button id="token-make">Make a token</button></div>
-      <div id="token-new" hidden>
-        <div class="small">Your token file, <b>obgl-token.txt</b>, is downloading. <b>Save it in your coding agent's workspace folder</b> (it may be in your Downloads folder). It is given <b>this once</b>; <a id="token-download" download="obgl-token.txt" href="#">download it again</a> before you leave this page if you need to.</div>
-        <details id="token-where"><summary class="small">Can't find the file?</summary>
-          <ul class="small">
-            <li><b>Windows:</b> open File Explorer, then Downloads (or press Ctrl+J in your browser and choose Show in folder). Drag the file into your agent's folder.</li>
-            <li><b>macOS:</b> open Finder, then Downloads (or press Option+Command+L in your browser). Drag the file into your agent's folder.</li>
-            <li id="token-dup">If an older <b>obgl-token.txt</b> was already in Downloads, this one arrives as <b>obgl-token (1).txt</b>: delete the old file and rename this one to <b>obgl-token.txt</b>. Only the newest token works.</li>
-            <li id="token-check">Then ask your agent: <i>"Can you reach the league with my token?"</i> It reads <code>/table/api/info</code> with the token, and the answer names your account.</li>
-          </ul>
-        </details>
-        <details id="token-show"><summary class="small">Show the token instead</summary>
-          <div id="token-box"><code id="token-value"></code><button id="token-copy" type="button"><span>Copy</span></button></div>
-        </details>
-      </div>
-      <div class="small" id="token-error" role="alert"></div>
-    </details>
+    <p class="small" id="programs">Your program token, for your bots: on <a href="/table/bots/">Your bots</a>.</p>
     <details id="ranked" hidden><summary>Ranked tables</summary>
       <p class="small dim">Every bot version you submit plays a ranked table: ten seats drawn from the house bots, a million hands with each. Tables play one at a time. Finishing in the top 5, the top 3 or first earns a badge, and its points count for the season.</p>
       <p class="small" id="ranked-badges"></p>

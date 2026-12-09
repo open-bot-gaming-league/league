@@ -36,8 +36,7 @@ from session_dir import run_log
 from session_queue import QueueError
 from session_start import SessionStarter
 from session_store import Expired, SessionStore
-from table_web import _PAGE_HEADERS, TABLE_PATH, ApiError, TableWeb, _here
-from tables import BROWSER
+from account_web import _PAGE_HEADERS, BROWSER, TABLE_PATH, AccountWeb, ApiError, _here
 
 SESSIONS_PATH = TABLE_PATH + "/sessions"
 STATIC = Path(__file__).parent / "sessions"
@@ -45,7 +44,7 @@ FILES = ("sessions.js", "sessions.css")
 
 
 class SessionWeb:
-    def __init__(self, web: TableWeb, sessions: SessionStore, starter: SessionStarter | None = None) -> None:
+    def __init__(self, web: AccountWeb, sessions: SessionStore, starter: SessionStarter | None = None) -> None:
         """starter: where a session is started (session_start.py); None:
         sessions are only read here, and api/new is not served."""
         self.web, self.dir, self.starter = web, sessions, starter

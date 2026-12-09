@@ -52,7 +52,8 @@ header.league-header .lg-fb-icon { display: none; width: 16px; height: 16px; ver
   header.league-header .lg-fb-icon { display: inline-block; }
   header.league-header .lg-fb-word { display: none; }
   header.league-header .lg-feedback { top: 48px; right: 8px; }
-  header.league-header .lg-name, header.league-header .lg-stat, header.league-header .lg-who, header.league-header .lg-long { display: none; }
+  header.league-header .lg-name, header.league-header .lg-stat, header.league-header .lg-who, header.league-header .lg-long,
+  header.league-header nav a.lg-wide { display: none; }
   header.league-header nav { gap: 8px; }
 }
 

@@ -68,9 +68,9 @@ def test_the_sites_own_pages_get_the_sites_sign_in_not_a_third_partys():
 
 
 def test_the_table_signs_in_as_the_sites_own_client():
-    import table_web
+    import account_web
 
-    assert table_web.TABLE_CLIENT_ID == web.SITE_CLIENT_ID
+    assert account_web.TABLE_CLIENT_ID == web.SITE_CLIENT_ID
 
 
 def test_the_sign_in_page_links_feedback():

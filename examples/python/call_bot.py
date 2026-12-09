@@ -6,8 +6,8 @@ poker/engine/sdk/example. Python 3.9+, standard library only.
 
     python call_bot.py 10   # play 10 hands; watch them on the table page
 
-The program token: OBGL_TOKEN, else obgl-token.txt (downloaded from the table
-page's Programs box) in this folder or the nearest one above it.
+The program token: OBGL_TOKEN, else obgl-token.txt (downloaded from Your bots,
+https://obgl.truemirrorgames.com/table/bots/) in this folder or the nearest one above it.
 """
 import json, os, pathlib, sys, time, urllib.error, urllib.request
 
@@ -20,7 +20,8 @@ def find_token():
     for d in [pathlib.Path.cwd(), *pathlib.Path.cwd().parents]:
         if (d / "obgl-token.txt").is_file():
             return (d / "obgl-token.txt").read_text().strip()
-    sys.exit("no program token: set OBGL_TOKEN, or save obgl-token.txt (the table page, side panel, Programs) "
+    sys.exit("no program token: set OBGL_TOKEN, or save obgl-token.txt (Your bots, "
+             "https://obgl.truemirrorgames.com/table/bots/, makes it) "
              "in this folder or one above it")
 
 

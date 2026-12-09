@@ -39,43 +39,16 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
 
 import anyio
 import anyio.to_thread
 
+from account_web import BROWSER, Party
 from oauth.store import AuthStore
 from table_client import TableClient, TableError
 
-BROWSER = "browser"
-PROGRAM = "program"
 LIST_LIMIT = 20  # sessions remembered per account (newest first); older ones drop off the list
 HANDS_KEPT = 50  # recent hands whose players presence remembers
-
-
-@dataclass(frozen=True)
-class Party:
-    """Who is asking: the owner in the browser, or a program (`key`: its
-    token id, `label`: what the owner called it)."""
-
-    kind: str
-    key: str | None = None
-    label: str | None = None
-
-    @classmethod
-    def browser(cls) -> Party:
-        return cls(BROWSER)
-
-    @classmethod
-    def program(cls, token_id: str, label: str) -> Party:
-        return cls(PROGRAM, token_id, label)
-
-    @property
-    def name(self) -> str:
-        """In words, for the owner: "you", "your program “my bot”"."""
-        if self.kind == BROWSER:
-            return "you"
-        return f"your program \u201c{self.label}\u201d"
 
 
 class Tables:

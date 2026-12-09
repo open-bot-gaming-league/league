@@ -42,7 +42,7 @@ def legal_links(exclude: str | None = None) -> str:
 
 
 def feedback_link(here: str) -> str:
-    """The link to the Feedback box's own page (table_web.py), for a page
+    """The link to the Feedback box's own page (account_web.py), for a page
     without the league's header, from the page at path `here`, which it
     names as the page the feedback is about. It is served only where the
     league's table is (OAuth on)."""

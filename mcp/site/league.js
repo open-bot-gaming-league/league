@@ -1,14 +1,15 @@
 // The league's header: the same on every page of the site (the session
-// pages, the tables, the ranked results, and the reading pages: landing,
+// pages, Your bots, the tables, the ranked results, and the reading pages: landing,
 // docs, news, legal; pages.render). Served by the league
-// (table_web.py) at /table/site/league.js; the table pages get it from the
+// (account_web.py) at /table/site/league.js; the table pages get it from the
 // league's proxy, which adds it to their <head>, so the tables' own pages
 // stay the league's guests and know nothing of it.
 //
 // It puts <header class="league-header"> first in the body and marks the body
 // "with-league-header" (a page lays itself out under the header with that). What it
 // shows: the league's mark, the nav (Sessions when the league has session
-// pages, the six-seat table when it has one, the heads-up table), the
+// pages, the six-seat table when it has one, the heads-up table, and Your
+// bots when signed in, but not at a phone's width), the
 // account's last 7 days and latest session (from the session list), who is
 // signed in, Feedback, and Sign out; signed out, the nav, Feedback and Sign
 // in. The script tag's data-here names the page it is on.
@@ -37,8 +38,11 @@
   function cls(x) { return x >= 0 ? "lg-pos" : "lg-neg"; }
   function playing(s) { return s.state === "running" || s.state === "ending"; }
 
-  function link(key, href, label) {
-    return '<a data-key="nav-' + key + '" href="' + href + '"' + (here === key ? ' class="lg-here" aria-current="page"' : "") + ">" + label + "</a>";
+  // wide: a link left out at a phone's width (league.css), where the nav has no room for it.
+  function link(key, href, label, wide) {
+    var cls = (here === key ? "lg-here" : "") + (wide ? (here === key ? " " : "") + "lg-wide" : "");
+    return '<a data-key="nav-' + key + '" href="' + href + '"' + (cls ? ' class="' + cls + '"' : "") + (here === key ? ' aria-current="page"' : "") +
+      ">" + label + "</a>";
   }
 
   // The 7-day bb/100 and the latest session, from the account's session list.
@@ -92,7 +96,8 @@
       '<span class="lg-mark" aria-hidden="true"></span><span class="lg-name">OBGL</span></a>');
     put("nav", "<nav>" + (nav.sessions ? link("sessions", SESSIONS + "/", "Sessions") : "") +
       (nav.ring ? link("ring", "/table/ring/", 'Six-seat<span class="lg-long"> table</span>') : "") +
-      link("hu", "/table/", 'Heads-up<span class="lg-long"> table</span>') + "</nav>");
+      link("hu", "/table/", 'Heads-up<span class="lg-long"> table</span>') +
+      (site ? link("bots", "/table/bots/", "Your bots", true) : "") + "</nav>");
     put("stats", list ? stats(list.sessions) : "");
     // The account's compute credits, where sessions are queued here: what a session costs comes out of it.
     put("credits", site && site.credits != null ? '<div class="lg-stat lg-credits" title="Your compute credits"><span class="lg-k">Credits</span>' +

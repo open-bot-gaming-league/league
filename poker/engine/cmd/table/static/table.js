@@ -8,8 +8,8 @@
    and the history change only when the hand's last event has played, so they never give a result away.
 
    Behind the league's server (mcp/table_web.py: api/info then carries `league`) the page also signs in, and
-   the table is the account's one table, which the user's programs (with a program token, made in the
-   Programs box) play too: whoever moves first on a decision makes it. The page
+   the table is the account's one table, which the user's programs (with a program token, made on the
+   league's Your bots page) play too: whoever moves first on a decision makes it. The page
    polls (every second while someone else is at the table, else every three), animates the moves others make
    as they land, and says who moved last (`presence`); the dock is open whenever a decision is pending. On
    the bare table (no `league`) the page is the only player, as before.
@@ -546,7 +546,7 @@ const choice = () => ({ seat: seatChoice(), opponent: $('opponent').value || und
 const act = move => send(() => call('POST', 'api/act', { session: st.session, hand: st.hand, step: st.step, ...move }));   // move: {kind, amount}
 const nextHand = () => { if (st && st.over) send(() => call('POST', 'api/next', { session: st.session, hand: st.hand, ...choice() })); };
 
-/* ---------- the league: who is at the table, and the program token ---------- */
+/* ---------- the league: who is at the table ---------- */
 const lately = o => o && o.ago <= LATELY;
 const someoneElse = () => {
   const p = st && st.presence;
@@ -637,64 +637,6 @@ function playedBy(number) {
   const who = st && st.presence && st.presence.hands[number];
   return who && who.some(w => w !== 'you') ? ['Played by ' + who.join(' and ') + '.'] : [];
 }
-// Programs: the account's one program token, which a program sends as "Authorization: Bearer ..." to play this
-// table. Shown once, when made (or regenerated); after that, its name, when it was made and last used.
-async function showToken() {
-  const { token: t } = await call('GET', 'api/token');
-  $('token-make-row').hidden = !!t;
-  $('token-have').hidden = !t;
-  if (!t) return;
-  const when = s => new Date(s * 1000).toLocaleString();
-  $('token-name').textContent = t.label;
-  $('token-when').textContent = `made ${when(t.created_at)} \u00b7 ${t.last_used_at ? 'last used ' + when(t.last_used_at) : 'not used yet'}`;
-}
-// A token just made: a file to save in the coding agent's workspace (made here from the answer, so the token
-// is sent once), downloaded at once, and on the page too until it is left.
-let tokenURL = null;
-function showMade(made) {
-  if (tokenURL) URL.revokeObjectURL(tokenURL);
-  tokenURL = URL.createObjectURL(new Blob([made.token + '\n'], { type: 'text/plain' }));
-  const link = $('token-download');
-  link.href = tokenURL;
-  link.click();
-  $('token-value').textContent = made.token;
-  $('token-show').open = false;
-  $('token-new').hidden = false; $('token-label').value = '';
-}
-async function tokenStep(fn) {
-  $('token-error').textContent = '';
-  try { await fn(); } catch (err) { $('token-error').textContent = err.message; }
-  showToken().catch(err => { $('token-error').textContent = err.message; });
-}
-const makeToken = () => tokenStep(async () => showMade(await call('POST', 'api/token', { label: $('token-label').value })));
-$('token-regenerate').onclick = () => tokenStep(async () => {
-  if (!confirm('Regenerate the token? The one you have stops working at once; the new one is shown once.')) return;
-  showMade(await call('POST', 'api/token/regenerate', {}));
-});
-$('token-revoke').onclick = () => tokenStep(async () => {
-  if (!confirm('Revoke the token? A program using it stops at once.')) return;
-  await call('POST', 'api/token/revoke', {});
-  $('token-new').hidden = true;
-  if (tokenURL) { URL.revokeObjectURL(tokenURL); tokenURL = null; }
-});
-// Copy: the clipboard where the page may use it; otherwise (plain http, an iframe) select the text, ready for Ctrl+C.
-function copyText(btn, code) {
-  const label = btn.firstChild;
-  const done = ok => {
-    btn.classList.toggle('ok', ok); label.textContent = ok ? 'Copied' : 'Select + Ctrl+C';
-    setTimeout(() => { btn.classList.remove('ok'); label.textContent = 'Copy'; }, 1600);
-  };
-  const select = () => {
-    const r = document.createRange(); r.selectNodeContents(code);
-    getSelection().removeAllRanges(); getSelection().addRange(r);
-    try { return document.execCommand('copy'); } catch { return false; }
-  };
-  if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(code.textContent).then(() => done(true), () => done(select()));
-  else done(select());
-}
-$('token-make').onclick = makeToken;
-$('token-copy').onclick = () => copyText($('token-copy'), $('token-value'));
-$('programs').addEventListener('toggle', () => { if ($('programs').open) showToken().catch(err => { $('token-error').textContent = err.message; }); });
 // Ranked tables: the account's badges and season points (the server's line), then its submitted bots'
 // tables, newest first, each done one linked to its results with the badges it earned.
 // Only where the server keeps them (league.ranked).
@@ -803,7 +745,6 @@ document.addEventListener('keydown', e => {
   if (k === 'ESCAPE') { setDrawer(false); skip(); return; }
   if (field) {                                    // the box takes its own keys; Enter in it bets
     if (k === 'ENTER' && el.id === 'size-amount' && $('size-go')) { e.preventDefault(); sizedBet(); }
-    if (k === 'ENTER' && el.id === 'token-label') { e.preventDefault(); makeToken(); }
     return;
   }
   if (el.closest('#side, #asleep') && /^(BUTTON|SUMMARY|INPUT|A)$/.test(el.tagName)) return;   // their own keys: Enter, Space, arrows
@@ -840,11 +781,6 @@ new ResizeObserver(layout).observe(felt);         // the window, and the dock ch
       if (!league.account) { signIn(); return; }
       $('league').hidden = false;                   // who is signed in, and Sign out: the league's header (league.js)
       if (league.ranked) showRanked();
-      if (league.ring) {                            // the same token plays at the six-seat table (/table/ring/)
-        $('token-plays').textContent = 'this table and the six-seat table';
-        $('token-anyone').textContent = 'at your tables';
-        $('token-ring-help').hidden = false;
-      }
     }
     net = true;
     let s = null;

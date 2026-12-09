@@ -27,6 +27,7 @@ import pytest
 
 import oauth_testing as ot
 from conftest import USER_A, USER_B
+import account_web
 import credits
 import league_header
 import table_web
@@ -355,8 +356,8 @@ async def test_a_table_link_comes_back_whole_after_sign_in(site):
     # What is not a path on the table, or is too long to carry, is the table.
     for bad in ("https://evil.example/table/", "//evil.example/", "/tablex/", "/table/\\evil", "/table/\r\nX: y",
                 "/table/?" + "a" * 3000, None, "", "/table/..//evil", "/table/%2e%2e/x", "/table/./", "/table/a/%2E%2E/b"):
-        assert table_web._safe_next(bad) == "/table/", bad
-    assert table_web._safe_next("/table/ring/?table=0123abcd") == "/table/ring/?table=0123abcd"
+        assert account_web._safe_next(bad) == "/table/", bad
+    assert account_web._safe_next("/table/ring/?table=0123abcd") == "/table/ring/?table=0123abcd"
 
 
 @pytest.mark.asyncio
@@ -481,21 +482,8 @@ async def test_a_browser_signed_in_before_keeps_its_sign_in_and_moves_to_the_sit
 
 
 @pytest.mark.asyncio
-async def test_the_page_is_told_whether_the_token_plays_the_six_seat_table_too(site_on, info_table, monkeypatch):
-    """api/info's league.ring: where the six-seat table is on, the program
-    token plays it too, and the page's Programs text says so (table.js)."""
-    with site_on(info_table) as site:
-        async with site.browser(USER_A) as browser:
-            assert (await browser.get("/table/api/info")).json()["league"]["ring"] is False
-    monkeypatch.setenv("OBGL_RING_URL", "http://127.0.0.1:9/")  # never called by api/info
-    with site_on(info_table) as site:
-        async with site.browser(USER_A) as browser:
-            assert (await browser.get("/table/api/info")).json()["league"]["ring"] is True
-
-
-@pytest.mark.asyncio
 async def test_an_agent_can_check_its_program_token_names_its_user(site_on, info_table):
-    """The Programs box tells the user to ask their agent whether it can
+    """Your bots tells the user to ask their agent whether it can
     reach the league with the token: api/info with the token names the
     account it plays as, and with a bad one says so (401)."""
     with site_on(info_table) as site:
@@ -564,7 +552,7 @@ async def test_feedback_is_sent_from_any_page_signed_in_or_not(site_on, info_tab
             assert (await http.post("/table/site/api/feedback", json={"text": " "})).json()["error"] == "write something first"
             # A body is measured before it is parsed: past BODY_MAX it is refused, with a length or chunked.
             # (A short text and a long other field: past the cap, the body is not parsed at all.)
-            big = json.dumps({"text": "big " + tag, "pad": "y" * table_web.BODY_MAX}).encode()
+            big = json.dumps({"text": "big " + tag, "pad": "y" * account_web.BODY_MAX}).encode()
             assert (await http.post("/table/site/api/feedback", content=big,
                                     headers={"Content-Type": "application/json"})).status_code == 413
 

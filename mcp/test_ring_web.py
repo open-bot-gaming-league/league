@@ -1,4 +1,4 @@
-"""The ring table at /table/ring/ (table_web.RingWeb): its page, files and
+"""The ring table at /table/ring/ (ring_web.RingWeb): its page, files and
 API proxied to the ring table server behind the table's sign-in. A small
 fake stands in for the ring table server (poker/arena/cmd/ringtable).
 

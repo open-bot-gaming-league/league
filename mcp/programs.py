@@ -1,12 +1,13 @@
-"""Program tokens: a bearer token a user makes on the table page and gives
-to their own program (the Go SDK's sdk.Table reads it from OBGL_TOKEN), so
-the program can play that user's table over the table's API. An account
+"""Program tokens: a bearer token a user makes on Your bots (account_web.py)
+and gives to their own program (the Go SDK's sdk.Table reads it from
+OBGL_TOKEN), so the program can play that user's tables and submit their
+bots over the league's API. An account
 has one at a time: it can revoke it, or regenerate it (revoke and make a
 new one, shown once).
 
 A program token is not an OAuth token. It lives in its own record kinds,
-so the one place that accepts it is the table's API (table_web.py), and
-there only on its owner's table; /mcp, which reads `access` records only,
+so the one place that accepts it is the league's API (account_web.py's
+AccountWeb.caller), and there only for its owner; /mcp, which reads `access` records only,
 never sees it as valid. A program cannot make, read or revoke a token,
 reset the table or change its settings: those are the signed-in
 browser's.

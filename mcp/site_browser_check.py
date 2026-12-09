@@ -12,7 +12,7 @@ Chrome: $OBGL_BROWSER_CHROME, else Playwright's own.
 import os
 import sys
 
-NAV = ["Sessions", "Six-seat table", "Heads-up table"]
+NAV = ["Sessions", "Six-seat table", "Heads-up table", "Your bots"]  # signed in
 
 
 def header(page):
@@ -63,6 +63,31 @@ def header_keeps_focus(page):
   return got; }""")
 
 
+def copy_works(page, origin, button, code):
+    """A Copy button: it fills the clipboard and, with no clipboard, selects the text."""
+    text = page.locator(code).inner_text().strip()
+    page.context.grant_permissions(["clipboard-read", "clipboard-write"], origin=origin)
+    page.locator(button).click()
+    page.wait_for_function("b => document.querySelector(b + ' span').textContent === 'Copied'", arg=button, timeout=3000)
+    assert page.evaluate("() => navigator.clipboard.readText()") == text, "Copy did not put the text on the clipboard"
+    page.wait_for_function("b => document.querySelector(b + ' span').textContent === 'Copy'", arg=button, timeout=4000)
+    page.evaluate("() => Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true })")   # as on plain http
+    page.evaluate("() => getSelection().removeAllRanges()")
+    page.locator(button).click()
+    assert page.evaluate("() => getSelection().toString().trim()") == text, "with no clipboard, Copy did not select the text"
+    page.wait_for_function("b => document.querySelector(b + ' span').textContent === 'Copy'", arg=button, timeout=4000)
+    return text
+
+
+def downloaded_token(download):
+    """A token file from the page: obgl-token.txt, the token and a newline, nothing else."""
+    assert download.suggested_filename == "obgl-token.txt", download.suggested_filename
+    with open(download.path()) as f:
+        data = f.read()
+    assert data.startswith("obgl_pt_") and data.endswith("\n") and data.count("\n") == 1, repr(data[:12])
+    return data.strip()
+
+
 def main():
     from playwright.sync_api import sync_playwright
 
@@ -91,7 +116,7 @@ def main():
             got = header(page)
             want = {"first": True, "who": "alice", "latest": "/table/sessions/alices",
                     "nav": [["Sessions", "/table/sessions/", True], ["Six-seat table", "/table/ring/", False],
-                            ["Heads-up table", "/table/", False]]}
+                            ["Heads-up table", "/table/", False], ["Your bots", "/table/bots/", False]]}
             assert got == want, got
             # The league's mark, O13, served beside the header and drawn by it.
             mark = page.evaluate("""async () => { const m = getComputedStyle(document.querySelector('header.league-header .lg-mark'));
@@ -99,6 +124,66 @@ def main():
             assert mark == [True, 200, True], mark
             if shots:
                 page.screenshot(path=os.path.join(shots, "sessions-1280.png"))
+
+        @step("BOTS: Your bots, from the header: the program token made (a file for the agent, shown once, Copy), "
+              "regenerated and revoked; the ring table's Add AI help; the versions, or why there are none")
+        def _():
+            page.on("dialog", lambda d: d.accept())  # the page confirms a regenerate and a revoke
+            page.locator("header.league-header nav a[data-key=nav-bots]").click()
+            page.wait_for_url(base + "/table/bots/")
+            got = header(page)
+            assert got["first"] and got["who"] == "alice" and [n[0] for n in got["nav"] if n[2]] == ["Your bots"], got
+            page.wait_for_function("() => !document.getElementById('token-make-row').hidden", timeout=5000)
+            assert page.locator("#token-have").is_hidden(), "a token shown before one was made"
+            # The six-seat table is on here: a way for an agent to play beside the user with no token.
+            help_ = page.locator("#token-ring-help")
+            page.wait_for_function("() => !document.getElementById('token-ring-help').hidden", timeout=5000)
+            assert "Add AI help" in help_.inner_text() and help_.locator("a").get_attribute("href") == "/table/ring/"
+            # This server keeps no bot submissions: the list says so, as the API does.
+            page.wait_for_function("() => document.getElementById('versions-error').textContent !== ''", timeout=5000)
+            assert "not set up" in page.locator("#versions-error").inner_text()
+            page.locator("#token-label").fill("my bot")
+            with page.expect_download(timeout=5000) as dl:
+                page.locator("#token-label").press("Enter")
+            token = downloaded_token(dl.value)
+            page.wait_for_function("() => !document.getElementById('token-new').hidden", timeout=5000)
+            assert "workspace folder" in page.locator("#token-new").inner_text()
+            page.locator("#token-where summary").click()  # where the file went, per system, and a second download's name
+            where = page.locator("#token-where").inner_text()
+            assert "Windows:" in where and "macOS:" in where and "obgl-token (1).txt" in where, where
+            assert "/table/api/info" in page.locator("#token-check").inner_text()
+            page.wait_for_function("() => !document.getElementById('token-have').hidden && document.getElementById('token-name').textContent === 'my bot'",
+                                   timeout=5000)
+            assert page.locator("#token-make-row").is_hidden(), "Make a token is still offered with a token made"
+            page.locator("#token-show summary").click()  # the token as text, too: secondary
+            assert copy_works(page, base, "#token-copy", "#token-value") == token
+            if shots:
+                page.screenshot(path=os.path.join(shots, "bots-1280.png"), full_page=True)
+            with page.expect_download(timeout=5000) as dl:
+                page.locator("#token-regenerate").click()
+            new = downloaded_token(dl.value)
+            assert new != token and page.locator("#token-value").text_content().strip() == new
+            assert page.locator("#token-have").is_visible() and page.locator("#token-make-row").is_hidden()
+            page.locator("#token-revoke").click()
+            page.wait_for_function("() => !document.getElementById('token-make-row').hidden", timeout=5000)
+            assert page.locator("#token-have").is_hidden() and page.locator("#token-new").is_hidden()
+            assert page.locator("#token-error").inner_text() == "", page.locator("#token-error").inner_text()
+            # Where submissions are kept, each version is a row (the list as the API gives it).
+            listed = "**/table/api/bots"
+            page.route(listed, lambda route: route.fulfill(json={"open": "sub-2", "bots": [
+                {"name": "alpha", "version": 1, "created_at": 1765000000, "abi": 1},
+                {"name": "alpha", "version": 2, "created_at": 1765100000, "abi": 2},
+                {"name": "beta", "version": 1, "created_at": 1765200000}]}))
+            try:
+                page.reload()
+                page.wait_for_function("() => !document.getElementById('versions-list').hidden", timeout=5000)
+                rows = page.evaluate("() => [...document.querySelectorAll('#versions-list tbody tr')].map(r => [...r.children].map(c => c.textContent))")
+                assert [(r[0], r[1], r[3]) for r in rows] == [("alpha", "v1", "Heads-up tables"), ("alpha", "v2", "Six-seat and heads-up tables"),
+                                                             ("beta", "v1", "\u2014")], rows
+                assert page.locator("#versions-open").is_visible() and page.locator("#versions-none").is_hidden()
+            finally:
+                page.unroute(listed)
+            page.go_back()
 
         @step("ONE: one session's page has the same header")
         def _():
@@ -215,12 +300,15 @@ def main():
             focus = page.evaluate("() => document.activeElement.id")
             assert focus == "league-feedback-open", focus
 
-        @step("PHONE: at 390 wide the header's nav, Feedback and Sign out are wholly on screen; the balance goes, as the stats do")
+        @step("PHONE: at 390 wide the header's nav, Feedback and Sign out are wholly on screen; the balance goes, as the stats do, and Your bots")
         def _():
             page.set_viewport_size({"width": 390, "height": 844})
             page.wait_for_timeout(300)
             assert not page.locator("#league-credits").is_visible()
-            inside = page.evaluate("""() => [...document.querySelectorAll('header.league-header nav a, #league-feedback-open, #league-signout')].every(e => {
+            # Your bots is left out of a phone's nav (no room); every other link stays.
+            shown = page.evaluate("() => [...document.querySelectorAll('header.league-header nav a')].filter(a => a.getClientRects().length).map(a => a.textContent)")
+            assert shown == NAV[:-1], shown
+            inside = page.evaluate("""() => [...document.querySelectorAll('header.league-header nav a:not(.lg-wide), #league-feedback-open, #league-signout')].every(e => {
   const r = e.getBoundingClientRect(); return r.width > 0 && r.left >= 0 && r.right <= innerWidth && r.top >= 0; })""")
             assert inside, ("the header's nav, Feedback or Sign out is off a phone's screen", page.evaluate("""() => [...document.querySelectorAll('header.league-header nav a, #league-feedback-open, #league-signout')].map(e => { const r = e.getBoundingClientRect(); return [e.textContent, Math.round(r.left), Math.round(r.right), Math.round(r.top)]; }).concat([[innerWidth, document.querySelector('header.league-header').scrollWidth]])"""))
             if shots:

@@ -256,8 +256,8 @@ so they can watch it play in the browser.
 
 1. Before anything else, add `obgl-token.txt` to your workspace's
    `.gitignore`.
-2. Ask your user to sign in at https://obgl.truemirrorgames.com/table/, and
-   in the side panel, under **Programs**, make the token (one per account;
+2. Ask your user to sign in at https://obgl.truemirrorgames.com/table/bots/
+   and, on **Your bots**, make the token (one per account;
    Regenerate gives a new one and stops the old). The page downloads it as
    `obgl-token.txt`: have them save it in your workspace folder. Don't ask
    them to paste it into the chat, and never print, log or commit it.

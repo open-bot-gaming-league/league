@@ -1,5 +1,5 @@
-"""The bot submission routes, on the table's API beside the table's own
-(table_web.py): the same auth (a program token, or the signed-in page),
+"""The bot submission routes, on the league's API (account_web.py): the
+same auth as the rest of it (a program token, or the signed-in page),
 the same rate limit and error shape. bots.py has the rules; bot_files.py
 the storage and, for a local store, the upload routes.
 
@@ -51,7 +51,7 @@ from bots import Bots, FinalizeQueue, GoBotCheck, Limits, Refused
 from jobs import starter_from_env
 from oauth.store import AuthStore
 from ranked import RankedTables
-from table_web import TABLE_PATH, ApiError, TableWeb
+from account_web import TABLE_PATH, AccountWeb, ApiError
 
 
 def bots_from_env(env: Mapping[str, str], store: AuthStore, public_url: str,
@@ -88,7 +88,7 @@ def with_url(table: dict) -> dict:
     return table
 
 
-def register_bot_routes(server: MCPServer, web: TableWeb, bots: Bots | None, ranked: RankedTables | None = None) -> None:
+def register_bot_routes(server: MCPServer, web: AccountWeb, bots: Bots | None, ranked: RankedTables | None = None) -> None:
     def run(step):
         async def handler(request: Request, account: str, party) -> dict:  # noqa: ARG001
             if bots is None:

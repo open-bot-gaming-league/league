@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Your bots · OBGL</title>
+<link rel="stylesheet" href="/table/site/league.css">
+<script src="/table/site/league.js" data-here="bots" defer></script>
+<link rel="stylesheet" href="/table/bots/static/bots.css">
+</head>
+<body>
+<main class="content">
+  <h1>Your bots</h1>
+  <p class="sub">Your program token, and the bots you have submitted.</p>
+
+  <section class="panel" id="programs">
+    <h2>Program token</h2>
+    <p class="dim">Your program token lets a program of yours act as you here: your coding agent uses it to submit your bots, and a program of yours can play your tables with it. Making it downloads a file for your coding agent. You have one at a time. Anyone with it can act as you: keep it to yourself; revoke or regenerate it here.</p>
+    <p id="token-ring-help" hidden>To have your coding agent or chat AI play beside you first, open the <a href="/table/ring/">six-seat table</a> and press <b>Add AI help</b>: it gives you a link to paste to your agent, and needs no token.</p>
+    <div id="token-have" hidden>
+      <div><b id="token-name"></b> <span class="dim" id="token-when"></span></div>
+      <div class="row"><button id="token-regenerate">Regenerate</button><button id="token-revoke" class="link">Revoke</button></div>
+    </div>
+    <div class="row" id="token-make-row" hidden><input id="token-label" type="text" maxlength="40" placeholder="Name it: my bot" aria-label="Token name"><button id="token-make">Make a token</button></div>
+    <div id="token-new" hidden>
+      <div>Your token file, <b>obgl-token.txt</b>, is downloading. <b>Save it in your coding agent's workspace folder</b> (it may be in your Downloads folder). It is given <b>this once</b>; <a id="token-download" download="obgl-token.txt" href="#">download it again</a> before you leave this page if you need to.</div>
+      <details id="token-where"><summary>Can't find the file?</summary>
+        <ul>
+          <li><b>Windows:</b> open File Explorer, then Downloads (or press Ctrl+J in your browser and choose Show in folder). Drag the file into your agent's folder.</li>
+          <li><b>macOS:</b> open Finder, then Downloads (or press Option+Command+L in your browser). Drag the file into your agent's folder.</li>
+          <li id="token-dup">If an older <b>obgl-token.txt</b> was already in Downloads, this one arrives as <b>obgl-token (1).txt</b>: delete the old file and rename this one to <b>obgl-token.txt</b>. Only the newest token works.</li>
+          <li id="token-check">Then ask your agent: <i>"Can you reach the league with my token?"</i> It reads <code>/table/api/info</code> with the token, and the answer names your account.</li>
+        </ul>
+      </details>
+      <details id="token-show"><summary>Show the token instead</summary>
+        <div id="token-box"><code id="token-value"></code><button id="token-copy" type="button"><span>Copy</span></button></div>
+      </details>
+    </div>
+    <div id="token-error" role="alert"></div>
+  </section>
+
+  <section class="panel" id="versions">
+    <h2>Submitted versions</h2>
+    <p class="dim">Your coding agent submits a bot with the SDK's <code>bot submit</code> and your program token. Each one the league accepts is a new version, listed here.</p>
+    <table class="list" id="versions-list" hidden><thead><tr><th>Bot</th><th class="num">Version</th><th>Submitted</th><th>Plays at</th></tr></thead><tbody></tbody></table>
+    <p class="dim" id="versions-none" hidden>None yet.</p>
+    <p class="dim" id="versions-open" hidden>A submission is in progress: it is listed here once the league accepts it.</p>
+    <div id="versions-error" role="alert"></div>
+  </section>
+</main>
+<script src="/table/bots/static/bots.js"></script>
+</body>
+</html>
