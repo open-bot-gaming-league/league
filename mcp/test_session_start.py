@@ -335,6 +335,24 @@ async def test_the_browser_starts_a_session(start_site):
 
 
 @pytest.mark.asyncio
+async def test_a_start_that_fails_unexpectedly_does_not_say_try_again(start_site, monkeypatch):
+    """A failed POST may have queued the session before it failed: its 500
+    says to look at the sessions first, never to try again (a second
+    start would spend a second session's credits)."""
+    import session_start
+
+    async def fails(self, account, bot, version):
+        raise RuntimeError("after the queue")
+
+    monkeypatch.setattr(session_start.SessionStarter, "start", fails)
+    with start_site(Published()) as site:
+        async with site.browser(USER_A) as alice:
+            r = await alice.post("/table/sessions/api/new", json={"bot": "mybot"})
+            assert r.status_code == 500 and "look at your sessions" in r.json()["error"], r.text
+            assert "try again" not in r.json()["error"]
+
+
+@pytest.mark.asyncio
 async def test_the_agent_starts_a_session(start_site):
     pub = Published()
     with start_site(pub) as site:

@@ -25,6 +25,7 @@ An account's sessions are those whose plan names it as owner.
 from __future__ import annotations
 
 import inspect
+import logging
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
@@ -41,6 +42,8 @@ from account_web import _PAGE_HEADERS, BROWSER, TABLE_PATH, AccountWeb, ApiError
 SESSIONS_PATH = TABLE_PATH + "/sessions"
 STATIC = Path(__file__).parent / "sessions"
 FILES = ("sessions.js", "sessions.css")
+
+log = logging.getLogger("obgl.session_web")
 
 
 class SessionWeb:
@@ -137,6 +140,12 @@ class SessionWeb:
                 response = JSONResponse(result, headers=headers)
             except ApiError as e:
                 response = JSONResponse(e.body, status_code=e.status, headers={**headers, **e.headers})
+            except Exception:  # the traceback to the log; the page gets JSON it can say in words
+                log.exception("sessions api %s %s", request.method, request.url.path)
+                said = ("The league's server failed to read this. It is logged; try again in a minute."
+                        if request.method == "GET" else  # a write may have happened: no blind retry
+                        "The league's server failed on this. It is logged; look at your sessions before trying again.")
+                response = JSONResponse({"error": said}, status_code=500, headers=headers)
             return self.web._finish(response, fresh)
 
         return route

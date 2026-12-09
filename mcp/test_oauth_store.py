@@ -441,3 +441,80 @@ def test_firestore_store_across_event_loops(fs):
     bound to a closed loop."""
     asyncio.run(fs.put("pending", "r1", {"state": "s"}))
     assert asyncio.run(fs.get("pending", "r1")) == {"state": "s"}
+
+
+class _Snap:
+    exists, update_time = True, None
+
+    def get(self, field):
+        return '{"n": 1}'
+
+
+class _FlakyRef:
+    """A document whose reads answer UNAVAILABLE `fails` times, then read."""
+    path = "oauth_sessions/s-1"
+
+    def __init__(self, fails, error=None):
+        from google.api_core import exceptions
+
+        self.fails, self.reads = fails, 0
+        self.error = error or exceptions.ServiceUnavailable("Stream removed (recvmsg:Connection reset by peer (104))")
+
+    async def get(self, **kw):
+        self.reads += 1
+        self.kw = kw
+        if self.reads <= self.fails:
+            raise self.error
+        return _Snap()
+
+
+def _firestore_over(ref, monkeypatch):
+    import oauth.store as st
+
+    monkeypatch.setattr(st, "READ_PAUSE", 0)
+    s = object.__new__(FirestoreStore)
+    s._doc = lambda kind, key: ref
+    return s
+
+
+@pytest.mark.asyncio
+async def test_a_firestore_read_answered_unavailable_is_read_again(monkeypatch, caplog):
+    """A dropped channel (UNAVAILABLE) is read again, up to READ_TRIES in
+    all, and logged; the last one is raised; another error is not
+    retried. (No emulator needed: the document is a fake.)"""
+    import oauth.store as st
+    from google.api_core import exceptions
+
+    ref = _FlakyRef(st.READ_TRIES - 1)
+    assert await _firestore_over(ref, monkeypatch).get("sessions", "s-1") == {"n": 1}
+    assert ref.reads == st.READ_TRIES and "unavailable (try 1 of" in caplog.text
+    assert ref.kw == {"retry": None, "timeout": st.READ_TIMEOUT}  # this loop is the only retry
+    ref = _FlakyRef(st.READ_TRIES)
+    with pytest.raises(exceptions.ServiceUnavailable):
+        await _firestore_over(ref, monkeypatch).get("sessions", "s-1")
+    assert ref.reads == st.READ_TRIES
+    ref = _FlakyRef(1, exceptions.PermissionDenied("no"))
+    with pytest.raises(exceptions.PermissionDenied):
+        await _firestore_over(ref, monkeypatch).get("sessions", "s-1")
+    assert ref.reads == 1
+
+
+@pytest.mark.asyncio
+async def test_a_firestore_read_that_does_not_answer_ends_at_its_timeout(monkeypatch):
+    """A try that hangs (its stream never answers) ends at READ_TIMEOUT
+    with TimeoutError, not retried: a slow read is not a dropped channel."""
+    import oauth.store as st
+
+    class Hangs:
+        path, reads = "oauth_sessions/s-1", 0
+
+        async def get(self, **kw):
+            self.reads += 1
+            await asyncio.sleep(60)
+
+    monkeypatch.setattr(st, "READ_TIMEOUT", 0.05)
+    ref = Hangs()
+    t0 = asyncio.get_running_loop().time()
+    with pytest.raises(TimeoutError):
+        await _firestore_over(ref, monkeypatch).get("sessions", "s-1")
+    assert ref.reads == 1 and asyncio.get_running_loop().time() - t0 < 1

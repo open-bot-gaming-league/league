@@ -185,6 +185,18 @@ def main():
                 page.unroute(listed)
             page.go_back()
 
+        @step("ERROR: a plain-text 500 (a proxy's, or a server's that failed) is said in words with its status, not as a JSON parse error")
+        def _():
+            listed = "**/table/sessions/api/list"
+            page.route(listed, lambda route: route.fulfill(status=500, content_type="text/plain", body="Internal Server Error"))
+            try:
+                page.goto(base + "/table/sessions/")
+                page.wait_for_selector("p.error", timeout=10000)
+                said = page.text_content("p.error")
+            finally:
+                page.unroute(listed)
+            assert "HTTP 500" in said and "Try again" in said and "JSON" not in said and "token" not in said, said
+
         @step("ONE: one session's page has the same header")
         def _():
             page.goto(base + "/table/sessions/alices")

@@ -66,6 +66,7 @@ import asyncio
 import copy
 import datetime
 import json
+import logging
 import os
 import random
 import tempfile
@@ -88,6 +89,8 @@ KINDS = (
 
 Record = dict[str, Any]
 Key = tuple[str, str]  # (kind, key): one record
+
+log = logging.getLogger("obgl.store")
 
 
 class AuthStore(Protocol):
@@ -328,8 +331,30 @@ class FirestoreStore:
             return None
         return value
 
+    async def _read(self, ref):
+        """ref's snapshot, read again (READ_TRIES in all, a longer pause
+        each time) when Firestore answers UNAVAILABLE: a dropped channel
+        (an idle instance's connection reset) that the next read
+        reconnects. A read changes nothing, so it is safe to repeat; any
+        other error (a try past READ_TIMEOUT: TimeoutError), or the last
+        UNAVAILABLE, is raised. At most READ_TRIES x READ_TIMEOUT + the
+        pauses (0.6 s): 15.6 s."""
+        from google.api_core import exceptions
+
+        for attempt in range(1, READ_TRIES + 1):
+            try:
+                # This loop is the read's only retry (retry=None: the client's
+                # own default would retry for up to 300 s under it), and each
+                # try, the stream's answer included, has READ_TIMEOUT.
+                return await asyncio.wait_for(ref.get(retry=None, timeout=READ_TIMEOUT), READ_TIMEOUT)
+            except exceptions.ServiceUnavailable:
+                if attempt == READ_TRIES:
+                    raise
+                log.warning("firestore read of %s unavailable (try %d of %d); reading again", ref.path, attempt, READ_TRIES)
+                await asyncio.sleep(READ_PAUSE * attempt)
+
     async def get(self, kind: str, key: str) -> Record | None:
-        return self._live(await self._doc(kind, key).get())
+        return self._live(await self._read(self._doc(kind, key)))
 
     def _body(self, value: Record) -> dict[str, Any]:
         body: dict[str, Any] = {"record": json.dumps(value, separators=(",", ":"))}
@@ -350,7 +375,7 @@ class FirestoreStore:
         ref = self._doc(kind, key)
         client = self._db()
         while True:
-            snapshot = await ref.get()
+            snapshot = await self._read(ref)
             if not snapshot.exists:
                 return None
             try:
@@ -414,7 +439,7 @@ class FirestoreStore:
         ref = self._doc(kind, key)
         client = self._db()
         while True:
-            snapshot = await ref.get()
+            snapshot = await self._read(ref)
             value = change(self._live(snapshot))
             if value is None:
                 return None
@@ -432,6 +457,9 @@ class FirestoreStore:
             return value
 
 
+READ_TRIES = 3  # a read's tries when Firestore answers UNAVAILABLE (_read)
+READ_PAUSE = 0.2  # s: the pause before a read's second try; then twice that
+READ_TIMEOUT = 5.0  # s: one try of a read, its answer included (a read takes milliseconds)
 TRANSACT_ATTEMPTS = 20  # a Firestore transaction's tries under contention before it gives up (then transact() starts it over)
 TRANSACT_PAUSE = 0.02  # s: transact()'s first pause before starting over is at random up to this; the bound doubles
 TRANSACT_PAUSE_MAX = 1.0  # s: and its longest

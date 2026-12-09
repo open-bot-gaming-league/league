@@ -100,6 +100,24 @@ async def test_an_account_sees_its_own_sessions(sessions_site):
 
 
 @pytest.mark.asyncio
+async def test_a_failed_read_is_a_json_500_the_page_can_say(sessions_site, monkeypatch, caplog):
+    """Anything the reads raise (a store that is down) is logged with its
+    traceback and answered as JSON with an error in words, as every other
+    error is: never the plain-text 500 the page cannot parse."""
+    import session_web
+
+    def down(session):
+        raise RuntimeError("503 Stream removed")
+
+    monkeypatch.setattr(session_web, "run_log", down)
+    async with sessions_site.browser(USER_A) as alice:
+        r = await alice.get("/table/sessions/api/s/alices")
+        assert r.status_code == 500 and r.headers["cache-control"] == "no-store"
+        assert "try again" in r.json()["error"] and "503" not in r.text
+    assert "sessions api GET /table/sessions/api/s/alices" in caplog.text and "503 Stream removed" in caplog.text
+
+
+@pytest.mark.asyncio
 async def test_another_accounts_session_is_no_session(sessions_site):
     async with sessions_site.browser(USER_B) as bob:
         assert [s["id"] for s in (await bob.get("/table/sessions/api/list")).json()["sessions"]] == ["bobs"]

@@ -37,11 +37,20 @@
     return true;
   }
 
+  // An answer that is not JSON (a server or proxy error page) is said in
+  // words with its status, never as a JSON parse error.
   function get(path) {
     return fetch(API + path, { credentials: "same-origin" }).then(function (r) {
-      return r.json().then(function (body) {
-        if (r.status === 401 && body.signIn) { location.href = body.signIn; throw new Error("sign in"); }
-        if (!r.ok) { var e = new Error(body.error || r.statusText); e.status = r.status; throw e; }
+      return r.text().then(function (text) {
+        var body = null;
+        try { body = JSON.parse(text); } catch (_) { /* not JSON: said below */ }
+        if (r.status === 401 && body && body.signIn) { location.href = body.signIn; throw new Error("sign in"); }
+        if (!r.ok || body === null) {
+          var e = new Error(body && body.error ? body.error :
+            "The league's server could not answer (" + (r.ok ? "not JSON" : "HTTP " + r.status) + "). Try again in a minute.");
+          e.status = r.status;
+          throw e;
+        }
         return body;
       });
     });
