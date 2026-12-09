@@ -73,13 +73,13 @@ import (
 
 func main() {
 	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
-	if err := run(log); err != nil {
+	if err := run(log, time.Now()); err != nil {
 		log.Error("sessionjob", "err", err.Error())
 		os.Exit(1)
 	}
 }
 
-func run(log *slog.Logger) error {
+func run(log *slog.Logger, up time.Time) error {
 	env := func(k, def string) string {
 		if v := os.Getenv(k); v != "" {
 			return v
@@ -119,11 +119,11 @@ func run(log *slog.Logger) error {
 	defer stop()
 	ps := pubsub.New(project)
 	if isWave {
-		w.files, w.records, w.work, w.native, w.now, w.log = storage.New(), ps.Topic(records), work, native, time.Now, log
+		w.files, w.records, w.work, w.native, w.up, w.now, w.log = storage.New(), ps.Topic(records), work, native, up, time.Now, log
 		return w.play(ctx)
 	}
 	err = job(ctx, config{plans: ps.Subscription(plans), records: ps.Topic(records), files: storage.New(), work: work, native: native,
-		wait: wait, lease: lease, every: time.Duration(lease) * time.Second / 3, now: time.Now, log: log})
+		wait: wait, lease: lease, every: time.Duration(lease) * time.Second / 3, up: up, now: time.Now, log: log})
 	if errors.Is(err, errNoPlan) {
 		log.Info("no plan", "waited", wait.String())
 		return nil

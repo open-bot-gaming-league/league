@@ -24,7 +24,7 @@ def play(f: Field, true_rate: float, budget: float = ss.BUDGET_USD, lost: frozen
     assert first is not None
     launches.append(first)
     next_table = first.tables
-    now = 0.0
+    now, decisions = 0.0, []
     while True:
         now += every
         tables, first_hand = {}, None
@@ -36,13 +36,14 @@ def play(f: Field, true_rate: float, budget: float = ss.BUDGET_USD, lost: frozen
                 first_hand = up if first_hand is None else min(first_hand, up)
                 tables[n] = Table(hands=math.floor(true_rate * (now - up)), rate=true_rate, playing=True, heard=now)
         d = ss.step(Snapshot(now, first_hand, tuple(launches), tables), f, next_table, budget)
+        decisions.append(d)
         if d.launch is not None:
             assert list(d.launch.numbers())[0] == next_table
             launches.append(d.launch)
             next_table += d.launch.tables
         if d.stop is not None:
             return {"stop": d.stop, "played": now - first_hand if first_hand is not None else 0.0, "spent": d.spent,
-                    "hands": sum(t.hands for t in tables.values()), "launches": launches}
+                    "hands": sum(t.hands for t in tables.values()), "launches": launches, "decisions": decisions}
         assert now < 1000, "never stopped"
 
 
@@ -71,6 +72,24 @@ def test_a_field_slower_than_predicted_gets_a_second_wave_once_measured():
     second = r["launches"][1]
     assert second.at - ss.START_S >= ss.MEASURE_AFTER  # not before the rate was measured
     assert r["played"] <= ss.AIM + 10
+
+
+def test_each_decision_says_why_and_what_it_went_by():
+    """A field slower than predicted: starting until the first hand, on
+    course at the prediction until the rate is measured, then short at the
+    measured rate (the second wave), on course again, and the target."""
+    f = Field(ss.GIB // 2, 0, 48)
+    r = play(f, 18)
+    ds = r["decisions"]
+    whys = [d.why for i, d in enumerate(ds) if i == 0 or d.why != ds[i - 1].why]
+    assert whys == ["starting", "on_course", "short", "on_course", "target"]
+    assert all(d.played is None and d.rate is None for d in ds if d.why == "starting")
+    launched = [d for d in ds if d.launch is not None]
+    assert len(launched) == 1 and launched[0].why == "short" and launched[0].measured
+    assert launched[0].rate == 18 and launched[0].by_end < ss.HANDS_MIN
+    early = next(d for d in ds if d.why == "on_course")
+    assert early.rate == f.rate and not early.measured and early.by_end >= ss.HANDS_MIN
+    assert ds[-1].stop == "target" and ds[-1].hands >= ss.HANDS_MIN and ds[-1].played >= ss.WALL_MIN
 
 
 def test_a_second_wave_plays_at_least_its_billed_minute():
@@ -158,6 +177,7 @@ def test_a_lost_table_is_replaced_before_the_rate_is_measured():
     tables[0] = Table(hands=50, rate=25, playing=True, ended=True, heard=30.0)
     d = ss.step(Snapshot(40.0, 25.0, (first,), tables), f, first.tables)
     assert d.launch is not None and d.launch.tables == 1
+    assert d.why == "replacing" and not d.measured and d.rate == f.rate
 
 
 def test_ended_tables_leave_budget_for_their_replacement():

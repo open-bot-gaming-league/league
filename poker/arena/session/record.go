@@ -8,6 +8,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"time"
 )
 
 // Version is the version of every record and hand-log line a session
@@ -104,6 +105,27 @@ type Wall struct {
 	ElapsedMS int64   `json:"elapsed_ms"`           // the minute so far: since clock0, less replace_ms after it
 	Hz        float64 `json:"hz"`                   // hands a second since the latest record 5 s or more before
 	UpdatedAt string  `json:"updated_at,omitempty"` // when this record was made, RFC 3339
+	Times     Times   `json:"times"`
+}
+
+// Times is when each of a table's steps happened, RFC 3339; "" if it has
+// not yet, or its runner was not told (a caller that leaves Options' times
+// zero). Every record carries them all so far, so the newest has the
+// table's whole timeline. When its hand 1 ended is Wall.Clock0.
+type Times struct {
+	Up      string `json:"up,omitempty"`      // its task started (Options.Up)
+	Loading string `json:"loading,omitempty"` // its first record, loading, was made
+	Ready   string `json:"ready,omitempty"`   // its bots were fetched and loaded (Options.Ready)
+	Hand1   string `json:"hand1,omitempty"`   // its seats started: hand 1 is dealt
+	Ended   string `json:"ended,omitempty"`   // its last record was made
+}
+
+// stamp is t in RFC 3339 with its fraction, "" for the zero time.
+func stamp(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339Nano)
 }
 
 // EntryWall is a bot's numbers that depend on the machine, in milliseconds.

@@ -53,9 +53,19 @@ the session stops, "outgrown".
                                field, spent, stop, stop_at, memory: {
                                challenger, seat, bots, raised}, outgrown
                                (tables counted), launches: [
-                               {step, size, first, tables, per_task, at,
-                                deadline, timeout_s, execution, ended,
-                                raised}]}
+                               {step, wave, size, first, tables, per_task,
+                                at, deadline, timeout_s, execution, ended,
+                                raised}], trace: [{step, at, do, why,
+                                hands, played, rate, measured, by_end,
+                                spent, wave, tables, size, first, stop}],
+                               trace_dropped}
+
+A wave's number (wave) counts the session's waves from 1; step is the
+step that filed it, which counts every step. The trace (trace()) is
+each step's decision until the stop, bounded (TRACE_MAX); with each
+table's record's times (the runner's Wall.Times: its task up, loading,
+bots ready, hand 1, end) and its wave's at, it is the session's
+timeline (session_open.timeline).
     store "bot-peaks"         "<module sha>.<data sha, - if none>":
                               {peak_bytes, outgrowths, at}: numbers about a
                               module, no account's
@@ -64,7 +74,6 @@ the session stops, "outgrown".
 from __future__ import annotations
 
 import copy
-import datetime
 import json
 import logging
 import math
@@ -100,6 +109,7 @@ class RunBucket(Protocol):
 
 PEAKS = "bot-peaks"  # store kind: {peak_bytes, outgrowths, at} by bot (peak_key), max-only
 MEMORY = "memory_bytes"  # an Entrant's reservation in a plan as Go writes it (session.Entrant)
+TRACE_MAX = 200  # trace entries a session keeps (trace): its steps until its stop, one every STEP_EVERY or more
 RAISE = 1.1  # a bot that outgrew its reservation gets this much more than it was seen to use
 
 
@@ -204,18 +214,43 @@ def launch_dict(progress: Mapping[str, Any], l: ss.Launch, step: int, budget: fl
     deadline = _deadline(progress, l, budget)
     if deadline is None:
         return None
-    return {"step": step, "size": l.size.name, "first": l.first, "tables": l.tables, "per_task": l.per_task, "at": l.at,
+    return {"step": step, "wave": len(progress.get("launches", [])) + 1, "size": l.size.name, "first": l.first,
+            "tables": l.tables, "per_task": l.per_task, "at": l.at,
             "deadline": deadline, "timeout_s": int(deadline - l.at + DEADLINE_MARGIN), "execution": None, "ended": None,
             "raised": dict(progress.get("memory", {}).get("raised", {}))}
 
 
-def _time(s: str | None) -> float | None:
-    if not s:
-        return None
-    try:
-        return datetime.datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp()
-    except ValueError:
-        return None
+def _wave_of(w: Mapping[str, Any]) -> dict:
+    """A trace entry's account of the wave w filed."""
+    return {"wave": w["wave"], "tables": w["tables"], "size": w["size"], "first": w["first"]}
+
+
+def _seen(d: ss.Decision) -> dict:
+    """What the scheduler decided from (ss.Decision), for the trace."""
+    out = {"why": d.why, "hands": d.hands, "spent": round(d.spent, 6)}
+    if d.played is not None:
+        out["played"] = round(d.played, 1)
+    if d.rate is not None:
+        out.update(rate=round(d.rate, 2), measured=d.measured)
+    if d.by_end is not None:
+        out["by_end"] = int(d.by_end)
+    return out
+
+
+def trace(p: dict, entry: dict) -> None:
+    """Add a step's decision to the session's trace (progress "trace"), in
+    place: every step until the stop, so the trace says when each wave was
+    launched and why, the rate the scheduler went by and why it stopped.
+    At most TRACE_MAX entries: past them a step that only waited, or held
+    a wave back (which a session out of budget does every step), is
+    counted in trace_dropped, not kept; a launch or a stop always is."""
+    entry = {**entry, "at": round(entry["at"], 3)}
+    p.setdefault("trace", [])
+    p.setdefault("trace_dropped", 0)  # a session filed before the trace was kept has neither
+    if len(p["trace"]) >= TRACE_MAX and entry["do"] in ("wait", "held"):
+        p["trace_dropped"] += 1
+        return
+    p["trace"].append(entry)
 
 
 def snapshot(progress: Mapping[str, Any], docs: Mapping[int, Mapping[str, Any]], now: float) -> ss.Snapshot:
@@ -227,7 +262,7 @@ def snapshot(progress: Mapping[str, Any], docs: Mapping[int, Mapping[str, Any]],
         r = d.get("record")
         if r is None:
             continue
-        clock0 = _time(r.get("wall", {}).get("clock0"))
+        clock0 = session_open.epoch(r.get("wall", {}).get("clock0"))
         if clock0 is not None:
             firsts.append(clock0)
         tables[t] = ss.Table(hands=r.get("hands", 0), rate=float(r.get("wall", {}).get("hz", 0.0)),
@@ -261,6 +296,8 @@ class Runner:
         if w is None:
             return None
         p["launches"] = [w]
+        trace(p, {"step": 1, "at": now, "do": "launch", "why": "first", "hands": 0, "rate": f.rate, "measured": False,
+                  **_wave_of(w)})
         return p
 
     async def files(self, sid: str, request: bytes, secret: str) -> None:
@@ -284,17 +321,17 @@ class Runner:
             name = await anyio.to_thread.run_sync(self.waves.run, session_jobs.job_name(size), env, tasks, d["timeout_s"])
         except RunApiError as e:
             if e.refused:
-                log.error("session %s: wave %d (%d tables, %s) refused: %s", sid, d["step"], d["tables"], size.name, e)
+                log.error("session %s: wave %d (%d tables, %s) refused: %s", sid, d["wave"], d["tables"], size.name, e)
                 await self._wave(sid, d["step"], ended=self.clock())
                 return
             log.error("session %s: wave %d (%d tables, %s): its start may have run (%s); it ends at %.0f",
-                      sid, d["step"], d["tables"], size.name, e, latest_end(d))
+                      sid, d["wave"], d["tables"], size.name, e, latest_end(d))
             return
         except Exception:
             log.exception("session %s: wave %d (%d tables, %s): no answer from its start; it ends at %.0f",
-                          sid, d["step"], d["tables"], size.name, latest_end(d))
+                          sid, d["wave"], d["tables"], size.name, latest_end(d))
             return
-        log.info("session %s: wave %d, %d tables of %s in %d tasks: %s", sid, d["step"], d["tables"], size.name, tasks, name)
+        log.info("session %s: wave %d, %d tables of %s in %d tasks: %s", sid, d["wave"], d["tables"], size.name, tasks, name)
         if name is not None:
             await self._wave(sid, d["step"], execution=name)
 
@@ -348,21 +385,27 @@ class Runner:
                 if p["memory"]["challenger"] in full and not p.get("stop"):
                     p["stop"], p["stop_at"] = "outgrown", now
                     decided.append(("stop", "outgrown"))
+                    trace(p, {"step": p["step"] + 1, "at": now, "do": "stop", "why": "outgrown", "stop": "outgrown"})
             snap = snapshot(p, docs, now)
             p["first_hand"] = snap.first_hand
             if not p.get("stop"):
                 d = ss.step(snap, field_from(p["field"]), p["next_table"], self.budget)
                 p["spent"] = d.spent
                 w = None if d.launch is None else launch_dict(p, d.launch, p["step"] + 1, self.budget)
+                entry = {"step": p["step"] + 1, "at": now, "do": "wait", **_seen(d)}
                 if w is not None:
                     p["launches"].append(w)
                     p["next_table"] += d.launch.tables
                     decided.append(("launch", w))
+                    entry.update(do="launch", **_wave_of(w))
                 elif d.launch is not None:
                     decided.append(("held", d.launch.tables))
+                    entry.update(do="held", tables=d.launch.tables, size=d.launch.size.name)
                 if d.stop is not None:
                     p["stop"], p["stop_at"] = d.stop, now
                     decided.append(("stop", d.stop))
+                    entry.update(do="stop", stop=d.stop)
+                trace(p, entry)
             p["step"] += 1
             p["last_step_at"] = now
             return out
@@ -414,7 +457,7 @@ class Runner:
                 except Exception:
                     log.exception("session wave %s could not be read", w["execution"])
                 else:
-                    done = _time(ex.get("completionTime"))
+                    done = session_open.epoch(ex.get("completionTime"))
                     if done is not None:
                         out[w["step"]] = done
                     continue  # read, and not complete: running, however late

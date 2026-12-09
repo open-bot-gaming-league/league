@@ -39,6 +39,7 @@ result holds every record and chunk the session took.
 
 from __future__ import annotations
 
+import datetime
 import math
 from collections.abc import Iterable, Mapping
 from fractions import Fraction
@@ -121,6 +122,41 @@ def done(progress: Mapping[str, Any] | None, docs: Mapping[int, Mapping[str, Any
                 merged.append(t)
                 lost.append(t)
     return sorted(merged), sorted(lost)
+
+
+def epoch(s: str | None) -> float | None:
+    """An RFC 3339 time (a record's, Cloud Run's) in seconds since the
+    epoch, as the progress keeps its times; None if there is none."""
+    if not s:
+        return None
+    try:
+        return datetime.datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def timeline(progress: Mapping[str, Any] | None, docs: Mapping[int, Mapping[str, Any]]) -> list[dict]:
+    """Each table the session launched, in its wave's order, with when it
+    happened, in seconds since the epoch (None: not yet, or not known):
+    launched (its wave filed), up (its task started), loading (its first
+    record), ready (its bots fetched and loaded), hand1 (dealt), hand1_end
+    (the minute of play starts), ended (its last record); with its state,
+    stop reason and hands. A table no record of which came has only its
+    wave's."""
+    rows = []
+    for w in (progress or {}).get("launches", []):
+        for t in range(int(w["first"]), int(w["first"]) + int(w["tables"])):
+            rec = (docs.get(t) or {}).get("record") or {}
+            wall = rec.get("wall", {})
+            times = wall.get("times", {})
+            row = {"table": t, "wave": w.get("wave"), "execution": w.get("execution"), "launched": w["at"]}
+            for name in ("up", "loading", "ready", "hand1"):  # the runner's Wall.Times
+                row[name] = epoch(times.get(name))
+            row.update(hand1_end=epoch(wall.get("clock0")), ended=epoch(times.get("ended")), state=rec.get("state"),
+                       stop_reason=rec.get("stop_reason"), hands=rec.get("hands", 0))
+            rows.append(row)
+    return rows
+
 
 def merge(session_id: str, plan_sha: str, records: Iterable[Mapping[str, Any]]) -> dict:
     """The tables' last records merged, as the runner's session.Merge

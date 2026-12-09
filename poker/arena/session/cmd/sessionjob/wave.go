@@ -61,7 +61,8 @@ type wave struct {
 	deadline  time.Time
 	memory    map[string]uint64 // OBGL_SESSION_MEMORY: a bot's reservation raised since the plan, by name
 	work      string
-	native    string // OBGL_SESSION_NATIVE: the image's precompiled house modules ("": none)
+	native    string    // OBGL_SESSION_NATIVE: the image's precompiled house modules ("": none)
+	up        time.Time // when the task's process started
 	now       func() time.Time
 	log       *slog.Logger
 }
@@ -118,8 +119,9 @@ func (w wave) play(ctx context.Context) error {
 	}
 	// Each table's loading record before its bots come down, so the
 	// session hears of it while they do (the fetch takes tens of seconds).
+	loaded := w.now()
 	for _, t := range n {
-		if err := sink.Record(session.Loading(p, t, w.now())); err != nil {
+		if err := sink.Record(session.Loading(p, t, w.up, loaded)); err != nil {
 			return err
 		}
 	}
@@ -136,6 +138,10 @@ func (w wave) play(ctx context.Context) error {
 		log.Info("tables", "tables", n, "bots", len(need), "deadline", w.deadline.UTC().Format(time.RFC3339))
 		mods, fetched = fetch(ctx, fetcher{files: w.files, work: w.work, native: w.native, now: w.now, log: log}, req.Modules, req.Data, req.Native, need, p.Challenger.Name)
 	}
+	var ready time.Time // only once the bots are down and loaded: a stopped or failed fetch has none
+	if !stopped && fetched == nil {
+		ready = w.now()
+	}
 	seat := func(_ int, e session.Entrant) (sdk.Bot, error) {
 		if fetched != nil {
 			return nil, fetched
@@ -147,7 +153,8 @@ func (w wave) play(ctx context.Context) error {
 		return mods[e.Name].StartWithin(memory)
 	}
 	recs, err := session.RunTables(ctx, p, n, session.Options{Seat: seat, Sink: sink,
-		Stop: func() bool { return stopped || stop() }, Deadline: w.deadline, EndOnOutgrowth: true, Loaded: true})
+		Stop: func() bool { return stopped || stop() }, Deadline: w.deadline, EndOnOutgrowth: true,
+		Loaded: loaded, Up: w.up, Ready: ready})
 	for _, r := range recs {
 		log.Info("table", "table", r.Table, "hands", r.Hands, "stop", r.Stop, "seats_ms", r.Wall.LoadMS)
 	}

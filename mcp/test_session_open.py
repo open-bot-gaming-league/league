@@ -90,6 +90,45 @@ def tables_messages(execution="exec-1/0", size=7):
     return out
 
 
+RECORD_GO = Path(__file__).resolve().parent.parent / "poker" / "arena" / "session" / "record.go"
+
+
+def test_the_timeline_is_each_tables_times_beside_its_waves():
+    """Each table a wave launched, in wave order: the wave's launch, and
+    the times its newest record carries (the runner's Wall.Times and
+    clock0), in seconds; a table no record of which came has its wave's
+    only."""
+    def stamp(s):
+        return f"2026-12-09T12:00:{s:06.3f}Z"
+
+    t0 = so.epoch(stamp(0))
+    progress = {"launches": [{"wave": 1, "first": 0, "tables": 2, "at": t0, "execution": "e0"},
+                             {"wave": 2, "first": 2, "tables": 1, "at": t0 + 40, "execution": None}]}
+    times = {"up": stamp(8), "loading": stamp(8.5), "ready": stamp(20), "hand1": stamp(20.25)}
+    docs = {0: {"record": {"state": "done", "stop_reason": "stopped", "hands": 900,
+                           "wall": {"clock0": stamp(20.5), "times": {**times, "ended": stamp(59)}}}},
+            2: {"record": {"state": "loading", "hands": 0, "wall": {"times": {"up": stamp(47), "loading": stamp(47.5)}}}}}
+    rows = so.timeline(progress, docs)
+    assert [(r["table"], r["wave"]) for r in rows] == [(0, 1), (1, 1), (2, 2)]
+    a, b, c = rows
+    # Seconds from the launch: pytest.approx's relative tolerance on epoch
+    # seconds would be half an hour.
+    got = [a[k] - t0 for k in ("launched", "up", "loading", "ready", "hand1", "hand1_end", "ended")]
+    assert got == pytest.approx([0, 8, 8.5, 20, 20.25, 20.5, 59], abs=1e-3)
+    assert a["execution"] == "e0" and a["state"] == "done" and a["stop_reason"] == "stopped" and a["hands"] == 900
+    assert b["launched"] == t0 and all(b[k] is None for k in ("up", "loading", "ready", "hand1", "hand1_end", "ended", "state"))
+    assert c["up"] - t0 == pytest.approx(47, abs=1e-3) and c["ready"] is None and c["ended"] is None and c["state"] == "loading"
+    assert so.timeline(None, {}) == []
+
+
+def test_the_timeline_reads_the_runners_names():
+    """What timeline reads, by the names the runner writes them under."""
+    go = RECORD_GO.read_text()
+    assert '`json:"times"`' in go and '`json:"clock0,omitempty"`' in go
+    for name in ("up", "loading", "ready", "hand1", "ended"):
+        assert f'`json:"{name},omitempty"`' in go, name
+
+
 def test_an_open_sessions_tables_are_filed_each_in_its_own_document():
     w = Open()
     assert [w.send(m).status for m in tables_messages()] == ["filed"] * len(tables_messages())

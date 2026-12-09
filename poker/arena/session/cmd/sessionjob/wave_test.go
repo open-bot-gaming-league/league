@@ -134,6 +134,8 @@ func TestWaveNumbers(t *testing.T) {
 // come down, each once.
 func TestWavePlaysItsTablesUntilStopped(t *testing.T) {
 	p, b, pub, w := filed(t, 4, 5, 2, 1, time.Now().Add(2*time.Minute))
+	w.up = time.Now().Add(-3 * time.Second)
+	b.first = func() { time.Sleep(30 * time.Millisecond) } // the fetch takes a while: ready is its end
 	go func() {
 		for {
 			time.Sleep(50 * time.Millisecond)
@@ -158,6 +160,25 @@ func TestWavePlaysItsTablesUntilStopped(t *testing.T) {
 	for k, r := range last {
 		if r.Stop != "stopped" || r.Hands == 0 {
 			t.Fatalf("table %s: stop %q after %d hands", k, r.Stop, r.Hands)
+		}
+		// Its whole timeline: the task's start, its loading record, its
+		// bots ready, its hand 1 dealt, its end.
+		tm := r.Wall.Times
+		order := []string{tm.Up, tm.Loading, tm.Ready, tm.Hand1, tm.Ended}
+		if tm.Up != w.up.UTC().Format(time.RFC3339Nano) {
+			t.Fatalf("table %s: up %s, the task's %s", k, tm.Up, w.up)
+		}
+		loading, _ := time.Parse(time.RFC3339Nano, tm.Loading)
+		if ready, _ := time.Parse(time.RFC3339Nano, tm.Ready); ready.Sub(loading) < 30*time.Millisecond {
+			t.Fatalf("table %s: ready %s, before its fetch ended (loading %s)", k, tm.Ready, tm.Loading)
+		}
+		var was time.Time
+		for _, s := range order {
+			at, err := time.Parse(time.RFC3339Nano, s)
+			if err != nil || at.Before(was) {
+				t.Fatalf("table %s: times %+v (%v)", k, tm, err)
+			}
+			was = at
 		}
 	}
 	for _, m := range pub.msgs {
@@ -194,6 +215,7 @@ func TestWavePlaysItsTablesUntilStopped(t *testing.T) {
 // fetched, and the table's own records go on from seq 2, one each.
 func TestWaveFilesLoadingBeforeFetching(t *testing.T) {
 	_, b, pub, w := filed(t, 4, 5, 2, 1, time.Now().Add(2*time.Minute))
+	w.up = time.Now().Add(-time.Second)
 	fetchedAt := -1
 	b.first = func() {
 		pub.mu.Lock()
@@ -203,6 +225,12 @@ func TestWaveFilesLoadingBeforeFetching(t *testing.T) {
 	}
 	if err := w.play(context.Background()); err != nil {
 		t.Fatal(err)
+	}
+	// Stopped once its bots were down: ready, but no hand 1 dealt.
+	for k, r := range lastRecords(t, pub) {
+		if tm := r.Wall.Times; r.Hands != 0 || tm.Ready == "" || tm.Hand1 != "" || tm.Ended == "" {
+			t.Fatalf("table %s, stopped after its fetch: %d hands, times %+v", k, r.Hands, tm)
+		}
 	}
 	pub.mu.Lock()
 	defer pub.mu.Unlock()
@@ -214,6 +242,10 @@ func TestWaveFilesLoadingBeforeFetching(t *testing.T) {
 		var r session.TableRecord
 		if err := json.Unmarshal(pub.data[i], &r); err != nil {
 			t.Fatal(err)
+		}
+		if r.Seq == 1 && (r.Wall.Times.Up != w.up.UTC().Format(time.RFC3339Nano) || r.Wall.Times.Loading == "" ||
+			r.Wall.Times.Ready != "" || r.Wall.Times.Loading != r.Wall.UpdatedAt) {
+			t.Errorf("table %d's first record: times %+v, made %s", r.Table, r.Wall.Times, r.Wall.UpdatedAt)
 		}
 		if r.Seq == 1 && (r.State != "loading" || i >= fetchedAt) {
 			t.Errorf("table %d's first record: state %q, message %d, first fetch after message %d", r.Table, r.State, i, fetchedAt)
@@ -252,6 +284,9 @@ func TestWaveAlreadyStoppedFetchesNothingAndEndsItsTables(t *testing.T) {
 		if r.State != "done" || r.Stop != "stopped" || r.Hands != 0 {
 			t.Fatalf("table %s ended %q %q with %d hands", k, r.State, r.Stop, r.Hands)
 		}
+		if tm := r.Wall.Times; tm.Ready != "" || tm.Hand1 != "" || tm.Loading == "" || tm.Ended == "" {
+			t.Fatalf("table %s, no bots fetched: times %+v", k, tm)
+		}
 	}
 }
 
@@ -269,6 +304,9 @@ func TestWaveFetchFailureEndsItsTables(t *testing.T) {
 	for k, r := range last {
 		if r.State != "failed" {
 			t.Fatalf("table %s left %q", k, r.State)
+		}
+		if tm := r.Wall.Times; tm.Ready != "" || tm.Hand1 != "" || tm.Ended == "" {
+			t.Fatalf("table %s, its fetch failed: times %+v", k, tm)
 		}
 	}
 }

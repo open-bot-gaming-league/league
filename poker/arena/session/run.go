@@ -46,23 +46,27 @@ type Options struct {
 	// standing up for a replacement (Config.EndOnOutgrowth): the session
 	// replays the table with the seat's memory raised.
 	EndOnOutgrowth bool
-	// Loaded says a Loading record (seq 1) was already written for every
-	// table, so each table's own records go on from seq 2.
-	Loaded bool
+	// Loaded, if not zero, is when a Loading record (seq 1) was written
+	// for every table, so each table's own records go on from seq 2.
+	Loaded time.Time
+	// Up is when the caller's process started, and Ready when it had
+	// fetched and loaded the tables' bots: each record's Wall.Times says
+	// them (zero: not said).
+	Up, Ready time.Time
 }
 
 // Loading is table t's first record, state loading, as its runner writes
 // it before it seats anyone: for a caller to write before it fetches the
-// table's bots (then Options.Loaded), so the session hears of the table
-// while that runs.
-func Loading(p Plan, t int, now time.Time) TableRecord {
+// table's bots (then Options.Loaded, now), so the session hears of the
+// table while that runs. up is when the caller's process started (Options.Up).
+func Loading(p Plan, t int, up, now time.Time) TableRecord {
 	tp := DrawTable(p.Seed, t, len(p.Pool))
 	if p.Tables > 0 {
 		tp = p.Table[t]
 	}
 	return TableRecord{V: Version, Session: p.Session, Table: t, Seq: 1, PlanSHA: p.SHA(), Runner: league.RunnerVersion(),
 		Seed: tp.Seed, HandCap: p.HandCap, State: "loading", Entries: []EntryRecord{},
-		Wall: Wall{UpdatedAt: now.UTC().Format(time.RFC3339Nano)}}
+		Wall: Wall{UpdatedAt: stamp(now), Times: Times{Up: stamp(up), Loading: stamp(now)}}}
 }
 
 // StopEvery is how often Options.Stop is asked.
@@ -196,6 +200,7 @@ type runner struct {
 	paused   time.Duration // replacements' loads since clock0: not play
 	replaced time.Duration // every replacement's load
 	stop     string        // why Stop stopped the table
+	times    Times
 	written  time.Time
 	recent   []mark // hands and when, the last 5 s
 	err      error  // the sink's
@@ -216,7 +221,8 @@ func (r *runner) run() (TableRecord, error) {
 	}()
 	r.rec = TableRecord{V: Version, Session: r.p.Session, Table: r.tp.Table, PlanSHA: r.sha, Runner: league.RunnerVersion(),
 		Seed: r.tp.Seed, HandCap: r.p.HandCap, State: "loading", Entries: []EntryRecord{}}
-	if r.o.Loaded {
+	r.times = Times{Up: stamp(r.o.Up), Loading: stamp(r.o.Loaded), Ready: stamp(r.o.Ready)}
+	if !r.o.Loaded.IsZero() {
 		r.seq = 1 // Loading's, already written
 	} else {
 		r.write(false)
@@ -237,11 +243,12 @@ func (r *runner) run() (TableRecord, error) {
 		}
 		players[c] = b
 	}
-	r.loadMS = r.o.Clock.Now().Sub(start).Milliseconds()
+	seated := r.o.Clock.Now()
+	r.loadMS = seated.Sub(start).Milliseconds()
 	if stop := r.told(r.o.Clock.Now()); stop != "" { // stopped while it loaded: deal nothing
 		return r.end(stop)
 	}
-	r.rec.State = "hand1"
+	r.rec.State, r.times.Hand1 = "hand1", stamp(seated)
 	r.write(false)
 	hands := r.p.HandCap
 	if hands == 0 {
@@ -378,7 +385,13 @@ func (r *runner) write(last bool) {
 	now := r.o.Clock.Now()
 	r.seq++
 	r.rec.Seq = r.seq
-	r.rec.Wall = Wall{LoadMS: r.loadMS, ReplaceMS: r.replaced.Milliseconds(), UpdatedAt: now.UTC().Format(time.RFC3339Nano)}
+	if r.times.Loading == "" { // the first record is the loading one
+		r.times.Loading = stamp(now)
+	}
+	if last {
+		r.times.Ended = stamp(now)
+	}
+	r.rec.Wall = Wall{LoadMS: r.loadMS, ReplaceMS: r.replaced.Milliseconds(), UpdatedAt: stamp(now), Times: r.times}
 	if !r.clock0.IsZero() {
 		r.rec.Wall.Clock0 = r.clock0.UTC().Format(time.RFC3339Nano)
 		r.rec.Wall.ElapsedMS = r.playedFor(now).Milliseconds()

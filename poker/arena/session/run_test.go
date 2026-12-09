@@ -461,19 +461,85 @@ func TestLoadingIsTheRunnersFirstRecord(t *testing.T) {
 		if _, err := RunTables(context.Background(), p, []int{2}, o); err != nil {
 			t.Fatal(err)
 		}
-		own, made := s.records[2][0], Loading(p, 2, c.Now())
+		own, made := s.records[2][0], Loading(p, 2, time.Time{}, c.Now())
 		own.Wall, made.Wall = Wall{}, Wall{}
 		if !reflect.DeepEqual(own, made) {
 			t.Fatalf("runner's\n%+v\nLoading's\n%+v", own, made)
 		}
 		c, s = newClock(), newCalls(t)
-		o.Clock, o.Sink, o.Seat, o.Loaded, o.Deadline = c, s, seatTicking(c, time.Millisecond), true, c.Now().Add(5*time.Second)
+		o.Clock, o.Sink, o.Seat, o.Loaded, o.Deadline = c, s, seatTicking(c, time.Millisecond), c.Now(), c.Now().Add(5*time.Second)
 		if _, err := RunTables(context.Background(), p, []int{2}, o); err != nil {
 			t.Fatal(err)
 		}
 		for i, r := range s.records[2] {
 			if r.Seq != i+2 {
 				t.Fatalf("with Loaded, record %d has seq %d", i, r.Seq)
+			}
+		}
+	}
+}
+
+// Every record carries the table's times so far, each set once and never
+// changed: when its task started, its loading record, its bots ready (the
+// caller's), its hand 1 dealt and its end, in that order (none before the one
+// it follows); and its hand 1's end (clock0) after its deal. A caller that writes no Loading record has
+// the runner's first record as its loading time, and no times it was not
+// told.
+func TestEveryRecordCarriesTheTablesTimes(t *testing.T) {
+	at := func(s string) time.Time {
+		v, err := time.Parse(time.RFC3339Nano, s)
+		if err != nil {
+			t.Fatalf("time %q: %v", s, err)
+		}
+		return v
+	}
+	for _, told := range []bool{true, false} {
+		p, c, s := openPlan(t), newClock(), newCalls(t)
+		o := Options{Seat: seatTicking(c, 40*time.Millisecond), Sink: s, Clock: c, Deadline: c.Now().Add(20 * time.Second)}
+		up := c.Now()
+		if told {
+			c.add(2 * time.Second)
+			o.Up, o.Loaded = up, c.Now()
+			c.add(30 * time.Second)
+			o.Ready = c.Now()
+			o.Deadline = c.Now().Add(20 * time.Second)
+		}
+		if _, err := RunTables(context.Background(), p, []int{4}, o); err != nil {
+			t.Fatal(err)
+		}
+		recs := s.records[4]
+		var was Times
+		for i, r := range recs {
+			now := r.Wall.Times
+			for _, f := range [][2]string{{was.Up, now.Up}, {was.Loading, now.Loading}, {was.Ready, now.Ready}, {was.Hand1, now.Hand1}} {
+				if f[0] != "" && f[0] != f[1] {
+					t.Fatalf("told %v: record %d changed a time: %+v after %+v", told, r.Seq, now, was)
+				}
+			}
+			if (now.Ended != "") != (i == len(recs)-1) {
+				t.Fatalf("told %v: record %d (of %d) ended %q", told, r.Seq, len(recs), now.Ended)
+			}
+			was = now
+		}
+		first, last := recs[0].Wall.Times, recs[len(recs)-1]
+		if told {
+			if first.Up != stamp(up) || first.Loading != stamp(o.Loaded) || first.Ready != stamp(o.Ready) || first.Hand1 == "" {
+				t.Fatalf("told: first record's times %+v", first)
+			}
+		} else if first.Up != "" || first.Ready != "" || first.Loading != recs[0].Wall.UpdatedAt || first.Hand1 != "" {
+			t.Fatalf("not told: first record's times %+v (made %s)", first, recs[0].Wall.UpdatedAt)
+		}
+		lt := last.Wall.Times
+		if last.Hands == 0 || lt.Ended != last.Wall.UpdatedAt || last.Wall.Clock0 == "" {
+			t.Fatalf("told %v: last record %d hands, times %+v, clock0 %q", told, last.Hands, lt, last.Wall.Clock0)
+		}
+		order := []string{lt.Loading, lt.Hand1, last.Wall.Clock0, lt.Ended}
+		if told {
+			order = []string{lt.Up, lt.Loading, lt.Ready, lt.Hand1, last.Wall.Clock0, lt.Ended}
+		}
+		for i := 1; i < len(order); i++ {
+			if at(order[i-1]).After(at(order[i])) {
+				t.Fatalf("told %v: times out of order: %v", told, order)
 			}
 		}
 	}

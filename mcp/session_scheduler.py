@@ -150,9 +150,29 @@ Stop = Literal["target", "hands_max", "wall_max", "budget", "start_failed"]
 
 @dataclass(frozen=True)
 class Decision:
+    """What step decided, and what it decided from: why (a word, below),
+    the session's hands so far, its seconds of play since the first hand
+    (None before it), the rate a table it went by (measured: from the
+    tables' records, else the field's prediction), and the hands it
+    expected by the end it aims for (None if it got no further)."""
     launch: Launch | None = None
     stop: Stop | None = None
     spent: float = 0.0  # compute dollars spent so far
+    why: str = ""
+    hands: int = 0
+    played: float | None = None
+    rate: float | None = None
+    measured: bool = False
+    by_end: float | None = None
+
+
+# Decision.why, besides a stop's own reason (Stop):
+#   starting    nothing has played yet: the first wave is still starting
+#   on_course   the tables up and starting reach the target by the end
+#   too_late    short, but a table started now could not play its billed minute
+#   short       short: more tables (the launch; none if no room, the
+#               budget or no class holds them)
+#   replacing   short before the rate is measured: only lost tables are replaced
 
 
 def place(n: int, f: Field) -> tuple[SizeClass, int] | None:
@@ -189,52 +209,60 @@ def step(s: Snapshot, f: Field, next_table: int, budget: float = BUDGET_USD) -> 
     alive = _alive(s)
     hands = sum(t.hands for t in s.tables.values())
     played = 0.0 if s.first_hand is None else s.now - s.first_hand
+    seen = {"spent": spent, "hands": hands, "played": None if s.first_hand is None else played}
+
+    def stop(why: Stop) -> Decision:
+        return Decision(stop=why, why=why, **seen)
+
     if hands >= HANDS_MAX:
-        return Decision(stop="hands_max", spent=spent)
+        return stop("hands_max")
     if played >= WALL_MAX:
-        return Decision(stop="wall_max", spent=spent)
+        return stop("wall_max")
     # The target before the budget: a session that met its target on the
     # step its budget ran out got what it aimed for, and says so.
     if hands >= HANDS_MIN and played >= WALL_MIN:
-        return Decision(stop="target", spent=spent)
+        return stop("target")
     if stopping >= budget:
-        return Decision(stop="budget", spent=spent)
+        return stop("budget")
     if not alive:
         # Every table launched ended or never came up, and none is
         # coming: a session whose tables all fail to start would fail
         # the same way again, so it stops rather than relaunch.
         if s.first_hand is None:
-            return Decision(stop="start_failed", spent=spent)
+            return stop("start_failed")
     if s.first_hand is None:
-        return Decision(spent=spent)  # nothing has played yet: the first wave is still starting
+        return Decision(why="starting", **seen)
 
     playing = [t for left, t in alive if left is None]
     starting = [left for left, _ in alive if left is not None]
     measured = [t.rate for t in playing if t.rate > 0]
-    rate = sum(measured) / len(measured) if played >= MEASURE_AFTER and measured else f.rate
+    is_measured = played >= MEASURE_AFTER and bool(measured)
+    rate = sum(measured) / len(measured) if is_measured else f.rate
     # The latest the target can be reached: AIM, or later if a table
     # started now could not play its billed minute by then.
     end = min(max(AIM, played + START_S + BILLED_MIN), WALL_MAX)
     by_end = hands + rate * (len(playing) * (end - played) + sum(max(0.0, end - played - left) for left in starting))
+    seen.update(rate=rate, measured=is_measured, by_end=by_end)
     if by_end >= HANDS_MIN:
-        return Decision(spent=spent)
+        return Decision(why="on_course", **seen)
     play = end - played - START_S  # what a table started now plays by the end
     if play < BILLED_MIN:
-        return Decision(spent=spent)  # too late for a new table to use its billed minute
+        return Decision(why="too_late", **seen)
     room = TABLES_MAX - len(playing) - len(starting)
+    why = "short"
     if played < MEASURE_AFTER:
         # Before the rate is measured, only lost tables are replaced: a
         # shortfall at the predicted rate is the first wave's own, and
         # the measurement decides whether it was right.
         lost = sum(l.tables for l in s.launches) - len(alive)
-        n = min(lost, need(HANDS_MIN - by_end, rate, play), room)
+        n, why = min(lost, need(HANDS_MIN - by_end, rate, play), room), "replacing"
     else:
         n = min(need(HANDS_MIN - by_end, rate, play), room)
     if n < 1:
-        return Decision(spent=spent)
+        return Decision(why=why, **seen)
     left = budget - sum(l.cost(_until(s, l, s.now + (end - played) + STOP_AFTER)) for l in s.launches)
     launch = _launch(n, f, next_table, s.now, s.now + START_S + (end - played) + STOP_AFTER, left)
-    return Decision(launch=launch, spent=spent)
+    return Decision(launch=launch, why=why, **seen)
 
 
 def need(hands: float, rate: float, seconds: float) -> int:

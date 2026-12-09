@@ -51,6 +51,7 @@ type config struct {
 	wait    time.Duration // for a plan, before giving up with none
 	lease   int           // seconds of each lease on the plan
 	every   time.Duration // how often the lease is renewed
+	up      time.Time     // when the job's process started
 	now     func() time.Time
 	log     *slog.Logger
 }
@@ -191,12 +192,13 @@ func play(ctx context.Context, c config, m pubsub.Received) error {
 	if err != nil {
 		return err
 	}
+	ready := c.now()
 	sink, err := session.NewPubSub(ctx, c.records, pm.Secret, run)
 	if err != nil {
 		return err
 	}
 	seat := func(_ int, e session.Entrant) (sdk.Bot, error) { return mods[e.Name].StartWithin(e.Memory) }
-	recs, err := session.Run(ctx, p, session.Options{Seat: seat, Sink: sink})
+	recs, err := session.Run(ctx, p, session.Options{Seat: seat, Sink: sink, Up: c.up, Ready: ready})
 	if err != nil {
 		return err
 	}

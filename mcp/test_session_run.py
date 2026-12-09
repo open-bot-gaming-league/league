@@ -527,6 +527,76 @@ def test_the_step_files_the_first_hand_and_the_spend():
     assert p["first_hand"] == pytest.approx(clock.t - 5) and p["spent"] > 0
 
 
+def test_the_trace_says_each_steps_decision_and_numbers_the_waves(caplog):
+    """The trace: the first wave (wave 1, step 1), each step's wait while
+    the tables start, the second wave once the measured rate falls short,
+    numbered 2 whatever step filed it, and the stop; then nothing more. The
+    log names waves by that number."""
+    caplog.set_level("INFO", logger="obgl.sessions")
+    r, store, bucket, waves, clock = world(rate=1.0)
+    asyncio.run(r.launch(SID, progress(store)["launches"][0]))
+    n0 = progress(store)["next_table"]
+    t0 = clock.t
+    for _ in range(3):  # starting: nothing played yet
+        clock.t += sr.STEP_EVERY
+        loading(store, clock, range(n0))
+        asyncio.run(r.step(SID))
+    clock.t = t0 + ss.START_S + ss.MEASURE_AFTER + 1
+    report(store, clock, range(n0), hands=30, hz=1.0, first_hand=t0 + ss.START_S)
+    asyncio.run(r.step(SID))
+    asyncio.run(r.launch(SID, progress(store)["launches"][1]))
+    clock.t += sr.STEP_EVERY
+    report(store, clock, range(n0), hands=ss.HANDS_MIN, hz=1.0, first_hand=clock.t - ss.WALL_MIN - 1)
+    asyncio.run(r.step(SID))
+    p = progress(store)
+    tr = p["trace"]
+    assert [(e["step"], e["do"], e["why"]) for e in tr] == [
+        (1, "launch", "first"), (2, "wait", "starting"), (3, "wait", "starting"), (4, "wait", "starting"),
+        (5, "launch", "short"), (6, "stop", "target")]
+    assert tr[0]["wave"] == 1 and tr[0]["tables"] == n0 and tr[0]["rate"] == sr.PREDICTED_RATE and not tr[0]["measured"]
+    assert "played" not in tr[1] and tr[1]["hands"] == 0
+    second = p["launches"][1]
+    assert second["wave"] == 2 and second["step"] == 5 and tr[4]["wave"] == 2 and tr[4]["first"] == n0
+    assert tr[4]["measured"] and tr[4]["rate"] == 1.0 and tr[4]["by_end"] < ss.HANDS_MIN and tr[4]["played"] > 0
+    assert tr[5]["stop"] == "target" and tr[5]["hands"] == ss.HANDS_MIN * n0 and tr[5]["at"] == clock.t
+    assert p["trace_dropped"] == 0
+    clock.t += sr.STEP_EVERY
+    asyncio.run(r.step(SID))
+    assert len(progress(store)["trace"]) == 6  # stopped: no more decisions
+    said = [m.getMessage() for m in caplog.records if ": wave " in m.getMessage()]
+    assert any(f": wave 2, {second['tables']} tables" in m for m in said) and not any(": wave 5" in m for m in said)
+
+
+def test_the_trace_is_bounded_and_keeps_every_launch_and_stop():
+    """Past TRACE_MAX entries a step that only waited or held a wave back
+    is counted, not kept; a launch or stop is kept whatever the count. A session's progress with
+    a whole trace stays small (its size is measured here)."""
+    r, store, *_ = world()
+    p = progress(store)
+    full = {"step": 9, "at": 1_000_000.123, "do": "wait", "why": "on_course", "hands": 123456, "spent": 0.123456,
+            "played": 123.4, "rate": 123.45, "measured": True, "by_end": 123456}
+    for i in range(sr.TRACE_MAX + 50):
+        sr.trace(p, {**full, "step": i + 2})
+    sr.trace(p, {**full, "do": "held", "why": "short", "tables": 4, "size": "c2m4"})
+    sr.trace(p, {**full, "do": "launch", "why": "short", "wave": 9, "tables": 32, "size": "c8m32", "first": 999})
+    sr.trace(p, {**full, "do": "stop", "why": "budget", "stop": "budget"})
+    assert len(p["trace"]) == sr.TRACE_MAX + 2 and p["trace_dropped"] == 52
+    assert [e["do"] for e in p["trace"][-2:]] == ["launch", "stop"]
+    size = len(json.dumps(p))
+    assert size < 64 << 10, size  # a Firestore document holds 1 MiB
+
+
+def test_a_session_filed_before_the_trace_steps_on():
+    r, store, bucket, waves, clock = world()
+    p = progress(store)
+    del p["trace"], p["trace_dropped"]
+    asyncio.run(store.put(so.PROGRESS, SID, p))
+    clock.t += sr.STEP_EVERY
+    asyncio.run(r.step(SID))
+    p = progress(store)
+    assert p["step"] == 2 and [e["why"] for e in p["trace"]] == ["starting"]
+
+
 def test_a_closed_session_takes_no_more_steps():
     r, store, bucket, waves, clock = world()
     asyncio.run(store.put(so.PROGRESS, SID, {**progress(store), "closed": clock()}))
