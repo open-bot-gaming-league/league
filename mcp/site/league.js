@@ -36,7 +36,6 @@
   function num(x, d) { return Number(x).toLocaleString(undefined, { minimumFractionDigits: d || 0, maximumFractionDigits: d || 0 }); }
   function signed(x, d) { return (x >= 0 ? "+" : "\u2212") + num(Math.abs(x), d); }
   function cls(x) { return x >= 0 ? "lg-pos" : "lg-neg"; }
-  function playing(s) { return s.state === "running" || s.state === "ending"; }
 
   // wide: a link left out at a phone's width (league.css), where the nav has no room for it.
   function link(key, href, label, wide) {
@@ -51,12 +50,9 @@
     var recent = rows.filter(function (s) { return s.state === "done" && Date.parse(s.started) >= week; });
     var hands = recent.reduce(function (a, s) { return a + s.hands; }, 0);
     var net = recent.reduce(function (a, s) { return a + s.net_bb; }, 0);
-    var live = rows.filter(playing)[0];
-    var latest = live
-      ? '<a class="lg-live" data-key="latest" href="' + SESSIONS + "/" + encodeURIComponent(live.id) + '"><span class="lg-dot"></span>' +
-        num(live.hands) + " hands \u00B7 " + num(live.hz) + " Hz \u00B7 " + Math.round(100 * live.progress) + "%</a>"
-      : rows.length ? '<a data-key="latest" class="' + cls(rows[0].net_bb) + '" href="' + SESSIONS + "/" + encodeURIComponent(rows[0].id) + '">' +
-        signed(rows[0].net_bb) + " bb</a>" : "\u2014";
+    var last = rows.find(function (s) { return s.state === "done"; });
+    var latest = last ? '<a data-key="latest" class="' + cls(last.net_bb) + '" href="' + SESSIONS + "/" + encodeURIComponent(last.id) + '">' +
+      signed(last.net_bb) + " bb</a>" : "\u2014";
     return '<div class="lg-stat"><span class="lg-k">7-day bb/100</span><span class="lg-v">' +
       (hands ? '<span class="' + cls(net) + '">' + signed(net / hands * 100, 1) + "</span>" : "\u2014") + "</span></div>" +
       '<div class="lg-stat"><span class="lg-k">Latest session</span><span class="lg-v" id="league-latest">' + latest + "</span></div>";

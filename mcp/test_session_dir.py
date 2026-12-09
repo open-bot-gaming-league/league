@@ -109,6 +109,16 @@ def test_your_net_in_the_pots_you_played_together_is_part_of_your_net_against_it
     assert any(o["together"] for o in st["opponents"]) and any(o["together_net"] != o["challenger_net"] for o in st["opponents"])
 
 
+def test_a_waves_summary_counts_only_tables_that_played():
+    directory = SessionDir(FIXTURE)
+    s = directory.session("fixture-1")
+    s["plan"] = {**s["plan"], "tables": 0, "hand_cap": 0}
+    s["tables"] = [*s["tables"], {"table": 2, "hands": 0, "state": "loading"}]
+    row = session_dir.summary_row(s, [])
+    assert (row["tables"], row["hands"]) == (2, 80)
+    assert "tables started in waves" in run_log(s)[0]["text"]
+
+
 def test_a_session_still_playing(tmp_path):
     src = FIXTURE / "fixture-1"
     d = tmp_path / "live"

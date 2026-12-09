@@ -265,13 +265,33 @@ def test_a_directory_download_leaves_a_half_written_line(tmp_path):
     assert gzip.decompress(b"".join(SessionDir(d.parent).download("s-1"))) == want
 
 
-def test_a_failed_session_reads_as_unpublished_with_its_partial_boards(world):
+def test_a_given_up_session_has_a_terminal_state_and_keeps_its_partial_boards(world):
     store, blobs, d, cloud = world
     file_all(asyncio.run, store, blobs, d, last=False, playing=True)
     asyncio.run(session_worker.Validator(store, blobs).fail("s-1"))
-    assert cloud.session("s-1")["state"] == "unpublished"
+    session = cloud.session("s-1")
+    assert session["state"] == "failed" and session["result"] is None
+    assert cloud.summary("s-1")["state"] == "failed"
     st = cloud.stats("s-1")
     assert st["partial"] is True and st["hands"] == 80
+
+
+@pytest.mark.parametrize("age", [5, 60])
+def test_waves_with_no_records_yet_stay_running(age):
+    ix = {"plan": {"tables": 0, "hand_cap": 0}, "state": "queued", "updated": 100}
+    view = session_store._view("s-1", ix, 100 + age)
+    assert view["state"] == "running" and view["tables"] == [] and view["result"] is None
+
+
+def test_a_given_up_fixed_session_can_still_receive_its_same_attempt_result(world):
+    store, blobs, d, cloud = world
+    file_all(asyncio.run, store, blobs, d, last=False)
+    validator = session_worker.Validator(store, blobs)
+    assert call(validator.fail, "s-1") is True
+    assert cloud.session("s-1")["state"] == "failed"
+    assert call(validator.handle, *messages(d)[-1]).status == "filed"
+    session = cloud.session("s-1")
+    assert session["state"] == "done" and session["result"]["hands"] == 80
 
 
 class Flaky(Counting):

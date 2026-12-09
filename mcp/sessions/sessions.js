@@ -111,7 +111,7 @@
       '<td class="num ' + (s.bb_per_100 == null ? "" : cls(s.bb_per_100)) + '">' + (s.bb_per_100 == null ? "\u2014" : signed(s.bb_per_100, 1)) +
       (s.se_bb_per_100 != null ? ' <span class="note">\u00B1 ' + num(s.se_bb_per_100, 1) + "</span>" : "") + "</td>" +
       '<td class="num ' + cls(s.net_bb) + '">' + signed(s.net_bb, 1) + "</td>" +
-      "<td>" + (s.state === "unpublished" ? '<span class="chip failed">no result</span>' : s.state === "ending" ? '<span class="chip playing">finishing</span>' : live ? '<span class="chip playing">playing</span>' : "") + "</td>" +
+      "<td>" + (s.state === "failed" ? '<span class="chip failed">given up</span>' : s.state === "unpublished" ? '<span class="chip failed">no result</span>' : s.state === "ending" ? '<span class="chip playing">finishing</span>' : live ? '<span class="chip playing">playing</span>' : "") + "</td>" +
       "<td>" + sparkline(s.chips, 160, 30) + "</td></tr>";
   }
 
@@ -227,7 +227,11 @@
     function draw(list, one, st) {
       header(list);
       var s = one.session, plan = s.plan, res = s.result, live = playing(s);
-      var hands = s.tables.reduce(function (a, r) { return a + r.hands; }, 0);
+      var hands = res ? res.hands : s.tables.reduce(function (a, r) { return a + r.hands; }, 0);
+      var tables = plan.tables || s.tables.filter(function (r) { return r.hands > 0; }).length;
+      var tableText = tables ? " at " + num(tables) + (tables === 1 ? " table" : " tables") : " (no tables played)";
+      var handText = plan.tables && plan.hand_cap ? "up to " + num(plan.hand_cap) + " hands a table"
+        : num(hands) + (hands === 1 ? " hand played" : " hands played");
       var net = s.tables.reduce(function (a, r) { return a + r.chal.net; }, 0) / 100;
       var hz = s.tables.reduce(function (a, r) { return a + (r.wall ? r.wall.hz : 0); }, 0);
       var cards = res
@@ -235,22 +239,26 @@
             '</span> <span class="note">\u00B1 ' + num(res.se_bb_per_100, 1) + "</span>") +
           card("Net", '<span class="' + cls(res.net_bb) + '">' + signed(res.net_bb, 1) + " bb</span>") + card("Hz", num(res.hz)) +
           card("Stopped by", Object.keys(res.stops).map(function (k) { return esc(STOPS[k] || k) + " \u00D7 " + res.stops[k]; }).join(", "))
-        : card("Hands", num(hands) + ' <span class="note">' + Math.round(100 * s.progress) + "% done</span>") +
-          card("Net so far", '<span class="' + cls(net) + '">' + signed(net, 1) + " bb</span>") + card("Hz", num(hz));
+        : card("Hands", num(hands) + (live && plan.tables ? ' <span class="note">' + Math.round(100 * s.progress) + "% done</span>" : "")) +
+          card(live ? "Net so far" : "Net", '<span class="' + cls(net) + '">' + signed(net, 1) + " bb</span>") +
+          (live ? card("Hz", num(hz)) : card("Result", s.state === "failed" ? "Given up" : "Not published"));
       redraw(main,
         '<a class="back" data-key="back" href="' + BASE + '/">\u2190 Sessions</a>' +
-        "<h1>" + (live ? '<span class="dot"></span>' : "") + esc(plan.challenger.name) + " at " + plan.tables + " tables</h1>" +
-        '<p class="sub">' + esc(when(s.started)) + " \u00B7 up to " + num(plan.hand_cap) + " hands a table \u00B7 against " +
+        "<h1>" + (live ? '<span class="dot"></span>' : "") + esc(plan.challenger.name) + tableText + "</h1>" +
+        '<p class="sub">' + esc(when(s.started)) + " \u00B7 " + handText + " \u00B7 against " +
         esc(plan.pool.map(function (e) { return e.name; }).join(", ")) +
         (s.state === "unpublished" ? ' \u00B7 <span class="error">its tables stopped and no result was published</span>' : "") + "</p>" +
         '<div class="cards">' + cards + "</div>" +
         '<p class="note" id="download"><a data-key="download" href="' + BASE + "/api/s/" + encodeURIComponent(s.id) + '/hands.jsonl.gz" download>Download hand logs</a> · Hand logs are kept for 14 days; download them to keep them.' +
-        (st.partial ? " The live boards stop at the hands read so far; the whole boards come with the result." : "") + "</p>" +
+        (st.partial ? (s.state === "failed" ? " The boards cover the hand logs received before the session was given up."
+          : " The live boards stop at the hands read so far; the whole boards come with the result.") : "") + "</p>" +
         (live ? '<div class="panel"><h2>Tables</h2><div class="tgrid">' + s.tables.map(function (r, i) { return tableCard(r, s.table_progress[i]); }).join("") + "</div></div>" : "") +
         '<div class="panel"><h2>Your chips over hands</h2>' + (st.hands ? chart(st.chips) + '<p class="note">The bold line is your total at each table\u2019s hand 1, 2, 3\u2026; the faint lines are the tables, which ran at different speeds.</p>' : '<p class="empty">No hands yet.</p>') + "</div>" +
         (live ? "" : boards(s, st)) +
         logPanel(one.log, live));
-      return s.state;
+      // Only waves are sealed on failure; a fixed run can still publish its result.
+      if (s.state === "done" || (s.state === "failed" && !plan.tables)) return 0;
+      return live ? POLL_MS : LATE_MS;
     }
     function keep(fn) {  // a redraw keeps the run log as the reader left it; fn's result passes through
       var d = main.querySelector("details"), l = main.querySelector(".log");
@@ -262,7 +270,7 @@
     function tick() {
       Promise.all([get("/list"), get("/s/" + encodeURIComponent(id)), get("/s/" + encodeURIComponent(id) + "/stats")])
         .then(function (a) { return keep(function () { return draw(a[0], a[1], a[2]); }); })
-        .then(function (state) { if (state !== "done") setTimeout(tick, state === "unpublished" ? LATE_MS : POLL_MS); },
+        .then(function (delay) { if (delay) setTimeout(tick, delay); },
           function (e) { redraw(main, '<a class="back" data-key="back" href="' + BASE + '/">\u2190 Sessions</a><p class="error">' + esc(e.status === 404 ? "No such session." : e.message) + "</p>"); });
     }
     tick();

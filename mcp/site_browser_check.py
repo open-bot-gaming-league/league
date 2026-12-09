@@ -210,6 +210,75 @@ def main():
             if shots:
                 page.screenshot(path=os.path.join(shots, "session-boards-1280.png"), full_page=True)
 
+        @step("WAVES: actual tables and hands; a given-up session keeps its recorded hands and has no live cards")
+        def _():
+            one = "**/table/sessions/api/s/alices"
+            given_up = False
+
+            def waves(route):
+                body = route.fetch().json()
+                s = body["session"]
+                s["plan"].update(tables=0, hand_cap=0)
+                s["tables"].append({**s["tables"][0], "table": 7, "hands": 0, "state": "loading"})
+                if given_up:
+                    s.update(state="failed", result=None, progress=0)
+                route.fulfill(json=body)
+
+            page.route(one, waves)
+            try:
+                for given_up in (False, True):
+                    page.goto(base + "/table/sessions/alices")
+                    page.wait_for_selector("#content .cards")
+                    assert page.locator("#content h1").inner_text().endswith(" at 2 tables")
+                    assert "80 hands played" in page.locator("#content .sub").inner_text()
+                    assert "up to 0" not in page.locator("#content .sub").inner_text()
+                    cards = {c.locator(".k").text_content(): c.locator(".v").inner_text()
+                             for c in page.locator("#content .card").all()}
+                    assert cards["Hands"] == "80" and "Net" in cards and "Net so far" not in cards, cards
+                    if given_up:
+                        assert cards["Result"] == "Given up" and "Hz" not in cards, cards
+            finally:
+                page.unroute(one, waves)
+
+        @step("LATE RESULT: a given-up fixed session keeps its final layout and picks up a late result")
+        def _():
+            detail = page.context.new_page()
+            one = "**/table/sessions/api/s/alices"
+            published = False
+
+            def fixed(route):
+                body = route.fetch().json()
+                if not published:
+                    body["session"].update(state="failed", result=None, progress=0)
+                route.fulfill(json=body)
+
+            try:
+                detail.clock.install()
+                detail.route(one, fixed)
+                detail.goto(base + "/table/sessions/alices")
+                detail.get_by_text("Given up", exact=True).wait_for()
+                assert detail.get_by_text("Net so far", exact=True).count() == 0
+                published = True
+                detail.clock.fast_forward(15_000)
+                detail.locator("#content .cards").get_by_text("Stopped by", exact=True).wait_for(timeout=4000)
+                assert not detail.locator("#content .cards").get_by_text("Given up", exact=True).count()
+            finally:
+                detail.close()
+
+        @step("LATEST: only sessions with a result count, even when newer rows show a partial score")
+        def _():
+            got = page.evaluate("""() => {
+  const row = (id, state) => ({id, state, started: new Date().toISOString(), hands: 80, net_bb: 6, hz: 1, progress: 0});
+  const send = sessions => dispatchEvent(new CustomEvent('obgl:sessions', {detail: {sessions}}));
+  const latest = () => document.querySelector('#league-latest');
+  const noResult = [row('still-playing', 'running'), row('gave-up', 'failed'), row('not-published', 'unpublished')];
+  send([...noResult, row('with-result', 'done')]);
+  const href = latest().querySelector('a')?.getAttribute('href');
+  send(noResult);
+  return [href, latest().textContent];
+}""")
+            assert got == ["/table/sessions/with-result", "\u2014"], got
+
         def opponents_board(change):
             """The opponents board drawn from the session's stats as change() leaves them."""
             stats = "**/table/sessions/api/s/alices/stats"

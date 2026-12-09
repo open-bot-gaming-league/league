@@ -177,7 +177,8 @@ def summary_row(s: dict, chips: list) -> dict:
     hands = sum(r.get("hands", 0) for r in tables)
     net = sum(r.get("chal", {}).get("net", 0) for r in tables)
     row = {"id": s["id"], "state": s["state"], "started": s["started"],
-           "challenger": plan.get("challenger", {}).get("name"), "tables": plan.get("tables"),
+           "challenger": plan.get("challenger", {}).get("name"),
+           "tables": plan.get("tables") or sum(r.get("hands", 0) > 0 for r in tables),
            "hand_cap": plan.get("hand_cap"), "hands": hands, "net_bb": _bb(net),
            "hz": sum(r.get("wall", {}).get("hz", 0) for r in tables),
            "progress": s["progress"], "bb_per_100": None, "se_bb_per_100": None, "chips": chips}
@@ -215,8 +216,8 @@ def run_log(s: dict) -> list[dict]:
     def line(table: int | None, hand: int, text: str, field: str) -> None:
         lines.append({"table": table, "hand": hand, "text": text, "field": field})
 
-    line(None, 0, f"Plan: {plan['tables']} tables of up to {plan['hand_cap']} hands, "
-         f"{plan['challenger']['name']} against {len(plan.get('pool', []))} bots", "plan")
+    format_ = f"{plan['tables']} tables of up to {plan['hand_cap']} hands" if plan["tables"] else "tables started in waves"
+    line(None, 0, f"Plan: {format_}, {plan['challenger']['name']} against {len(plan.get('pool', []))} bots", "plan")
     for r in s["tables"]:
         t = r["table"]
         wall = r.get("wall", {})
@@ -507,7 +508,8 @@ def _state(plan: dict, tables: list[dict], result: dict | None, last_write: floa
     the last record: what stopped the run, the files do not say)."""
     if result is not None:
         return "done"
-    if len(tables) == plan.get("tables") and all(r["state"] in ("done", "failed") for r in tables):
+    n = plan.get("tables")
+    if n and len(tables) == n and all(r["state"] in ("done", "failed") for r in tables):
         return "ending" if now - last_write < ENDING_S else "unpublished"
     return "running"
 

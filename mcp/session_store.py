@@ -160,7 +160,7 @@ def _view(session_id: str, ix: dict, now: float) -> dict:
     plan = ix["plan"]
     tables = [r for _, r in sorted(ix.get("tables", {}).items(), key=lambda kv: int(kv[0])) if r.get("v") == VERSION]
     result = ix.get("result")
-    state = "unpublished" if ix.get("state") == "failed" and result is None else \
+    state = "failed" if ix.get("state") == "failed" and result is None else \
         _state(plan, tables, result, ix.get("updated", 0.0), now)  # failed: given up, no result will come
     started = datetime.datetime.fromtimestamp(ix.get("queued_at", 0), datetime.UTC).isoformat(timespec="seconds")
     return {"id": session_id, "plan": plan, "tables": tables, "result": result,
