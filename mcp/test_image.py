@@ -211,7 +211,7 @@ def test_image_py_refuses_a_run_form_it_does_not_know():
 
 
 def test_the_session_job_loads_the_session_pool_from_the_images_artifacts():
-    """OBGL_SESSION_NATIVE (sessionjob: session.LoadHouseParts) is the
+    """OBGL_SESSION_NATIVE (sessionjob: session.LoadTrusted) is the
     directory the image precompiles into, given whole (the job runs from
     anywhere), and every module of the session pool is precompiled there."""
     with open(DOCKERFILE, encoding="utf-8") as f:

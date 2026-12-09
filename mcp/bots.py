@@ -70,7 +70,7 @@ from typing import Protocol
 import anyio
 import anyio.to_thread
 
-from bot_files import BotFiles, Changed, bot_key, upload_key
+from bot_files import BotFiles, Changed, bot_key, native_key, upload_key
 from jobs import JobStarter, kick, taken
 from oauth.store import AuthStore, Key, Record
 
@@ -162,6 +162,18 @@ class GoBotCheck:
             raise RuntimeError(f"botcheck could not measure (exit {done.returncode}): {reason[-500:]}")
         return int(said.group(1)) if said.group(1) else said.group(2)
 
+    def precompile(self, wasm: bytes) -> bytes:
+        """The module's native artifact (botcheck -precompile), for a module
+        the check passes; RuntimeError if botcheck did not make one."""
+        with tempfile.TemporaryDirectory(prefix="obgl-native-") as folder:
+            out = os.path.join(folder, "bot.native")
+            done = subprocess.run([self.command, "-precompile", out, "-"], input=wasm, capture_output=True, timeout=self.timeout)
+            if done.returncode != 0 or not os.path.exists(out):
+                reason = done.stderr.decode(errors="replace").strip()
+                raise RuntimeError(f"botcheck -precompile failed (exit {done.returncode}): {reason[-500:]}")
+            with open(out, "rb") as f:
+                return f.read()
+
     def __call__(self, wasm: bytes) -> str | int | None:
         done = subprocess.run([self.command, "-"], input=wasm, capture_output=True, timeout=self.timeout)
         if done.returncode == 0:
@@ -171,6 +183,13 @@ class GoBotCheck:
         if done.returncode == 1 and reason:
             return reason
         raise RuntimeError(f"botcheck failed (exit {done.returncode}): {reason[-500:]}")
+
+
+def _native_key_lines(artifact: bytes) -> list[bytes]:
+    """What a native artifact is for (poker/arena/native.go's header, but
+    its machine code's sha256): its format, module, wasmtime and target."""
+    head = artifact[:1024].split(b"\n\n", 1)[0].split(b"\n")
+    return [line for line in head if not line.startswith(b"sha256 ")]
 
 
 def _settled(sub: dict) -> dict:
@@ -255,15 +274,19 @@ class FinalizeQueue:
 class Bots:
     def __init__(self, store: AuthStore, files: BotFiles, check: WasmCheck,
                  limits: Limits = Limits(), clock: Callable[[], float] = time.time,
-                 ranked: Ranked | None = None, queue: FinalizeQueue | None = None, measure: Measure | None = None) -> None:
+                 ranked: Ranked | None = None, queue: FinalizeQueue | None = None, measure: Measure | None = None,
+                 precompile: Callable[[bytes], bytes] | None = None) -> None:
         """ranked: files each version's ranked table in the transaction that
         files the version (ranked.py's RankedTables); None: versions get none.
         queue: where submissions wait to be checked (default: one in the
         store that starts no job: a runner in this process checks them).
         measure: how a checked module's memory is measured (GoBotCheck.measure);
-        None: versions are not measured."""
+        None: versions are not measured.
+        precompile: how a checked six-seat module is compiled to its native
+        artifact (GoBotCheck.precompile), kept at native_key for session
+        jobs; None: none is made, and sessions compile the coach's module."""
         self.store, self.files, self.wasm_check, self.limits, self.clock = store, files, check, limits, clock
-        self.measure = measure
+        self.measure, self.precompile = measure, precompile
         self.ranked = ranked
         self.queue = queue if queue is not None else FinalizeQueue(store, clock)
         self._locks: dict[str, anyio.Lock] = {}
@@ -463,6 +486,8 @@ class Bots:
         if "refused" in memory:
             await self.reject(sid, sub, memory["refused"])
             return
+        if abi == RING:
+            await anyio.to_thread.run_sync(lambda: self._native(account, sid, sub))
         keys = [("account-bots", account), ("bot-submissions", sid), FINALIZE_QUEUE]
         if self.ranked is not None:
             keys += self.ranked.filing(account, sid)
@@ -702,6 +727,32 @@ class Bots:
             return {"memory_bytes": why}
         log.info("submission %s: bot memory unmeasured: %s", sid, why)
         return {"memory_unmeasured": why}
+
+    def _native(self, account: str, sid: str, sub: dict) -> None:
+        """Compile a checked module to its native artifact and keep it at
+        native_key, beside the module: a session job then loads the coach's
+        bot from it rather than compiling it (several seconds on one vCPU).
+        Only the league writes there. An artifact already there is kept if
+        it is the one this checker makes (its header, the module's sha and
+        the wasmtime and target, says so), and replaced if not (made by an
+        older wasmtime): so resubmitting the same module after an upgrade
+        refreshes it. A module that cannot be made one is logged, and filed
+        all the same: its sessions compile it."""
+        if self.precompile is None:
+            return
+        sha = sub["wasm"]["sha256"]
+        key = native_key(account, sha)
+        try:
+            artifact = self.precompile(b"".join(self.files.read(bot_key(account, sha))))
+            if self.files.size(key) is not None:
+                if _native_key_lines(b"".join(self.files.read(key))) == _native_key_lines(artifact):
+                    return  # made when this module was checked before, by this wasmtime
+                log.info("submission %s: its native artifact was made by another wasmtime or for another target; made again", sid)
+                self.files.delete(key)
+            if self.files.create(key, artifact):
+                log.info("submission %s: native artifact made, %d KiB", sid, len(artifact) >> 10)
+        except Exception:
+            log.exception("submission %s: no native artifact was made; its sessions compile it", sid)
 
     async def _drop(self, sid: str, sub: dict | None, state: str) -> None:
         """End an open submission: its uploads removed, its record kept as `state`."""

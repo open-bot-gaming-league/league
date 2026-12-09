@@ -510,13 +510,26 @@ loads its pool in milliseconds; compiling the two modules at start took
 about 15 s of a cold start on one vCPU. The session job loads the same
 files (`OBGL_SESSION_NATIVE`, set in the image): a module it fetches whose
 sha has a file there (a house bot of the session pool) loads from it.
-Only the house modules load machine code this way; a coach's bot is
-always compiled from its wasm, even one byte for byte a house module. The ring table's log says, for
+A coach's bot never loads the image's files, even one byte for byte a
+house module. It loads from the machine code the league made of its own
+module when it checked it: the finalize step runs `botcheck -precompile`
+on every six-seat module it files, and keeps the result beside the module
+in the bots' bucket, as `bots/<account>/<sha256>.native`. No upload can
+write there. A session started for that version names the file in its plan
+message (`native`), and the job loads the coach's bot from it. A version
+whose module has no such file (filed before this, or the compile failed,
+which the finalize log says) is compiled from its wasm. After a wasmtime
+upgrade, a file made by the older wasmtime is not used (the bot compiles)
+until the module is submitted again, which makes it anew. Session jobs
+must be deployed before the service and the session worker: the messages
+those send carry a `native` field older jobs refuse. The ring table's log says, for
 each bot, `precompiled` or `compiled`; the session job's `bot` line says
-`precompiled`, with when the bot's fetch started, when its files were
+`precompiled` and `artifact` (`image`, `league` or `none`: which file it
+was given), with when the bot's fetch started, when its files were
 down and when it was loaded. `compiled` for a module that has a file there
-comes with a line saying why the file was not used (made by another
-wasmtime, or changed): the start is then that much slower, and nothing else
+comes with a line saying why the file was not used, with the file's
+header and this binary's wasmtime and target (made by another wasmtime or
+for another target, or changed): the start is then that much slower, and nothing else
 differs.
 Every hand is played inside the request that
 asks for it (`api/next`), so the table needs no CPU between requests. A seat gains 100 million fuel a decision, banked, with the

@@ -78,7 +78,8 @@ def bots_from_env(env: Mapping[str, str], store: AuthStore, public_url: str,
         limits = replace(limits, per_hour=int(env["OBGL_BOT_SUBMITS_PER_HOUR"]))
     queue = FinalizeQueue(store, starter=starter_from_env(env, "OBGL_FINALIZE_JOB"))
     check = GoBotCheck(command, house=env.get("OBGL_BOTCHECK_HOUSE", "").split(), native=env.get("OBGL_BOTCHECK_NATIVE", ""))
-    return Bots(store, files, check, limits, ranked=ranked, queue=queue, measure=check.measure if check.house else None)
+    return Bots(store, files, check, limits, ranked=ranked, queue=queue, measure=check.measure if check.house else None,
+                precompile=check.precompile)
 
 
 def with_url(table: dict) -> dict:

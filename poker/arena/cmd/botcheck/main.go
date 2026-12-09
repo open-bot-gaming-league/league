@@ -3,6 +3,7 @@
 // keeps it.
 //
 //	botcheck [-house Name=path@datadir ... [-native dir] [-data dir]] bot.wasm     (or - for standard input)
+//	botcheck -precompile out.native bot.wasm
 //
 // Exit 0: it can, and standard output says its ABI version in one line,
 // "abi 1" (a heads-up bot) or "abi 2" (one that plays at a ring table
@@ -22,6 +23,12 @@
 // on standard error. A fault (out of memory, a trap) is never a refusal.
 // Only a six-seat bot that is measured gets this check (not a heads-up
 // one, nor one whose data is not staged).
+//
+// With -precompile, a bot that can be submitted is also compiled to
+// machine code, and its native artifact (arena.Precompile) written to the
+// file given, so a session job can load it without compiling it (the
+// league stores it beside the module; the coach never supplies one). Exit
+// 2 if it cannot be written; the bot is not measured then.
 package main
 
 import (
@@ -30,7 +37,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 
+	"github.com/open-bot-gaming-league/league/poker/arena"
 	"github.com/open-bot-gaming-league/league/poker/arena/session"
 )
 
@@ -45,11 +54,12 @@ func main() {
 	flag.Var(&house, "house", "a house bot to measure against, Name=path.wasm@datadir (any number)")
 	native := flag.String("native", "", "the house bots' precompiled artifacts (the image's)")
 	data := flag.String("data", "", "the bot's data folder, to measure it with")
+	precompile := flag.String("precompile", "", "write the bot's native artifact to this file")
 	flag.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: botcheck [-house Name=path@datadir ... [-native dir] [-data dir]] bot.wasm | -")
+		fmt.Fprintln(os.Stderr, "usage: botcheck [-house Name=path@datadir ... [-native dir] [-data dir] | -precompile out.native] bot.wasm | -")
 	}
 	flag.Parse()
-	if flag.NArg() != 1 || (len(house) == 0 && (*native != "" || *data != "")) {
+	if flag.NArg() != 1 || (len(house) == 0 && (*native != "" || *data != "")) || (*precompile != "" && len(house) > 0) {
 		flag.Usage()
 		os.Exit(2)
 	}
@@ -68,6 +78,12 @@ func main() {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
+	}
+	if *precompile != "" {
+		if err := writeNative(*precompile, wasm); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
 	}
 	if len(house) == 0 {
 		fmt.Printf("abi %d\n", v)
@@ -98,4 +114,25 @@ func main() {
 		os.Exit(2)
 	}
 	fmt.Printf("abi %d\n%s\n", v, line)
+}
+
+// writeNative writes wasm's native artifact to path, whole or not at all.
+func writeNative(path string, wasm []byte) error {
+	a, err := arena.Precompile(wasm)
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".native-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(a); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }

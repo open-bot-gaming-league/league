@@ -2,7 +2,8 @@
 Bots.finalize queues the submission; Bots.check does the work), done by a
 runner apart from the server's requests. Every file of the submission is
 read back and its size and sha256 compared with what was declared, the
-module goes through the wasm check, and then the version is filed and its
+module goes through the wasm check (a six-seat module is also compiled to
+machine code, kept beside it for session jobs), and then the version is filed and its
 ranked table queued (ranked.py), or the submission is rejected. The coach's
 program asks after it (GET .../submissions/<id>) until it is one or the
 other.

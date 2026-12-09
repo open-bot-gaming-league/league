@@ -27,6 +27,7 @@ type planMessage struct {
 	Secret  string                       `json:"secret"`
 	Modules map[string]string            `json:"modules"` // module sha -> gs://bucket/object
 	Data    map[string]map[string]string `json:"data"`    // data sha -> its files, path -> gs://bucket/object
+	Native  map[string]string            `json:"native"`  // the challenger's module sha -> its artifact, made by the league (none: compiled)
 }
 
 // plans is the subscription a job takes its plan from.
@@ -185,7 +186,7 @@ func play(ctx context.Context, c config, m pubsub.Received) error {
 	run := session.Execution{Attempt: max(1, m.DeliveryAttempt), Started: c.now()}
 	log := c.log.With("session", p.Session, "attempt", run.Attempt)
 	log.Info("plan", "plan_sha", p.SHA(), "tables", p.Tables, "hand_cap", p.HandCap)
-	mods, err := fetch(ctx, fetcher{files: c.files, work: c.work, native: c.native, now: c.now, log: log}, pm.Modules, pm.Data,
+	mods, err := fetch(ctx, fetcher{files: c.files, work: c.work, native: c.native, now: c.now, log: log}, pm.Modules, pm.Data, pm.Native,
 		append([]session.Entrant{p.Challenger}, p.Pool...), p.Challenger.Name)
 	if err != nil {
 		return err
@@ -220,21 +221,26 @@ func play(ctx context.Context, c config, m pubsub.Received) error {
 type fetcher struct {
 	files  files
 	work   string
-	native string // OBGL_SESSION_NATIVE: the image's artifacts (session.LoadHouseParts); "" compiles every module
+	native string // OBGL_SESSION_NATIVE: the image's artifacts (session.LoadTrusted); "" compiles every house module
 	now    func() time.Time
 	log    *slog.Logger
 }
 
 // fetch brings each entrant's module and data into work, each sha once,
 // from where modules and data say they are, and loads them; a module or
-// data whose sha is not the entrant's is refused. A module the image
-// precompiled (one with its artifact in c.native) loads from that, any
-// other is compiled. The coach's bot (the entrant named coach) is always
-// compiled from its wasm, even byte for byte a house module. Each bot's
-// times are logged: when its fetch started, when its files were down,
-// when it was loaded.
+// data whose sha is not the entrant's is refused. A house module the
+// image precompiled (one with its artifact in c.native) loads from that,
+// any other is compiled. The coach's bot (the entrant named coach) never
+// loads the image's artifacts: it loads from the artifact the league made
+// of its module when it checked it, if native gives one for its module
+// sha, at its module's place with ".native" added (bot_files.native_key),
+// and is compiled from its wasm if not, or if that artifact does not
+// come down or is not for this module, this wasmtime and this target
+// (the stale artifact's header is logged). Each bot's times are logged:
+// when its fetch started, when its files were down, when it was loaded,
+// and which artifact it was given ("image", "league" or "none").
 func fetch(ctx context.Context, c fetcher, modules map[string]string, data map[string]map[string]string,
-	entrants []session.Entrant, coach string) (map[string]*session.Module, error) {
+	native map[string]string, entrants []session.Entrant, coach string) (map[string]*session.Module, error) {
 	mods := map[string]*session.Module{}
 	start := c.now()
 	for _, e := range entrants {
@@ -254,11 +260,27 @@ func fetch(ctx context.Context, c fetcher, modules map[string]string, data map[s
 				}
 			}
 		}
+		artifacts, from := "", "none"
+		switch {
+		case e.Name != coach && c.native != "":
+			artifacts, from = c.native, "image"
+		case e.Name == coach && native[e.Module] != "" && native[e.Module] != modules[e.Module]+".native":
+			c.log.Warn("the coach's artifact is not beside its module, so the bot is compiled", "name", e.Name, "module", e.Module,
+				"artifact", native[e.Module])
+		case e.Name == coach && native[e.Module] != "":
+			// Its own directory: a coach's files never land in it, nor the image's artifacts.
+			to := filepath.Join(c.work, "coach-native", e.Module+".native")
+			if err := download(ctx, c, native[e.Module], to); err != nil {
+				c.log.Warn("the league's artifact did not come down, so the bot is compiled", "name", e.Name, "module", e.Module, "err", err.Error())
+			} else {
+				artifacts, from = filepath.Dir(to), "league"
+			}
+		}
 		down := c.now()
 		var m *session.Module
 		var err error
-		if c.native != "" && e.Name != coach {
-			m, err = session.LoadHouseParts(e.Name, wasm, dir, c.native)
+		if artifacts != "" {
+			m, err = session.LoadTrusted(e.Name, wasm, dir, artifacts)
 		} else {
 			m, err = session.Load(e.Name, wasm, dir)
 		}
@@ -270,7 +292,7 @@ func fetch(ctx context.Context, c fetcher, modules map[string]string, data map[s
 				e.Name, m.Module, m.Data, e.Module, e.Data)
 		}
 		loaded := c.now()
-		c.log.Info("bot", "name", e.Name, "module", e.Module, "precompiled", m.Precompiled,
+		c.log.Info("bot", "name", e.Name, "module", e.Module, "artifact", from, "precompiled", m.Precompiled,
 			"fetch_start", stamp(began), "fetched", stamp(down), "loaded", stamp(loaded),
 			"fetch_ms", down.Sub(began).Milliseconds(), "load_ms", loaded.Sub(down).Milliseconds())
 		mods[e.Name] = m

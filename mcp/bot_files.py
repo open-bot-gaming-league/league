@@ -4,6 +4,8 @@ submitted what, which versions exist) are bots.py's, in the auth store.
 
     uploads/<account>/<submission>/<sha256>   a file as uploaded, not yet checked
     bots/<account>/<sha256>                   a file checked against its sha256: what bots run
+    bots/<account>/<sha256>.native            the module's machine code, compiled by the league
+                                              when it checked it (native_key; never uploaded)
 
 A file is uploaded to its upload key and moved to its bot key only once
 the server has read it back and its size and sha256 are what was
@@ -11,6 +13,12 @@ declared, so nothing under bots/ is unchecked. Content-addressed per
 account: a coach's next version reuses the data the last one uploaded,
 and no account can name another's files. Uploads are kept apart under
 one prefix so a bucket lifecycle rule can drop abandoned ones.
+
+A module's native artifact (poker/arena/native.go) is made by the league's
+own checker (botcheck -precompile) and written by the server; a session
+job loads it as the coach's bot without compiling. Its machine code is run
+as it is, so no coach may ever write one: uploads go only to upload keys,
+and are moved only to bot keys, whose last part is hex, never ".native".
 
 Uploads never pass through the server's request handling in production:
 a 16 GB data file cannot (Cloud Run caps an HTTP/1 request at 32 MiB, see
@@ -71,6 +79,12 @@ def bot_key(account: str, sha256: str) -> str:
     return f"bots/{_part('account', account, _ACCOUNT)}/{_part('sha256', sha256, _HEX)}"
 
 
+def native_key(account: str, sha256: str) -> str:
+    """Where the league keeps the native artifact it made of the module
+    bot_key(account, sha256) holds: beside it."""
+    return bot_key(account, sha256) + ".native"
+
+
 class Changed(Exception):
     """A file is not the generation it was asked for: written again since it was looked at."""
 
@@ -104,6 +118,11 @@ class BotFiles(Protocol):
 
     def delete(self, key: str) -> None:
         """Remove the file at key, and any upload in progress to it; no error if there is none."""
+        ...
+
+    def create(self, key: str, data: bytes) -> bool:
+        """Write data, whole, as the file at key if there is none there:
+        False (and nothing written) if there is one."""
         ...
 
 
@@ -168,6 +187,21 @@ class LocalFiles:
                 raise Changed(src)
             os.replace(self._path(src), target)
         self._prune(os.path.dirname(self._path(src)))
+
+    def create(self, key: str, data: bytes) -> bool:
+        path = self._path(key)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".create-")
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+            try:
+                os.link(tmp, path)  # fails if there is a file at key: never replaces it
+            except FileExistsError:
+                return False
+            return True
+        finally:
+            os.unlink(tmp)
 
     def delete(self, key: str) -> None:
         path = self._path(key)

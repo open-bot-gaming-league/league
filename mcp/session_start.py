@@ -41,17 +41,22 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+import logging
 import os
 import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from bot_files import bot_key
+import anyio.to_thread
+
+from bot_files import bot_key, native_key
 from bots import HEADS_UP, HEADS_UP_NOTE, RING, Bots
 import session_run
 from session_queue import QueueError, Seat, SessionQueue, data_sha
 
 HOUSE = "house/"  # the house bots' files in the bots' bucket, by sha256
+
+log = logging.getLogger("obgl.session_start")
 
 
 def _sha_file(path: Path) -> str:
@@ -128,9 +133,19 @@ class SessionStarter:
         # Its memory as measured when it was checked (bots.Bots._memory), from
         # which the session reserves its seats' memory; a version never
         # measured has the whole seat limit (session.ChallengerReserve).
-        challenger = Seat(label, entry["wasm"]["sha256"], url(entry["wasm"]["sha256"]),
+        module = entry["wasm"]["sha256"]
+        # The artifact the league compiled of the module when it checked it
+        # (bots.Bots._native), if there is one: the job loads the bot from it.
+        native = native_key(account, module)
+        try:
+            made = await anyio.to_thread.run_sync(lambda: self.bots.files.size(native)) is not None
+        except Exception:  # only a faster start is lost: the job compiles it
+            log.warning("%s: whether its native artifact is there could not be read; queued without it", label, exc_info=True)
+            made = False
+        challenger = Seat(label, module, url(module),
                           data_sha(files) if files else "", {f["path"]: url(f["sha256"]) for f in files},
-                          sum(f["size"] for f in files), int(entry.get("memory_bytes", 0)))
+                          sum(f["size"] for f in files), int(entry.get("memory_bytes", 0)),
+                          f"gs://{self.bucket}/{native}" if made else "")
         challenger, *pool = [await self._peaked(s) for s in [challenger, *self.pool]]
         index = await self.queue.add(account, challenger, pool)
         return {"session": index["plan"]["session"], "state": index["state"], "tables": index["plan"]["tables"]}

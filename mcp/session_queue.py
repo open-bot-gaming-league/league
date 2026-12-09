@@ -27,7 +27,12 @@ of the session job (jobs.py). The plan message is one JSON object,
 
     {"v": 1, "plan": <the plan>, "secret": "<64 hex>",
      "modules": {"<module sha>": "gs://..."},
-     "data": {"<data sha>": {"<path in the data folder>": "gs://..."}}}
+     "data": {"<data sha>": {"<path in the data folder>": "gs://..."}},
+     "native": {"<the challenger's module sha>": "gs://..."}}
+
+(native: where the league keeps the artifact it compiled of the
+challenger's module when it checked it, if it made one; the job loads the
+challenger's bot from that rather than compiling it.)
 
 with the attributes session and plan_sha. The job pulls it, checks the
 plan's sha against plan_sha and each file it fetches against its sha,
@@ -113,7 +118,9 @@ class Seat:
     where the job fetches it, its data's sha (DataSHA), files and size, if
     it has data (each file's path in its data folder -> where the job
     fetches it), and the most memory it has been seen to use (0: never
-    measured), from which a defender's reservation is made."""
+    measured), from which a defender's reservation is made; and, for the
+    challenger only, where the league keeps the native artifact it compiled
+    of its module (bot_files.native_key; "": none, it is compiled)."""
 
     name: str
     module_sha: str
@@ -122,6 +129,7 @@ class Seat:
     data_files: Mapping[str, str] = field(default_factory=dict)
     data_bytes: int = 0
     peak_bytes: int = 0
+    native_url: str = ""
 
     def entrant(self) -> dict:
         e = {"name": self.name, "module_sha": self.module_sha, "peak_bytes": self.peak_bytes}
@@ -267,6 +275,9 @@ class SessionQueue:
         if not owner:
             raise QueueError("a session needs its owner's account")
         modules, data = _locations([*pool, challenger])  # a sha the house has: fetched from the house's copy
+        if any(s.native_url for s in pool) or (challenger.native_url and not GS.fullmatch(challenger.native_url)):
+            raise QueueError("only the challenger's module has an artifact of the league's, at a gs:// path")
+        native = {challenger.module_sha: challenger.native_url} if challenger.native_url else {}
         request = {"session": sid, "owner": owner, "tables": tables, "memory_bytes": self.memory, "hands": hands, "seed": str(seed),
                    "challenger": challenger.entrant(), "pool": [s.entrant() for s in pool]}
         if self.runner is not None:  # an open plan: the scheduler decides its tables (session_run.py)
@@ -308,9 +319,9 @@ class SessionQueue:
 
         await self.store.transact(keys, file)
         if self.runner is not None:
-            await self._begin(sid, owner, plan, plan_sha, secret, modules, data, progress)
+            await self._begin(sid, owner, plan, plan_sha, secret, modules, data, native, progress)
             return index
-        message = json.dumps({"v": 1, "plan": plan, "secret": secret, "modules": modules, "data": data},
+        message = json.dumps({"v": 1, "plan": plan, "secret": secret, "modules": modules, "data": data, "native": native},
                              separators=(",", ":")).encode()
         try:
             mid = await anyio.to_thread.run_sync(self.publisher.publish, message, {"session": sid, "plan_sha": plan_sha})
@@ -350,13 +361,13 @@ class SessionQueue:
         await self.store.transact([(SESSIONS, sid), (credits.KIND, owner)], unqueue)
 
     async def _begin(self, sid: str, owner: str, plan: dict, plan_sha: str, secret: str, modules: dict, data: dict,
-                     progress: dict) -> None:
+                     native: dict, progress: dict) -> None:
         """An open session filed: its run request and secret in the run
         bucket, then its first wave started. If the files can't be
         written, it is given up and its price given back, and this raises;
         a first wave that does not start is the scheduler's to see (the
         session stops as start_failed, and its price is given back)."""
-        request = json.dumps({"v": 1, "plan": plan, "plan_sha": plan_sha, "modules": modules, "data": data},
+        request = json.dumps({"v": 1, "plan": plan, "plan_sha": plan_sha, "modules": modules, "data": data, "native": native},
                              separators=(",", ":")).encode()
         try:
             await self.runner.files(sid, request, secret)

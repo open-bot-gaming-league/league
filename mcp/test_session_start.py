@@ -6,6 +6,7 @@ sessionplan. The route's Pub/Sub case runs against an emulator
 """
 
 import base64
+import dataclasses
 import json
 import os
 import sys
@@ -17,7 +18,7 @@ import httpx2
 import pytest
 
 import oauth_testing as ot
-from bot_files import LocalFiles
+from bot_files import LocalFiles, native_key
 from bots import Bots, Limits
 from conftest import USER_A, USER_B, Wiring, _site
 from oauth.store import MemoryStore
@@ -112,6 +113,50 @@ async def test_a_six_seat_bot_is_queued_as_the_bots_bucket_keeps_it(sessionplan,
     assert sorted(files) == sorted(DATA) and all(u.startswith(f"gs://tmg-bots/bots/{ME}/") for u in files.values())
     assert {e["name"] for e in msg["plan"]["pool"]} == {"Badger", "Jaguar", "Plain"}
     assert (await store.get("sessions", started["session"]))["owner"] == ME
+    assert msg["native"] == {}  # no artifact made of its module: the job compiles it
+
+
+@pytest.mark.asyncio
+async def test_the_challengers_artifact_is_given_when_the_league_made_one(sessionplan, pool_file, tmp_path):
+    """A version whose module the league compiled when it checked it has
+    its artifact's place in the plan message, under its module's sha; the
+    house bots have none there (the image has theirs)."""
+    store, pub = MemoryStore(), Published()
+    bots = _bots(store, tmp_path, 2)
+    bots.precompile = lambda wasm: b"native " + wasm
+    await submit(bots, ME, data=DATA)
+    await _starter(sessionplan, store, bots, pool_file(), pub).start(ME, "mybot")
+    msg = json.loads(pub.messages[0][0])
+    sha = msg["plan"]["challenger"]["module_sha"]
+    assert msg["native"] == {sha: f"gs://tmg-bots/{native_key(ME, sha)}"}
+
+
+@pytest.mark.asyncio
+async def test_a_failed_look_for_the_artifact_queues_the_session_without_it(sessionplan, pool_file, tmp_path, caplog):
+    """The artifact only makes the start faster: if whether it is there
+    cannot be read, the session is queued without it (the job compiles the
+    bot), and that is logged."""
+    store, pub = MemoryStore(), Published()
+    bots = _bots(store, tmp_path, 2)
+    bots.precompile = lambda wasm: b"native " + wasm
+    await submit(bots, ME, data=DATA)
+    size = bots.files.size
+    bots.files.size = lambda key: (_ for _ in ()).throw(OSError("storage said 503")) if key.endswith(".native") else size(key)
+    started = await _starter(sessionplan, store, bots, pool_file(), pub).start(ME, "mybot")
+    assert started["state"] == "queued" and json.loads(pub.messages[0][0])["native"] == {}
+    assert any("could not be read; queued without it" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_only_the_challenger_has_an_artifact_of_the_leagues(sessionplan, pool_file, tmp_path):
+    store = MemoryStore()
+    pool = load_pool(pool_file(), "tmg-bots")
+    me = dataclasses.replace(pool[0], name="mine", native_url="gs://tmg-bots/bots/x/y.native")
+    q = SessionQueue(store, GoPlanner(sessionplan), Published(), memory=8 << 30)
+    with pytest.raises(QueueError, match="only the challenger"):
+        await q.add(ME, pool[1], [me, *pool[2:]])
+    with pytest.raises(QueueError, match="only the challenger"):
+        await q.add(ME, dataclasses.replace(me, native_url="https://elsewhere/y.native"), pool[1:])
 
 
 @pytest.mark.asyncio

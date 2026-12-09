@@ -39,19 +39,21 @@ type cached struct {
 	precompiled bool
 }
 
-// get is the module with sha, loaded from wasm (and native, its artifact,
-// if it has one) if it is the first; a module that fails to compile is not
-// kept, so it fails again. An artifact that cannot be used is logged, with
-// why, and the module is compiled instead. A module loaded with an
-// artifact is kept apart from one loaded from its wasm alone, so a load
-// with no artifact (Load: a coach's module) never gets a program an
-// artifact made, whatever loaded the same sha first.
-func (c *programCache) get(name, sha string, wasm, native []byte) (cached, error) {
+// get is the module with sha, loaded from wasm (and native, its artifact
+// from the directory from, if it has one) if it is the first; a module
+// that fails to compile is not kept, so it fails again. An artifact that
+// cannot be used is logged, with why, and the module is compiled instead.
+// A module is kept apart by where its artifact came from: one loaded from
+// its wasm alone (Load) never gets a program an artifact made, and one
+// loaded from the image's artifacts never gets one from the league's
+// artifact of a coach's module, nor the other way, whatever loaded the
+// same sha first.
+func (c *programCache) get(name, sha string, wasm, native []byte, from string) (cached, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	key := sha
 	if native != nil {
-		key += " native"
+		key += " native " + from
 	}
 	if p, ok := c.by[key]; ok {
 		return p, nil
@@ -90,14 +92,15 @@ func LoadHouse(spec, nativeDir string) (*Module, error) {
 	return loadSpec(spec, nativeDir)
 }
 
-// LoadHouseParts is LoadHouse's bot given in parts, as Load takes them.
-// Any module may be given: only one whose sha has an artifact in
-// nativeDir loads from it, and nativeDir is the image's, so a coach's
-// module loads from the image's own artifact only when it is, byte for
-// byte, a module the image compiled.
-func LoadHouseParts(name, path, dataDir, nativeDir string) (*Module, error) {
+// LoadTrusted is LoadHouse's bot given in parts, as Load takes them: a
+// module whose sha has an artifact in nativeDir loads from it, any other
+// is compiled. nativeDir must hold only artifacts the league compiled
+// itself: the image's, or one a session job downloaded from where the
+// league keeps the artifact it made of a coach's module when it checked
+// it. Never a file a coach's upload can reach.
+func LoadTrusted(name, path, dataDir, nativeDir string) (*Module, error) {
 	if nativeDir == "" {
-		return nil, fmt.Errorf("session: LoadHouseParts with no directory of artifacts")
+		return nil, fmt.Errorf("session: LoadTrusted with no directory of artifacts")
 	}
 	return load(name, path, dataDir, nativeDir)
 }
@@ -136,7 +139,7 @@ func load(name, path, dataDir, nativeDir string) (*Module, error) {
 			return nil, fmt.Errorf("session: %s: %w", name, err)
 		}
 	}
-	c, err := compiled.get(name, m.Module, wasm, native)
+	c, err := compiled.get(name, m.Module, wasm, native, nativeDir)
 	if err != nil {
 		return nil, fmt.Errorf("session: %s: %w", name, err)
 	}

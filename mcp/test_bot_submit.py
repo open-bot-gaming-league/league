@@ -58,6 +58,15 @@ def test_botcheck_says_the_abi_version(tools, wasm):
     assert GoBotCheck(tools["botcheck"])(wasm) == 1
 
 
+def test_botcheck_precompiles_a_bot_it_passes(tools, wasm):
+    """botcheck -precompile makes the module's native artifact (its header
+    names the module's sha256); for a module the check refuses, none."""
+    native = GoBotCheck(tools["botcheck"]).precompile(wasm)
+    assert native.startswith(f"obgl-native 1\nmodule {hashlib.sha256(wasm).hexdigest()}\nwasmtime ".encode())
+    with pytest.raises(RuntimeError, match=r"botcheck -precompile failed \(exit 1\): the module does not export "):
+        GoBotCheck(tools["botcheck"]).precompile(EMPTY)
+
+
 def test_botcheck_measures_a_ring_bot_against_the_house_bots(tools, wasm, tmp_path):
     """With house bots, botcheck measures a six-seat bot's memory at a table
     against them, with its data (here the rules engine with an animal's,

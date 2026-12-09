@@ -14,7 +14,7 @@ import anyio
 import anyio.to_thread
 import pytest
 
-from bot_files import UPLOAD_PATH, LocalFiles, bot_key
+from bot_files import UPLOAD_PATH, LocalFiles, bot_key, native_key, upload_key
 from bot_web import bots_from_env
 import bots as bots_module
 from bots import BUSY_CHECKING, DAY, HOUR, Bots, Limits, Refused
@@ -463,3 +463,55 @@ async def test_a_file_written_again_while_it_is_checked_is_not_kept(tmp_path):
     assert e.value.problems == ["a file was uploaded again while the league checked it: submit the bot again"]
     assert files.size(bot_key(ALICE, entry(b"the data")["sha256"])) is None
     assert (await bots.list(ALICE))["bots"] == []
+
+
+@pytest.mark.asyncio
+async def test_a_six_seat_version_gets_the_leagues_native_artifact_beside_its_module(tmp_path, caplog):
+    """A checked six-seat module is compiled to its native artifact, kept
+    at native_key beside it; a heads-up one gets none; a module the compile
+    fails for is filed all the same, with no artifact, and that is logged.
+    An artifact already there is kept when it is this checker's (its key
+    lines match), and replaced when an older wasmtime made it."""
+    caplog.set_level("INFO", logger="obgl.bots")
+    made, wasmtime = [], [b"v51"]
+
+    def precompile(wasm):
+        made.append(wasm)
+        return b"obgl-native 1\nmodule m\nwasmtime " + wasmtime[0] + b"\ntarget x86\nsha256 " + str(len(made)).encode() + b"\n\n" + wasm
+
+    files = LocalFiles(str(tmp_path / "bots"), "http://league.test")
+    bots = Bots(MemoryStore(), files, lambda wasm: 2, Limits(per_hour=0), precompile=precompile)
+    key = native_key(ALICE, hashlib.sha256(WASM).hexdigest())
+    await submit(bots, ALICE)
+    first = b"".join(files.read(key))
+    assert first.startswith(b"obgl-native 1\nmodule m\nwasmtime v51") and len(made) == 1
+    await submit(bots, ALICE, name="again")  # the same module, the same wasmtime: kept as it was
+    assert len(made) == 2 and b"".join(files.read(key)) == first
+    wasmtime[0] = b"v52"  # an upgrade: the same module resubmitted gets this wasmtime's artifact
+    await submit(bots, ALICE, name="upgraded")
+    assert b"wasmtime v52" in b"".join(files.read(key))
+    assert any("made by another wasmtime" in r.getMessage() for r in caplog.records)
+    assert not files.create(key, b"other")  # create never writes over one
+
+    bots.wasm_check = lambda wasm: 1  # heads-up: no session seats it
+    await submit(bots, BOB)
+    assert files.size(native_key(BOB, hashlib.sha256(WASM).hexdigest())) is None and len(made) == 3
+
+    bots.wasm_check = lambda wasm: 2
+    bots.precompile = lambda wasm: (_ for _ in ()).throw(RuntimeError("botcheck -precompile failed (exit 2)"))
+    other = WASM + b"\0\x01\x00"  # a custom section: another module
+    assert (await submit(bots, BOB, wasm=other, name="broken"))["state"] == "finalized"
+    assert files.size(native_key(BOB, hashlib.sha256(other).hexdigest())) is None
+    assert any("no native artifact was made" in r.getMessage() for r in caplog.records)
+
+
+def test_no_upload_can_be_kept_as_a_native_artifact():
+    """A coach's file is uploaded to an upload key and kept at a bot key,
+    and neither can name a native artifact's key, whatever sha is declared."""
+    sha = "ab" * 32
+    assert native_key(ALICE, sha) == bot_key(ALICE, sha) + ".native"
+    for bad in (sha + ".native", sha + "/x.native", "../" + sha):
+        with pytest.raises(ValueError):
+            bot_key(ALICE, bad)
+        with pytest.raises(ValueError):
+            upload_key(ALICE, "1234", bad)

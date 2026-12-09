@@ -46,6 +46,12 @@ class FakeBlob:
         self.bucket.put(self.name, self.bucket.objects[source.name])
         return None, 0, 0
 
+    def upload_from_string(self, data, content_type=None, if_generation_match=None):
+        self.bucket.calls.append(("upload", self.name, content_type, if_generation_match))
+        if if_generation_match == 0 and self.name in self.bucket.objects:
+            raise PreconditionFailed("an object is there")
+        self.bucket.put(self.name, data)
+
     def delete(self, if_generation_match=None):
         if self.name not in self.bucket.objects:
             raise NotFound("no such object")
@@ -112,3 +118,11 @@ def test_a_pinned_generation_reads_and_promotes_those_bytes_only():
     assert kept not in bucket.objects and bucket.objects[up] == b"swapped"
     files.promote(up, kept, files.stat(up)[1])
     assert bucket.objects == {kept: b"swapped"}
+
+
+def test_create_writes_only_where_no_object_is():
+    """create (a native artifact) is one create-only upload: it never writes over an object."""
+    files = GcsFiles("tmg-bots", client=FakeClient())
+    assert files.create("bots/a/b.native", b"one") and not files.create("bots/a/b.native", b"two")
+    assert b"".join(files.read("bots/a/b.native")) == b"one"
+    assert files.bucket.calls == [("upload", "bots/a/b.native", "application/octet-stream", 0)] * 2

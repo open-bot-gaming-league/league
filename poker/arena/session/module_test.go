@@ -293,7 +293,7 @@ func TestLoadNeverReusesAnArtifactsProgram(t *testing.T) {
 			t.Fatal(err)
 		}
 		house := func() bool {
-			m, err := LoadHouseParts("H", path, "", dir)
+			m, err := LoadTrusted("H", path, "", dir)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -314,6 +314,50 @@ func TestLoadNeverReusesAnArtifactsProgram(t *testing.T) {
 		}
 		if !h || c {
 			t.Fatalf("house first %v: house precompiled %v, coach precompiled %v", houseFirst, h, c)
+		}
+	}
+}
+
+// The image's artifacts and the league's artifact of a coach's module are
+// two sources: a module loaded from one never gets the program the other
+// made, in either order, even when the other's artifact is unusable (the
+// coach's is then compiled, not served from the image's load).
+func TestLoadTrustedKeepsEachArtifactDirApart(t *testing.T) {
+	built, err := Build("../guests/tgen")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := compiled
+	defer func() { compiled = old }()
+	for _, imageFirst := range []bool{true, false} {
+		compiled = &programCache{load: arena.LoadNative, by: map[string]cached{}}
+		path := filepath.Join(t.TempDir(), "m.wasm")
+		if err := os.WriteFile(path, built, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		image, league := t.TempDir(), t.TempDir()
+		art, err := arena.Precompile(built)
+		if err != nil {
+			t.Fatal(err)
+		}
+		os.WriteFile(filepath.Join(image, NativeName(built)), art, 0o644)
+		os.WriteFile(filepath.Join(league, NativeName(built)), []byte("not an artifact"), 0o644)
+		load := func(name, dir string) *Module {
+			m, err := LoadTrusted(name, path, "", dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return m
+		}
+		var h, c *Module
+		if imageFirst {
+			h, c = load("House", image), load("Coach", league)
+		} else {
+			c, h = load("Coach", league), load("House", image)
+		}
+		if !h.Precompiled || c.Precompiled || h.prog == c.prog {
+			t.Fatalf("image first %v: house precompiled %v, coach precompiled %v, same program %v",
+				imageFirst, h.Precompiled, c.Precompiled, h.prog == c.prog)
 		}
 	}
 }

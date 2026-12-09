@@ -66,6 +66,14 @@ class GcsFiles:
                 raise
             raise Changed(src) from None
 
+    def create(self, key: str, data: bytes) -> bool:
+        # if_generation_match=0: written only if no object is there.
+        try:
+            self.bucket.blob(key).upload_from_string(data, content_type="application/octet-stream", if_generation_match=0)
+        except PreconditionFailed:
+            return False
+        return True
+
     def delete(self, key: str) -> None:
         # An unfinished upload session to the key is not cancelled: it ends
         # by itself within a week, and anything it finishes lands under

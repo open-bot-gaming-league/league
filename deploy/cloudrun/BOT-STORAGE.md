@@ -49,6 +49,7 @@ Layout (keys are object names; `mcp/bot_files.py`):
 
     uploads/<account>/<submission>/<sha256>   as uploaded, not yet checked
     bots/<account>/<sha256>                   checked: what bots run
+    bots/<account>/<sha256>.native            a module's machine code, made by the league (never uploaded)
 
 Files are kept by sha256 per account: a coach's next version with the
 same data uploads only its module, and no account can name another's files.
@@ -75,7 +76,8 @@ runner: RANKED-TABLES.md).
 The finalize job's account, `FINALIZE_ACCOUNT`, gets:
 
 - `roles/storage.objectUser` on the bucket: it reads uploads back, copies
-  them to `bots/` (rewrite) and deletes them;
+  them to `bots/` (rewrite) and deletes them, and writes each six-seat
+  module's machine code beside it (`bots/<account>/<sha256>.native`);
 - `roles/datastore.user` on the project (the submissions, the queue, the
   account's versions, and the ranked table it queues: Firestore);
 - `roles/run.invoker` on `RANKED_JOB`, to start the ranked job when it

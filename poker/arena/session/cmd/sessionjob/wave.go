@@ -33,6 +33,7 @@ type request struct {
 	PlanSHA string                       `json:"plan_sha"`
 	Modules map[string]string            `json:"modules"` // module sha -> gs://bucket/object
 	Data    map[string]map[string]string `json:"data"`    // data sha -> its files, path -> gs://bucket/object
+	Native  map[string]string            `json:"native"`  // the challenger's module sha -> its artifact, made by the league (none: compiled)
 }
 
 const (
@@ -133,7 +134,7 @@ func (w wave) play(ctx context.Context) error {
 	if !stopped {
 		need := seated(p, n) // only the bots these tables seat come down
 		log.Info("tables", "tables", n, "bots", len(need), "deadline", w.deadline.UTC().Format(time.RFC3339))
-		mods, fetched = fetch(ctx, fetcher{files: w.files, work: w.work, native: w.native, now: w.now, log: log}, req.Modules, req.Data, need, p.Challenger.Name)
+		mods, fetched = fetch(ctx, fetcher{files: w.files, work: w.work, native: w.native, now: w.now, log: log}, req.Modules, req.Data, req.Native, need, p.Challenger.Name)
 	}
 	seat := func(_ int, e session.Entrant) (sdk.Bot, error) {
 		if fetched != nil {

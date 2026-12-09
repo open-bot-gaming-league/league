@@ -3,6 +3,8 @@ package main
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -150,4 +152,32 @@ func guest(t *testing.T, abi string, buffer int) []byte {
 		t.Fatal(err)
 	}
 	return wasm
+}
+
+// -precompile writes the bot's artifact whole, one LoadNative loads
+// without compiling; with a module it cannot compile, no file is left.
+func TestWriteNative(t *testing.T) {
+	wasm, err := arena.Build("../../../engine/sdk/example", "-tags", "obgl_ring")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "bot.native")
+	if err := writeNative(path, wasm); err != nil {
+		t.Fatal(err)
+	}
+	a, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, stale, err := arena.LoadNative(wasm, a); stale != nil || err != nil {
+		t.Fatalf("the artifact written did not load: stale %v, %v", stale, err)
+	}
+	bad := filepath.Join(dir, "bad.native")
+	if err := writeNative(bad, []byte("MZ")); err == nil {
+		t.Fatal("an artifact for bytes that are not wasm")
+	}
+	if left, _ := os.ReadDir(dir); len(left) != 1 {
+		t.Fatalf("files left behind: %v", left)
+	}
 }
