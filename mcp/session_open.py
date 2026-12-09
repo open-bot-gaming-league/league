@@ -86,9 +86,10 @@ def put_in(index: Mapping[str, Any], docs: Mapping[int, Mapping[str, Any]]) -> d
 
 
 async def composite(store, session_id: str, index: Mapping[str, Any]) -> dict:
-    """The open session's index as a fixed one's reads (put_in)."""
+    """The open session's index as a fixed one's reads (put_in), with its
+    progress under "schedule" (its waves, for compute())."""
     progress = await store.get(PROGRESS, session_id)
-    return put_in(index, await tables(store, session_id, progress))
+    return {**put_in(index, await tables(store, session_id, progress)), "schedule": progress}
 
 
 def complete(doc: Mapping[str, Any]) -> bool:
@@ -135,6 +136,24 @@ def epoch(s: str | None) -> float | None:
         return None
 
 
+def _row(t: int, rec: Mapping[str, Any], wave: Mapping[str, Any] | None) -> dict:
+    """Table t's times (timeline) from its newest record, beside its wave's
+    launch if it was launched in one."""
+    wall = rec.get("wall", {})
+    times = wall.get("times", {})
+    row = {"table": t, "wave": None if wave is None else wave.get("wave"),
+           "execution": None if wave is None else wave.get("execution"), "launched": None if wave is None else wave.get("at")}
+    for name in ("up", "loading", "ready", "hand1"):  # the runner's Wall.Times
+        row[name] = epoch(times.get(name))
+    row.update(hand1_end=epoch(wall.get("clock0")), ended=epoch(times.get("ended")), state=rec.get("state"),
+               stop_reason=rec.get("stop_reason"), hands=rec.get("hands", 0))
+    # seen: the latest its record shows it playing (its minute's start and the play since), a lower
+    # bound on its end for a table whose end never came (lost); None if it has an end or no minute.
+    row["seen"] = row["hand1_end"] + wall.get("elapsed_ms", 0) / 1000 \
+        if row["ended"] is None and row["hand1_end"] is not None else None
+    return row
+
+
 def timeline(progress: Mapping[str, Any] | None, docs: Mapping[int, Mapping[str, Any]]) -> list[dict]:
     """Each table the session launched, in its wave's order, with when it
     happened, in seconds since the epoch (None: not yet, or not known):
@@ -146,16 +165,61 @@ def timeline(progress: Mapping[str, Any] | None, docs: Mapping[int, Mapping[str,
     rows = []
     for w in (progress or {}).get("launches", []):
         for t in range(int(w["first"]), int(w["first"]) + int(w["tables"])):
-            rec = (docs.get(t) or {}).get("record") or {}
-            wall = rec.get("wall", {})
-            times = wall.get("times", {})
-            row = {"table": t, "wave": w.get("wave"), "execution": w.get("execution"), "launched": w["at"]}
-            for name in ("up", "loading", "ready", "hand1"):  # the runner's Wall.Times
-                row[name] = epoch(times.get(name))
-            row.update(hand1_end=epoch(wall.get("clock0")), ended=epoch(times.get("ended")), state=rec.get("state"),
-                       stop_reason=rec.get("stop_reason"), hands=rec.get("hands", 0))
-            rows.append(row)
+            rows.append(_row(t, (docs.get(t) or {}).get("record") or {}, w))
     return rows
+
+
+def compute(progress: Mapping[str, Any] | None, records: Iterable[Mapping[str, Any]], queued: float | None,
+            done: bool, tables: int = 0) -> dict:
+    """How the session ran in the cloud, for its page (Cloud Compute) and
+    its summary line, from what its records and its progress say:
+
+        rows     timeline()'s rows, each with hz: its hands a second from
+                 hand 1 to its end (None until it has ended), and seen (a
+                 lower bound on an unknown end). A session played in
+                 waves has a row for each table its waves launched; one
+                 played as a fixed plan of tables tables, a row for each
+                 of them (no record yet: no times), launched None; with
+                 tables 0, a row for each record.
+        start    when the session was queued (queued: True), else its first
+                 launch, else its first task up, record or hand 1: the
+                 panel's zero
+        waves    its waves; jobs: their tasks (a task plays per_task tables).
+                 None for a fixed plan, which one job plays
+        runtime  seconds from the first hand 1 to the last table's end, once
+                 every table has ended and every table that played has its
+                 hand 1; None before, or if a table's end is unknown (a
+                 lost table's never comes)
+        total    seconds from queued to the last end known (its waves'
+                 executions' and its tables'), once done; None before, or
+                 with no queued time. total_bound: some wave's execution
+                 end is unknown (or there are no waves), so total is the
+                 least it was
+        timed    whether any row has its runner's times (up, loading or
+                 hand 1): a session played before the runner kept them
+                 (Wall.Times) has none, and no timeline to draw"""
+    recs = {int(r["table"]): r for r in records}
+    launches = list((progress or {}).get("launches", []))
+    rows = timeline(progress, {t: {"record": r} for t, r in recs.items()}) if launches else \
+        [_row(t, recs.get(t, {}), None) for t in (range(tables) if tables else sorted(recs))]
+    for r in rows:
+        long = None if r["hand1"] is None or r["ended"] is None else r["ended"] - r["hand1"]
+        r["hz"] = r["hands"] / long if long else None
+    firsts = [r[k] for r in rows for k in ("launched", "up", "loading", "hand1") if r[k] is not None]
+    start = queued if queued is not None else (min(firsts) if firsts else None)
+    hand1s, ends = [r["hand1"] for r in rows if r["hand1"] is not None], [r["ended"] for r in rows]
+    whole = rows and None not in ends and all(r["hand1"] is not None for r in rows if r["hands"])
+    runtime = max(ends) - min(hand1s) if whole and hand1s else None
+    total = None
+    if done and queued is not None:
+        last = [w["ended"] for w in launches if w.get("ended") is not None] + [e for e in ends if e is not None]
+        total = max(last) - queued if last else None
+    return {"rows": rows, "start": start, "queued": queued is not None,
+            "waves": len(launches) or None,
+            "jobs": sum(-(-int(w["tables"]) // max(1, int(w.get("per_task") or 1))) for w in launches) or None,
+            "runtime": runtime, "total": total,
+            "total_bound": total is not None and (not launches or any(w.get("ended") is None for w in launches)),
+            "timed": any(r["up"] is not None or r["loading"] is not None or r["hand1"] is not None for r in rows)}
 
 
 def merge(session_id: str, plan_sha: str, records: Iterable[Mapping[str, Any]]) -> dict:

@@ -28,6 +28,8 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
+import session_open
+
 VERSION = 1  # the records' and hand lines' "v" this reader knows
 BIG_BLIND = 100  # chips: the arena's session.BigBlind
 SEATS = 6
@@ -87,7 +89,8 @@ class SessionDir:
         result = _read_json(d / "result.json")
         return {"id": session_id, "plan": plan, "tables": tables, "result": result,
                 "state": _state(plan, tables, result, last_write, self.clock()), "started": _mtime_iso(d / "plan.json"),
-                "progress": progress(plan, tables), "table_progress": [table_progress(plan, r) for r in tables]}
+                "progress": progress(plan, tables), "table_progress": [table_progress(plan, r) for r in tables],
+                "compute": session_open.compute(None, tables, None, False, int(plan.get("tables", 0)))}  # no queued time or waves here
 
     def owned(self, account: str) -> list[str]:
         """The account's sessions' ids, the newest first: those whose plan
@@ -102,10 +105,15 @@ class SessionDir:
     def summary(self, session_id: str) -> dict | None:
         """A session's row in the list: what it is, how far it got, how the
         challenger did so far, and its chips line."""
+        got = self.read(session_id)
+        return None if got is None else got[1]
+
+    def read(self, session_id: str) -> tuple[dict, dict] | None:
+        """The session and its row in the list."""
         s = self.session(session_id)
         if s is None:
             return None
-        return summary_row(s, self.stats(session_id)["chips"]["total"])
+        return s, summary_row(s, self.stats(session_id))
 
     def download(self, session_id: str) -> Iterator[bytes] | None:
         """The session's hand logs as one .jsonl.gz, a table after another
@@ -171,23 +179,46 @@ class _Kept:
         return self.out[1]
 
 
-def summary_row(s: dict, chips: list) -> dict:
-    """A session's row in the list, from session() and its chips total."""
+def summary_row(s: dict, boards: dict | None) -> dict:
+    """A session's row in the list, from session() and its boards (None:
+    none built yet). Besides the totals it has what the session page's two
+    summary lines say: the challenger's place at its tables (place, of
+    players), the bots it played against (opponents), and its run's
+    numbers (compute: jobs, waves, runtime, total). The place only once
+    the boards are of the whole result (not partial, the same hands), and
+    the opponents those the boards saw play."""
     plan, tables, result = s["plan"], s["tables"], s["result"]
     hands = sum(r.get("hands", 0) for r in tables)
     net = sum(r.get("chal", {}).get("net", 0) for r in tables)
+    c = s["compute"]
     row = {"id": s["id"], "state": s["state"], "started": s["started"],
            "challenger": plan.get("challenger", {}).get("name"),
            "tables": plan.get("tables") or sum(r.get("hands", 0) > 0 for r in tables),
            "hand_cap": plan.get("hand_cap"), "hands": hands, "net_bb": _bb(net),
            "hz": sum(r.get("wall", {}).get("hz", 0) for r in tables),
-           "progress": s["progress"], "bb_per_100": None, "se_bb_per_100": None, "chips": chips}
+           "progress": s["progress"], "bb_per_100": None, "se_bb_per_100": None,
+           "chips": boards["chips"]["total"] if boards else [],
+           "opponents": [o["name"] for o in boards["opponents"]] if boards else [], "place": None, "players": None,
+           "compute": {k: c[k] for k in ("jobs", "waves", "runtime", "total", "total_bound")}}
     if result is not None:
         row.update(hands=result["hands"], net_bb=result["net_bb"], hz=result["hz"],
                    bb_per_100=result["bb_per_100"], se_bb_per_100=result["se_bb_per_100"])
+        if boards and not boards.get("partial") and boards.get("hands") == result["hands"]:  # boards of the whole result
+            row.update(place=place(result["net_bb"], result["hands"], boards["opponents"]), players=1 + len(boards["opponents"]))
     elif hands:
         row["bb_per_100"] = net / BIG_BLIND / hands * 100
     return row
+
+
+def place(net_bb: float, hands: int, opponents: list[dict]) -> int:
+    """The challenger's place among the bots at its tables, a seat's net a
+    hand: 1 and one more for each bot (the boards' opponents, by name)
+    whose net a hand in its seats (its net over its seat_hands: its copies
+    pooled, each copy's hands counted) beat the challenger's (its net over
+    its hands). A tie does not put it behind. By a hand, not by net, as a
+    bot seated twice wins with two seats."""
+    mine = net_bb / hands if hands else 0.0
+    return 1 + sum(o["seat_hands"] > 0 and o["net"] / o["seat_hands"] > mine for o in opponents)
 
 
 def table_progress(plan: dict, r: dict) -> float:

@@ -135,7 +135,12 @@ def CloudSessions(store, blobs):
 
 
 def _minus_started(x):
-    return {k: v for k, v in x.items() if k != "started"}
+    """A session or row less what only the cloud knows: when it was queued
+    (started, and the Cloud Compute panel's zero; a directory keeps neither)."""
+    out = {k: v for k, v in x.items() if k != "started"}
+    if "compute" in out and "start" in out["compute"]:
+        out["compute"] = {k: v for k, v in out["compute"].items() if k not in ("start", "queued")}
+    return out
 
 
 def test_a_done_session_reads_as_its_directory(world):
@@ -145,6 +150,7 @@ def test_a_done_session_reads_as_its_directory(world):
     assert cloud.owned("github:1001") == ["s-1"] and cloud.owned("github:2") == []
     assert _minus_started(cloud.session("s-1")) == _minus_started(local.session("s-1"))
     assert cloud.session("s-1")["started"] == "2001-09-09T01:46:40+00:00"
+    assert cloud.session("s-1")["compute"]["start"] == 1e9 and local.session("s-1")["compute"]["start"] is None
     assert _minus_started(cloud.summary("s-1")) == _minus_started(local.summary("s-1"))
     assert cloud.stats("s-1") == local.stats("s-1")
     assert cloud.session("nope") is None and cloud.session("../x") is None and cloud.stats("nope") is None
@@ -391,3 +397,22 @@ def test_eviction_does_not_split_a_sessions_read_lock(monkeypatch):
             resume.set()
         assert first.result(timeout=2) == later.result(timeout=2) == {"hands": 1}
     assert cloud._reading == {}  # no lock outlives its readers
+
+
+def test_a_rows_boards_are_never_a_past_attempts(monkeypatch):
+    """The list row of a session still playing uses the boards its view
+    last built only if they are of the same run: after a fixed session's
+    attempt 2 starts, attempt 1's opponents and chips are not its."""
+    cloud = session_store.CloudSessions(None, None, clock=lambda: 10.0)
+    ix = {"attempt": 1, "started": 1, "queued_at": 1.0, "updated": 9.0,
+          "plan": {"tables": 1, "hand_cap": 100, "challenger": {"name": "J"}, "pool": []},
+          "tables": {"0": {"v": session_store.VERSION, "table": 0, "state": "running", "hands": 10, "chal": {"net": 0}}}}
+    monkeypatch.setattr(cloud, "_index", lambda sid: ix)
+    kept = session_store._Live((1, 1))
+    kept.out = ((), {"chips": {"total": [[1, 5.0]]}, "opponents": [{"name": "Old", "net": 0, "seat_hands": 1}]})
+    cloud._live["s-1"] = kept
+    row = cloud.summary("s-1")
+    assert row["opponents"] == ["Old"] and row["chips"] == [[1, 5.0]]  # the same run: its boards
+    ix.update(attempt=2, started=7)
+    row = cloud.summary("s-1")
+    assert row["opponents"] == [] and row["chips"] == []

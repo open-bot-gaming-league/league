@@ -52,6 +52,7 @@ class SessionStore(Protocol):
     def owned(self, account: str) -> list[str]: ...
     def session(self, session_id: str) -> dict | None: ...
     def summary(self, session_id: str) -> dict | None: ...
+    def read(self, session_id: str) -> tuple[dict, dict] | None: ...
     def stats(self, session_id: str, points: int = 120) -> dict | None: ...
     def download(self, session_id: str) -> Iterator[bytes] | None: ...
 
@@ -85,16 +86,22 @@ class CloudSessions:
         return None if ix is None else _view(session_id, ix, self.clock())
 
     def summary(self, session_id: str) -> dict | None:
+        got = self.read(session_id)
+        return None if got is None else got[1]
+
+    def read(self, session_id: str) -> tuple[dict, dict] | None:
+        """The session and its row in the list, from one read of its index."""
         ix = self._index(session_id)
         if ix is None:
             return None
         if ix.get("stats") is not None:
-            chips = ix["stats"]["chips"]["total"]
-        else:  # the list builds no boards: a live session's line is what its view last built
+            boards = ix["stats"]
+        else:  # the list builds no boards: a live session's are what its view last built
             with self._lock:
                 kept = self._live.get(session_id)
-                chips = kept.out[1]["chips"]["total"] if kept is not None and kept.out is not None else []
-        return summary_row(_view(session_id, ix, self.clock()), chips)
+                boards = kept.out[1] if kept is not None and kept.out is not None and kept.run == _run(ix) else None  # not a past attempt's
+        s = _view(session_id, ix, self.clock())
+        return s, summary_row(s, boards)
 
     def stats(self, session_id: str, points: int = 120) -> dict | None:
         ix = self._index(session_id)
@@ -165,7 +172,9 @@ def _view(session_id: str, ix: dict, now: float) -> dict:
     started = datetime.datetime.fromtimestamp(ix.get("queued_at", 0), datetime.UTC).isoformat(timespec="seconds")
     return {"id": session_id, "plan": plan, "tables": tables, "result": result,
             "state": state, "started": started,
-            "progress": progress(plan, tables), "table_progress": [table_progress(plan, r) for r in tables]}
+            "progress": progress(plan, tables), "table_progress": [table_progress(plan, r) for r in tables],
+            "compute": session_open.compute(ix.get("schedule"), tables, ix.get("queued_at"), state == "done",
+                                            int(plan.get("tables", 0)))}
 
 
 class _Live:

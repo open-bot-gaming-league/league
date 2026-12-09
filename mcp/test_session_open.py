@@ -121,6 +121,72 @@ def test_the_timeline_is_each_tables_times_beside_its_waves():
     assert so.timeline(None, {}) == []
 
 
+def test_compute_is_the_runs_numbers_and_each_tables_rate():
+    """A session in two waves: jobs are its waves' tasks, runtime runs from
+    the first hand 1 to the last end, total from queued to the last wave's
+    end; each table's Hz is its hands over its play."""
+    def stamp(s):
+        return f"2026-12-09T12:{int(s) // 60:02d}:{s % 60:06.3f}Z"
+
+    q = so.epoch(stamp(0))
+    progress = {"launches": [{"wave": 1, "first": 0, "tables": 2, "per_task": 1, "at": q, "ended": q + 124},
+                             {"wave": 2, "first": 2, "tables": 1, "per_task": 1, "at": q + 65, "ended": q + 126}]}
+
+    def rec(t, up, hand1, ended, hands):
+        return {"table": t, "state": "done", "hands": hands,
+                "wall": {"times": {"up": stamp(up), "hand1": stamp(hand1), "ended": stamp(ended)}}}
+
+    recs = [rec(0, 6, 18, 122, 3744), rec(1, 8, 17, 121, 4680), rec(2, 74, 84, 123, 1755)]
+    c = so.compute(progress, recs, q, True)
+    assert (c["waves"], c["jobs"], c["start"], c["queued"], c["timed"]) == (2, 3, q, True, True)
+    assert c["runtime"] == pytest.approx(123 - 17, abs=1e-3) and c["total"] == pytest.approx(126, abs=1e-3)
+    assert [round(r["hz"], 3) for r in c["rows"]] == [36.0, 45.0, 45.0]
+    assert [r["launched"] - q for r in c["rows"]] == pytest.approx([0, 0, 65], abs=1e-3)
+    # Two tables a task: two jobs for three tables in one wave.
+    assert so.compute({"launches": [{"wave": 1, "first": 0, "tables": 3, "per_task": 2, "at": q}]}, recs, q, True)["jobs"] == 2
+    # Not done: no total; a table still playing: no runtime, and its Hz is not yet known.
+    playing = [*recs[:2], {**recs[2], "state": "running", "wall": {"times": {"up": stamp(74), "hand1": stamp(84)}}}]
+    c = so.compute(progress, playing, q, False)
+    assert c["total"] is None and c["runtime"] is None and c["rows"][2]["hz"] is None and c["rows"][0]["hz"] is not None
+    # Done, but the waves' ends were never read: the last table's end.
+    c = so.compute({"launches": [{**w, "ended": None} for w in progress["launches"]]}, recs, q, True)
+    assert c["total"] == pytest.approx(123, abs=1e-3) and c["total_bound"]
+    # The last wave's execution end not yet read, its table's end later than the first wave's: total is
+    # never shorter than a table's play, and says it is the least it was.
+    late = [*recs[:2], rec(2, 74, 84, 140, 1755)]
+    c = so.compute({"launches": [progress["launches"][0], {**progress["launches"][1], "ended": None}]}, late, q, True)
+    assert c["total"] == pytest.approx(140, abs=1e-3) and c["total"] >= c["runtime"] and c["total_bound"]
+    assert not so.compute(progress, recs, q, True)["total_bound"]
+    # A lost table (its end never came): no runtime, and seen, the least its play lasted.
+    lost = [*recs[:2], {"table": 2, "state": "running", "hands": 100,
+                        "wall": {"clock0": stamp(85), "elapsed_ms": 30_000, "times": {"up": stamp(74), "hand1": stamp(84)}}}]
+    c = so.compute(progress, lost, q, True)
+    assert c["runtime"] is None and c["rows"][2]["seen"] - q == pytest.approx(115, abs=1e-3) and c["rows"][0]["seen"] is None
+
+
+def test_compute_of_a_session_from_before_the_times_or_of_a_fixed_plan():
+    """Records with no Wall.Times (filed before the runner kept them) give
+    rows with no times and timed False; a fixed plan (no waves) has a row
+    a record, no jobs or waves, and its zero is its first time."""
+    old = [{"table": 0, "state": "done", "hands": 40, "wall": {"hz": 900}}, {"table": 1, "state": "done", "hands": 40, "wall": {}}]
+    c = so.compute(None, old, None, True)
+    assert not c["timed"] and [r["table"] for r in c["rows"]] == [0, 1] and c["start"] is None
+    assert (c["jobs"], c["waves"], c["runtime"], c["total"]) == (None, None, None, None)
+    assert so.compute({"launches": [{"wave": 1, "first": 0, "tables": 2, "per_task": 1, "at": 5.0}]}, old, 1.0, True)["timed"] is False
+    fixed = [{"table": 0, "state": "done", "hands": 10,
+              "wall": {"times": {"loading": "2026-12-09T12:00:01Z", "hand1": "2026-12-09T12:00:02Z", "ended": "2026-12-09T12:00:12Z"}}}]
+    c = so.compute(None, fixed, None, True)
+    assert c["timed"] and c["start"] == so.epoch("2026-12-09T12:00:01Z") and c["rows"][0]["launched"] is None
+    assert c["rows"][0]["hz"] == pytest.approx(1.0) and c["runtime"] == pytest.approx(10.0) and c["total"] is None
+    # A fixed plan of two tables with one record so far: a row for each, and no runtime until both end.
+    c = so.compute(None, fixed, None, False, tables=2)
+    assert [r["table"] for r in c["rows"]] == [0, 1] and c["rows"][1]["ended"] is None and c["runtime"] is None
+    assert so.compute(None, fixed, None, True, tables=1)["runtime"] == pytest.approx(10.0)
+    # A table that played with no hand 1 time would shorten runtime: none then.
+    no_hand1 = [*fixed, {"table": 1, "state": "done", "hands": 5, "wall": {"times": {"ended": "2026-12-09T12:00:20Z"}}}]
+    assert so.compute(None, no_hand1, None, True, tables=2)["runtime"] is None
+
+
 def test_the_timeline_reads_the_runners_names():
     """What timeline reads, by the names the runner writes them under."""
     go = RECORD_GO.read_text()
@@ -293,6 +359,8 @@ def test_the_session_pages_read_an_open_sessions_tables():
     s = pages.session(SID)
     filed = sorted(t for t, d in w.tables().items() if d["record"])
     assert filed and [r["table"] for r in s["tables"]] == filed
+    # Its run, from its progress (the waves it launched): a row for each table launched, filed or not.
+    assert s["compute"]["waves"] == 1 and [r["table"] for r in s["compute"]["rows"]] == list(range(TABLES))
 
 
 def test_a_tables_message_takes_the_sessions_step_and_the_sweep_takes_one_too():

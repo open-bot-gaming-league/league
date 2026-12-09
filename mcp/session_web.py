@@ -17,7 +17,8 @@ An account's sessions are those whose plan names it as owner.
                                             session for one of the account's bots (session_start.py),
                                             where sessions are queued here; 400 for one refused,
                                             403 from another origin, 415 for a body that is not JSON
-    GET /table/sessions/api/s/<id>          {session, log}: plan, tables' latest records, result, state
+    GET /table/sessions/api/s/<id>          {session, log, row}: plan, tables' latest records, result, state,
+                                            how its run went (compute); its row in the list (the two summary lines)
     GET /table/sessions/api/s/<id>/stats    the report's boards (session_dir.Boards)
     GET /table/sessions/api/s/<id>/hands.jsonl.gz   its hand logs, for download (410 once deleted)
 """
@@ -79,10 +80,11 @@ class SessionWeb:
 
     def one(self, account: str, request: Request) -> dict:
         sid = request.path_params["id"]
-        s = self.dir.session(sid) if self._mine(account, sid) else None
-        if s is None:
+        got = self.dir.read(sid)  # one read, the owner's check included: the page's lines and the list's agree
+        if got is None or got[0]["plan"].get("owner") != account:
             raise ApiError(404, "no such session")
-        return {"session": s, "log": run_log(s)}
+        s, row = got
+        return {"session": s, "log": run_log(s), "row": row}
 
     def stats(self, account: str, request: Request) -> dict:
         sid = request.path_params["id"]

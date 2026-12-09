@@ -109,12 +109,37 @@ def test_your_net_in_the_pots_you_played_together_is_part_of_your_net_against_it
     assert any(o["together"] for o in st["opponents"]) and any(o["together_net"] != o["challenger_net"] for o in st["opponents"])
 
 
+def test_a_rows_place_is_by_net_a_hand_in_a_seat_among_the_bots_at_its_tables():
+    """The challenger's place: 1 and one more for each bot whose net a
+    hand in its seats beat the challenger's net a hand; a tie does not put
+    it behind. A bot seated twice is one bot, its two seats' hands counted:
+    two copies at +20 each over 100 hands apiece do not beat +30 in 100."""
+    def bot(name, net, seat_hands):
+        return {"name": name, "net": net, "seat_hands": seat_hands}
+
+    opp = [bot("A", 30.0, 100), bot("B", -5.0, 100), bot("C", 12.5, 100)]
+    assert [session_dir.place(x, 100, opp) for x in (40.0, 30.0, 12.0, -5.0, -9.0)] == [1, 1, 3, 3, 4]
+    assert session_dir.place(30.0, 100, [bot("X", 40.0, 200), bot("Y", -70.0, 100)]) == 1  # X: two copies
+    assert session_dir.place(30.0, 100, [bot("Z", 0.0, 0)]) == 1  # never seated: not ahead
+    directory = SessionDir(FIXTURE)
+    s, row = directory.read("fixture-1")
+    st = directory.stats("fixture-1")
+    assert row == directory.summary("fixture-1")
+    assert row["place"] == session_dir.place(row["net_bb"], row["hands"], st["opponents"]) and row["players"] == 1 + len(st["opponents"])
+    assert row["opponents"] == [o["name"] for o in st["opponents"]]  # those seen playing, not the plan's pool
+    assert session_dir.summary_row({**s, "result": None}, st)["place"] is None  # still playing: no place yet
+    assert session_dir.summary_row(s, {**st, "partial": True})["place"] is None  # boards of part of the hands
+    assert session_dir.summary_row(s, {**st, "hands": st["hands"] - 1})["place"] is None
+    none = session_dir.summary_row(s, None)
+    assert none["place"] is None and none["chips"] == [] and none["opponents"] == []
+
+
 def test_a_waves_summary_counts_only_tables_that_played():
     directory = SessionDir(FIXTURE)
     s = directory.session("fixture-1")
     s["plan"] = {**s["plan"], "tables": 0, "hand_cap": 0}
     s["tables"] = [*s["tables"], {"table": 2, "hands": 0, "state": "loading"}]
-    row = session_dir.summary_row(s, [])
+    row = session_dir.summary_row(s, None)
     assert (row["tables"], row["hands"]) == (2, 80)
     assert "tables started in waves" in run_log(s)[0]["text"]
 

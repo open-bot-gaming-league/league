@@ -95,6 +95,7 @@ async def test_an_account_sees_its_own_sessions(sessions_site):
         one = (await alice.get("/table/sessions/api/s/alices")).json()
         own = lambda r: {k: v for k, v in r.items() if k not in ("session", "plan_sha")}  # noqa: E731
         assert own(one["session"]["result"]) == own(result) and one["log"][-1]["field"] == "result"
+        assert one["row"] == row and one["session"]["compute"]["rows"]  # the page's two lines read its list row
         stats = (await alice.get("/table/sessions/api/s/alices/stats")).json()
         assert stats["hands"] == result["hands"] and {o["name"] for o in stats["opponents"]} == {"Badger", "Cheetah", "Anglerfish"}
 
@@ -213,3 +214,31 @@ async def test_a_chunk_lost_mid_download_breaks_the_file(serve_asgi, free_port, 
                 return  # cut off
             with pytest.raises(Exception):  # or a body that is not a whole gzip file
                 gzip.decompress(r.content)
+
+
+def test_a_sessions_page_reads_it_once_for_its_view_and_its_row():
+    """api/s/<id> builds the session and its list row from one read (an
+    open session's read walks every table's document), the owner's check
+    included."""
+    from types import SimpleNamespace
+
+    from session_web import SessionWeb
+    s = {"id": "x", "plan": {"owner": "github:1", "tables": 0, "challenger": {"name": "J"}}, "tables": [], "result": None}
+    reads = []
+
+    class Dir:
+        def read(self, sid):
+            reads.append(sid)
+            return s, {"id": sid}
+
+        def session(self, sid):
+            raise AssertionError("read twice")
+
+        summary = session
+
+    web = SessionWeb(None, Dir())
+    got = web.one("github:1", SimpleNamespace(path_params={"id": "x"}))
+    assert got["row"] == {"id": "x"} and got["session"] is s and reads == ["x"]
+    with pytest.raises(Exception) as e:
+        web.one("github:2", SimpleNamespace(path_params={"id": "x"}))
+    assert getattr(e.value, "status", None) == 404

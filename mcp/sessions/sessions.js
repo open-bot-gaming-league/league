@@ -24,6 +24,68 @@
   // Still to watch: a table playing, or every table stopped and the result not yet written.
   function playing(s) { return s.state === "running" || s.state === "ending"; }
   function pct(a, b) { return b ? Math.round(100 * a / b) + "%" : ""; }
+  function dur(s) { s = Math.round(s); return s >= 60 ? Math.floor(s / 60) + "m" + String(s % 60).padStart(2, "0") + "s" : s + "s"; }
+  function ordinal(n) { return n + (n % 100 >= 11 && n % 100 <= 13 ? "th" : { 1: "st", 2: "nd", 3: "rd" }[n % 10] || "th"); }
+  function plural(n, one, many) { return num(n) + " " + (n === 1 ? one : many); }
+
+  // A session's two lines (the top of its page; an opened row in the list), from its list row: how the
+  // challenger did (hands, bb/100 and its range of one standard error, net, its place at its tables), then
+  // how the cloud ran it (tables at their hands a second, jobs and waves, play's runtime, queued to done).
+  // What a session still playing can't say yet (the error, the place, the total) is left out.
+  var SEP = '<span class="sep">\u00B7</span>';
+  function lines(r, small) {
+    var l1 = ["<span>" + plural(r.hands, "hand", "hands") + "</span>"], c = r.compute;
+    if (r.bb_per_100 != null) {
+      var x = r.bb_per_100, se = r.se_bb_per_100;
+      l1.push('<span class="' + cls(x) + '">' + signed(x) + " bb/100" + (se != null ? ' <span class="se">\u00B1 ' + num(se) + "</span>" : " so far") + "</span>");
+      if (se != null) l1.push('<span class="range ' + cls(x) + '">(' + signed(x - se) + " to " + signed(x + se) + ")</span>");
+    }
+    l1.push('<span class="' + cls(r.net_bb) + '">' + signed(r.net_bb) + " bb</span>");
+    if (r.place != null) l1.push('<span class="place" title="your place by net a hand across your tables, among you and the ' + num(r.players - 1) + ' bots there (a bot seated twice counts once, its seats\u2019 hands together)">' + ordinal(r.place) + "</span>");
+    var l2 = ["<span>" + plural(r.tables, "table", "tables") + " @ " + num(r.hz) + " Hz</span>"];
+    if (c.jobs != null) l2.push("<span>" + plural(c.jobs, "job", "jobs") + " in " + plural(c.waves, "wave", "waves") + "</span>");
+    if (c.runtime != null) l2.push("<span>" + dur(c.runtime) + " runtime</span>");
+    if (c.total != null) l2.push("<span>" + (c.total_bound ? "\u2265 " : "") + dur(c.total) + " total</span>");
+    return '<div class="summary' + (small ? " small" : "") + '"><div class="l1">' + l1.join(SEP) + '</div><div class="l2">' + l2.join(SEP) + "</div>" +
+      (small && r.opponents.length ? '<div class="l3">vs ' + esc(r.opponents.join(", ")) + "</div>" : "") + "</div>";
+  }
+
+  // Cloud Compute: each table's job over time from the session's queueing (compute: session_open.compute),
+  // its machine starting and its bots loading faint, its play in copper, labelled with its own hands a second.
+  function computePanel(c, live) {
+    var head = '<div class="panel" id="compute"><h2>Cloud Compute</h2>';
+    if (!c.timed) return head + '<p class="empty">' + (live ? "No table has started yet."
+      : "No timeline: this session ran before the league kept each table\u2019s times.") + "</p></div>";
+    var now = Date.now() / 1000, t0 = c.start, rows = c.rows, ends = [];
+    // A table whose end never came (lost) plays to the latest its record showed it playing (seen).
+    rows.forEach(function (r) { ends.push(r.ended != null ? r.ended : live ? now : r.seen != null ? r.seen : (r.hand1 || r.ready || r.up || t0)); });
+    var span = Math.max.apply(null, ends.concat([t0 + (c.total || 0)])) - t0 || 1;
+    var W = 1000, L = 72, R = 230, H = 30, top = 4, h = rows.length * H;
+    var x = function (t) { return (L + (t - t0) / span * (W - L - R)).toFixed(1); };
+    var bar = function (a, b, y, fill, op) {
+      return a == null || b == null || b <= a ? "" : '<rect x="' + x(a) + '" y="' + y + '" width="' + (x(b) - x(a)).toFixed(1) + '" height="' + (H - 8) +
+        '" rx="4" fill="' + fill + '"' + (op ? ' opacity="' + op + '"' : "") + "/>";
+    };
+    var svg = '<svg class="compute" viewBox="0 0 ' + W + " " + (h + top + 22) + '">';
+    rows.forEach(function (r, i) {
+      var y = top + i * H, from = r.launched != null ? r.launched : r.up != null ? r.up : r.loading, seated = r.hand1 != null ? r.hand1 : (live ? (r.ready || now) : r.ready);
+      svg += '<text x="' + (L - 8) + '" y="' + (y + 15) + '" fill="var(--dim)" font-size="12" text-anchor="end">table ' + r.table + "</text>" +
+        bar(from, r.up, y, "var(--rim)", ".45") + bar(r.up != null ? r.up : from, seated, y, "var(--rim)", ".85") + bar(r.hand1, ends[i], y, "var(--copper)");
+      if (r.hand1 != null && from != null && x(r.hand1) - x(from) > 52)
+        svg += '<text x="' + ((+x(from) + +x(r.hand1)) / 2).toFixed(1) + '" y="' + (y + 15) + '" fill="var(--text)" font-size="10" text-anchor="middle">start ' + dur(r.hand1 - from) + "</text>";
+      var said = r.hands ? num(r.hands) + " hands" + (r.hz != null ? " \u00B7 " + num(r.hz) + " Hz" : live ? " \u00B7 playing" : " \u00B7 end not recorded") : "";
+      svg += '<text x="' + (+x(ends[i]) + 8).toFixed(1) + '" y="' + (y + 15) + '" fill="var(--text)" font-size="12" font-weight="600">' + said + "</text>";
+    });
+    var foot = h + top + 16, waves = {};
+    svg += '<text x="' + L + '" y="' + foot + '" fill="var(--dim)" font-size="11">' + (c.queued ? "queued" : "first start") + "</text>";
+    rows.forEach(function (r) { if (r.wave > 1 && !(r.wave in waves) && r.launched != null) waves[r.wave] = r.launched; });
+    Object.keys(waves).forEach(function (w) {
+      svg += '<text x="' + x(waves[w]) + '" y="' + foot + '" fill="var(--dim)" font-size="11">wave ' + w + " launched +" + dur(waves[w] - t0) + "</text>";
+    });
+    if (c.total != null) svg += '<text x="' + (W - 4) + '" y="' + foot + '" fill="var(--dim)" font-size="11" text-anchor="end">queue to done ' + (c.total_bound ? "\u2265 " : "") + dur(c.total) + "</text>";
+    return head + '<div class="scroll">' + svg + '</svg></div><p class="note">One row per table: faint while its machine and bots start, copper while it plays, ' +
+      "labelled with its hands a second over its whole play. The Hz above is the session\u2019s rate as its tables measured it.</p></div>";
+  }
 
   // Put html in el unless it is already there, keeping the focus on the
   // element with the same data-key (a redraw each poll must not lose it).
@@ -62,8 +124,13 @@
     dispatchEvent(new CustomEvent("obgl:sessions", { detail: list }));
   }
 
-  document.addEventListener("click", function (e) {
+  // The list's rows opened to their two lines (the ▸ in a row), kept across its redraws; relist redraws it.
+  var opened = {}, relist = null;
+  var CHEVRON = '<svg width="10" height="10" viewBox="0 0 10 10"><path d="M3 1.5 6.5 5 3 8.5" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>';
+    document.addEventListener("click", function (e) {
     // A row opens its session from anywhere on it; its link is the way in for keys and other buttons.
+    var tw = e.target.closest("button.tw");
+    if (tw) { opened[tw.dataset.id] = !opened[tw.dataset.id]; if (relist) relist(); return; }
     var tr = e.target.closest("tr.row");
     if (tr && !e.target.closest("a")) location.href = tr.querySelector("a.open").href;
   });
@@ -110,8 +177,10 @@
 
   // ---- the list ----
   function row(s) {
-    var live = playing(s);
-    return '<tr class="row' + (live ? " pinned" : "") + '" data-id="' + esc(s.id) + '">' +
+    var live = playing(s), open = !!opened[s.id];
+    return '<tr class="row' + (live ? " pinned" : "") + (open ? " open" : "") + '" data-id="' + esc(s.id) + '">' +
+      '<td class="tw"><button class="tw" type="button" data-id="' + esc(s.id) + '" data-key="tw-' + esc(s.id) + '" aria-expanded="' + open +
+      '" aria-label="' + (open ? "Hide" : "Show") + ' its summary">' + CHEVRON + "</button></td>" +
       "<td>" + (live ? '<span class="dot"></span>' : "") + '<a class="open" data-key="open-' + esc(s.id) + '" href="' + BASE + "/" +
       encodeURIComponent(s.id) + '">' + esc(when(s.started)) + "</a></td>" +
       "<td>" + esc(s.challenger) + "</td>" +
@@ -121,7 +190,8 @@
       (s.se_bb_per_100 != null ? ' <span class="note">\u00B1 ' + num(s.se_bb_per_100, 1) + "</span>" : "") + "</td>" +
       '<td class="num ' + cls(s.net_bb) + '">' + signed(s.net_bb, 1) + "</td>" +
       "<td>" + (s.state === "failed" ? '<span class="chip failed">given up</span>' : s.state === "unpublished" ? '<span class="chip failed">no result</span>' : s.state === "ending" ? '<span class="chip playing">finishing</span>' : live ? '<span class="chip playing">playing</span>' : "") + "</td>" +
-      "<td>" + sparkline(s.chips, 160, 30) + "</td></tr>";
+      "<td>" + sparkline(s.chips, 160, 30) + "</td></tr>" +
+      (open ? '<tr class="detail"><td colspan="9">' + lines(s, true) + "</td></tr>" : "");
   }
 
   function listPage() {
@@ -132,21 +202,22 @@
       redraw(main, "<h1>Sessions</h1>" +
         '<p class="sub">Your bot\u2019s sessions at the six-seat tables, the newest first.</p>' +
         (rows.length
-          ? '<table class="list"><thead><tr><th>Started</th><th>Bot</th><th class="num">Tables</th><th class="num">Hands</th>' +
+          ? '<table class="list"><thead><tr><th></th><th>Started</th><th>Bot</th><th class="num">Tables</th><th class="num">Hands</th>' +
             '<th class="num">bb/100</th><th class="num">Net bb</th><th></th><th>Chips</th></tr></thead><tbody>' +
             rows.map(row).join("") + "</tbody></table>"
           : '<p class="empty">No sessions yet.</p>'));
       return rows.some(function (s) { return playing(s); });
     }
+    var last = null;
+    relist = function () { if (last) draw(last); };
     function tick() {
-      get("/list").then(draw).then(function (live) { setTimeout(tick, live ? POLL_MS : IDLE_MS); },
+      get("/list").then(function (list) { last = list; return draw(list); }).then(function (live) { setTimeout(tick, live ? POLL_MS : IDLE_MS); },
         function (e) { redraw(main, '<p class="error">' + esc(e.message) + "</p>"); });
     }
     tick();
   }
 
   // ---- one session ----
-  function card(k, v) { return '<div class="card"><div class="k">' + k + '</div><div class="v">' + v + "</div></div>"; }
 
   function tableCard(r, done) {
     var chip = r.state === "done" ? '<span class="chip done">' + esc(STOPS[r.stop_reason] || r.stop_reason) + "</span>"
@@ -241,28 +312,23 @@
       var tableText = tables ? " at " + num(tables) + (tables === 1 ? " table" : " tables") : " (no tables played)";
       var handText = plan.tables && plan.hand_cap ? "up to " + num(plan.hand_cap) + " hands a table"
         : num(hands) + (hands === 1 ? " hand played" : " hands played");
-      var net = s.tables.reduce(function (a, r) { return a + r.chal.net; }, 0) / 100;
-      var hz = s.tables.reduce(function (a, r) { return a + (r.wall ? r.wall.hz : 0); }, 0);
-      var cards = res
-        ? card("Hands", num(res.hands)) + card("bb/100", '<span class="' + cls(res.bb_per_100) + '">' + signed(res.bb_per_100, 1) +
-            '</span> <span class="note">\u00B1 ' + num(res.se_bb_per_100, 1) + "</span>") +
-          card("Net", '<span class="' + cls(res.net_bb) + '">' + signed(res.net_bb, 1) + " bb</span>") + card("Hz", num(res.hz)) +
-          card("Stopped by", Object.keys(res.stops).map(function (k) { return esc(STOPS[k] || k) + " \u00D7 " + res.stops[k]; }).join(", "))
-        : card("Hands", num(hands) + (live && plan.tables ? ' <span class="note">' + Math.round(100 * s.progress) + "% done</span>" : "")) +
-          card(live ? "Net so far" : "Net", '<span class="' + cls(net) + '">' + signed(net, 1) + " bb</span>") +
-          (live ? card("Hz", num(hz)) : card("Result", s.state === "failed" ? "Given up" : "Not published"));
+      // Under the two lines: what stopped the tables, or why there is no result, or how far a fixed plan has got.
+      var status = res ? "Stopped by " + Object.keys(res.stops).map(function (k) { return esc(STOPS[k] || k) + " \u00D7 " + res.stops[k]; }).join(", ")
+        : live ? (plan.tables ? Math.round(100 * s.progress) + "% done" : "")
+        : '<span class="chip failed">' + (s.state === "failed" ? "Given up" : "Not published") + "</span>";
       redraw(main,
         '<a class="back" data-key="back" href="' + BASE + '/">\u2190 Sessions</a>' +
         "<h1>" + (live ? '<span class="dot"></span>' : "") + esc(plan.challenger.name) + tableText + "</h1>" +
         '<p class="sub">' + esc(when(s.started)) + " \u00B7 " + handText + " \u00B7 against " +
         esc(plan.pool.map(function (e) { return e.name; }).join(", ")) +
         (s.state === "unpublished" ? ' \u00B7 <span class="error">its tables stopped and no result was published</span>' : "") + "</p>" +
-        '<div class="cards">' + cards + "</div>" +
+        (one.row ? lines(one.row, false) : "") + (status ? '<p class="note" id="status">' + status + "</p>" : "") +
         '<p class="note" id="download"><a data-key="download" href="' + BASE + "/api/s/" + encodeURIComponent(s.id) + '/hands.jsonl.gz" download>Download hand logs</a> · Hand logs are kept for 14 days; download them to keep them.' +
         (st.partial ? (s.state === "failed" ? " The boards cover the hand logs received before the session was given up."
           : " The live boards stop at the hands read so far; the whole boards come with the result.") : "") + "</p>" +
         (live ? '<div class="panel"><h2>Tables</h2><div class="tgrid">' + s.tables.map(function (r, i) { return tableCard(r, s.table_progress[i]); }).join("") + "</div></div>" : "") +
         '<div class="panel"><h2>Your chips over hands</h2>' + (st.hands ? chart(st.chips) + '<p class="note">The bold line is your total at each table\u2019s hand 1, 2, 3\u2026; the faint lines are the tables, which ran at different speeds.</p>' : '<p class="empty">No hands yet.</p>') + "</div>" +
+        computePanel(s.compute, live) +
         (live ? "" : boards(s, st)) +
         logPanel(one.log, live));
       // Only waves are sealed on failure; a fixed run can still publish its result.

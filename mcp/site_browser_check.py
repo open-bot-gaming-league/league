@@ -10,9 +10,38 @@ Chrome: $OBGL_BROWSER_CHROME, else Playwright's own.
 """
 
 import os
+import re
 import sys
 
 NAV = ["Sessions", "Six-seat table", "Heads-up table", "Your bots"]  # signed in
+
+
+def said(locator):
+    """A summary line's text as read: its parts (each a box of its own) one space apart."""
+    return " ".join(locator.inner_text().split())
+
+
+def measured_run(lost=False):
+    """A session's run with times as measured in the cloud (three tables
+    in two waves), put through session_open.compute as the server does:
+    (compute, the hands at each table). lost: its last table's end, and
+    its wave's, never came."""
+    import session_open
+
+    def at(s):  # seconds after 09:34:50 UTC, as a record's RFC 3339 time
+        return f"2026-12-09T09:{34 + int(50 + s) // 60:02d}:{(50 + s) % 60:06.3f}Z"
+    q = session_open.epoch(at(0))
+    times = [(6.1, 18.1, 121.8, 3792), (8.5, 17.7, 121.7, 4653), (74.1, 84.1, 123.1, 1758)]
+    records = [{"table": t, "state": "done", "stop_reason": "stopped", "hands": n,
+                "wall": {"times": {"up": at(up), "loading": at(up + 0.5), "ready": at(ready), "hand1": at(ready + 0.01), "ended": at(end)}}}
+               for t, (up, ready, end, n) in enumerate(times)]
+    progress = {"launches": [{"wave": 1, "first": 0, "tables": 2, "per_task": 1, "at": q, "ended": q + 124},
+                             {"wave": 2, "first": 2, "tables": 1, "per_task": 1, "at": q + 65, "ended": q + 126}]}
+    if lost:  # the last table's end never came, nor its wave's: its record last showed 30 s of play
+        records[2] = {**records[2], "state": "running", "wall": {"clock0": at(84.2), "elapsed_ms": 30_000,
+                                                                 "times": {k: v for k, v in records[2]["wall"]["times"].items() if k != "ended"}}}
+        progress["launches"][1]["ended"] = None
+    return session_open.compute(progress, records, q, True), [n for *_, n in times]
 
 
 def header(page):
@@ -240,15 +269,14 @@ def main():
             try:
                 for given_up in (False, True):
                     page.goto(base + "/table/sessions/alices")
-                    page.wait_for_selector("#content .cards")
+                    page.wait_for_selector("#content .summary")
                     assert page.locator("#content h1").inner_text().endswith(" at 2 tables")
                     assert "80 hands played" in page.locator("#content .sub").inner_text()
                     assert "up to 0" not in page.locator("#content .sub").inner_text()
-                    cards = {c.locator(".k").text_content(): c.locator(".v").inner_text()
-                             for c in page.locator("#content .card").all()}
-                    assert cards["Hands"] == "80" and "Net" in cards and "Net so far" not in cards, cards
-                    if given_up:
-                        assert cards["Result"] == "Given up" and "Hz" not in cards, cards
+                    assert page.locator("#content .summary .l1").inner_text().startswith("80 hands")
+                    assert "so far" not in page.locator("#content .summary .l1").inner_text()
+                    status = page.locator("#content #status").inner_text()
+                    assert ("Given up" in status) == given_up and ("Stopped by" in status) != given_up, status
             finally:
                 page.unroute(one, waves)
 
@@ -272,10 +300,103 @@ def main():
                 assert detail.get_by_text("Net so far", exact=True).count() == 0
                 published = True
                 detail.clock.fast_forward(15_000)
-                detail.locator("#content .cards").get_by_text("Stopped by", exact=True).wait_for(timeout=4000)
-                assert not detail.locator("#content .cards").get_by_text("Given up", exact=True).count()
+                detail.locator("#content #status").get_by_text("Stopped by", exact=False).wait_for(timeout=4000)
+                assert not detail.locator("#content #status").get_by_text("Given up", exact=True).count()
             finally:
                 detail.close()
+
+        @step("SUMMARY: a finished session's two lines (hands, bb/100 with its range, net, place; tables at their Hz), and Cloud Compute says honestly that a session filed before tables' times were kept has no timeline")
+        def _():
+            page.goto(base + "/table/sessions/alices")
+            page.wait_for_selector("#content .summary")
+            l1, l2 = said(page.locator("#content .summary .l1")), said(page.locator("#content .summary .l2"))
+            assert re.fullmatch(r"80 hands \u00B7 [+\u2212][\d,]+ bb/100 \u00B1 [\d,]+ \u00B7 \([+\u2212][\d,]+ to [+\u2212][\d,]+\) \u00B7 [+\u2212][\d,]+ bb \u00B7 [1-6](st|nd|rd|th)", l1), l1
+            assert re.fullmatch(r"2 tables @ [\d,]+ Hz", l2), l2  # a directory's session: no waves, no times
+            assert page.locator("#content .summary .place").inner_text() in ("1st", "2nd", "3rd", "4th", "5th", "6th")
+            assert "before the league kept each table\u2019s times" in page.locator("#compute").inner_text()
+            assert page.locator("#compute svg").count() == 0
+
+        @step("COMPUTE: a session run in waves: the line says tables @ Hz, jobs in waves, runtime and total, and Cloud Compute draws each table's start and play with its own Hz, the second wave's launch and queue to done")
+        def _():
+            one = "**/table/sessions/api/s/alices"
+            compute, hands = measured_run()
+
+            def waves(route):
+                body = route.fetch().json()
+                body["session"]["compute"] = compute
+                body["row"].update(tables=3, hz=127, compute={k: compute[k] for k in ("jobs", "waves", "runtime", "total", "total_bound")})
+                route.fulfill(json=body)
+
+            page.route(one, waves)
+            try:
+                page.goto(base + "/table/sessions/alices")
+                page.wait_for_selector("#compute svg")
+                l2 = said(page.locator("#content .summary .l2"))
+                assert l2 == "3 tables @ 127 Hz \u00B7 3 jobs in 2 waves \u00B7 1m45s runtime \u00B7 2m06s total", l2
+                got = page.evaluate("""() => {
+  const svg = document.querySelector('#compute svg'), cs = getComputedStyle(document.documentElement);
+  return {texts: [...svg.querySelectorAll('text')].map(t => t.textContent),
+          play: [...svg.querySelectorAll('rect')].filter(r => r.getAttribute('fill') === 'var(--copper)').length,
+          start: [...svg.querySelectorAll('rect')].filter(r => r.getAttribute('fill') === 'var(--rim)').length,
+          copper: cs.getPropertyValue('--copper').trim(), fits: svg.getBoundingClientRect().right <= document.querySelector('#compute').getBoundingClientRect().right + 0.5};
+}""")
+                assert got["play"] == 3 and got["start"] == 6 and got["copper"] == "#b9794c" and got["fits"], got
+                for want in ("3,792 hands \u00B7 37 Hz", "4,653 hands \u00B7 45 Hz", "1,758 hands \u00B7 45 Hz",
+                             "wave 2 launched +1m05s", "queue to done 2m06s", "queued", "start 18s", "start 19s"):
+                    assert want in got["texts"], (want, got["texts"])
+                if shots:
+                    page.locator("#compute").screenshot(path=os.path.join(shots, "session-compute-1280.png"))
+                    page.screenshot(path=os.path.join(shots, "session-summary-1280.png"))
+                # At a phone's width the two lines stay on screen and the panel scrolls inside itself, its labels full size.
+                page.set_viewport_size({"width": 390, "height": 800})
+                narrow = page.evaluate("""() => { const s = document.querySelector('#compute .scroll'), sum = document.querySelector('#content .summary');
+  return {scrolls: s.scrollWidth > s.clientWidth, sum: sum.getBoundingClientRect().right, panel: document.querySelector('#compute').getBoundingClientRect().right}; }""")
+                assert narrow["scrolls"] and narrow["sum"] <= 390 and narrow["panel"] <= 390, narrow
+                if shots:
+                    page.screenshot(path=os.path.join(shots, "session-summary-390.png"), full_page=True)
+                page.set_viewport_size({"width": 1280, "height": 800})
+            finally:
+                page.unroute(one, waves)
+
+        @step("LOST: a table whose end never came plays to the latest its record showed, says its end was not recorded, and with the last wave's end unknown the total is the least it was")
+        def _():
+            one = "**/table/sessions/api/s/alices"
+            compute, _ = measured_run(lost=True)
+            assert compute["runtime"] is None and compute["total_bound"], compute
+
+            def lost(route):
+                body = route.fetch().json()
+                body["session"]["compute"] = compute
+                body["row"].update(compute={k: compute[k] for k in ("jobs", "waves", "runtime", "total", "total_bound")})
+                route.fulfill(json=body)
+
+            page.route(one, lost)
+            try:
+                page.goto(base + "/table/sessions/alices")
+                page.wait_for_selector("#compute svg")
+                l2 = said(page.locator("#content .summary .l2"))
+                assert "runtime" not in l2 and "\u2265 " in l2 and l2.endswith(" total"), l2
+                got = page.evaluate("""() => { const svg = document.querySelector('#compute svg');
+  return {texts: [...svg.querySelectorAll('text')].map(t => t.textContent),
+          play: [...svg.querySelectorAll('rect')].filter(r => r.getAttribute('fill') === 'var(--copper)').length}; }""")
+                assert got["play"] == 3 and "1,758 hands \u00B7 end not recorded" in got["texts"], got
+            finally:
+                page.unroute(one, lost)
+
+        @step("LISTROW: a row's \u25B8 opens its two lines with the bots it played against, without leaving the list; again closes them")
+        def _():
+            page.goto(base + "/table/sessions/")
+            tw = page.locator('tr.row[data-id="alices"] button.tw')
+            tw.click()
+            detail = page.locator('tr.row[data-id="alices"] + tr.detail')
+            detail.wait_for()
+            assert page.url == base + "/table/sessions/" and tw.get_attribute("aria-expanded") == "true"
+            assert detail.locator(".summary .l1").inner_text().startswith("80 hands")
+            assert detail.locator(".summary .l3").inner_text().startswith("vs "), detail.locator(".summary .l3").inner_text()
+            if shots:
+                page.screenshot(path=os.path.join(shots, "sessions-open-1280.png"))
+            page.locator('tr.row[data-id="alices"] button.tw').click()
+            page.wait_for_selector('tr.row[data-id="alices"] + tr.detail', state="detached")
 
         @step("LATEST: only sessions with a result count, even when newer rows show a partial score")
         def _():
