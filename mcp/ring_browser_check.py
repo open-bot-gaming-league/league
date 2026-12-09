@@ -315,21 +315,28 @@ def main():
                     page.set_viewport_size({"width": w, "height": h})
                     page.wait_for_timeout(400)  # the table lays itself out again (a ResizeObserver)
                     got = page.evaluate("""() => {
+  // The person's plate as wide as it gets (a rebuy, and an agent's long name beside theirs), whatever the
+  // hands so far left it: the moves meeting it only once they have bought in again is still a miss.
+  const you = document.querySelector('.seat.you'), n = you.querySelector('.n'), tag = you.querySelector('.tag');
+  const kept = [n.textContent, tag.textContent];
+  n.textContent = 'You & Claude the long-named agent'; tag.textContent = 'rebuys 12';
   const r = e => e.getBoundingClientRect(), d = r(document.getElementById('dock')), t = r(document.getElementById('table'));
   const inView = b => b.width > 0 && b.left >= 0 && b.top >= 0 && b.right <= innerWidth + 0.5 && b.bottom <= innerHeight + 0.5;
   const inside = (b, o) => b.left >= o.left - 0.5 && b.right <= o.right + 0.5 && b.top >= o.top - 0.5 && b.bottom <= o.bottom + 0.5;
   const meet = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
   const se = document.scrollingElement;
-  return {
+  const got = {
     docked: getComputedStyle(document.getElementById('dock')).position === 'absolute',
     scrolls: se.scrollHeight > innerHeight + 1 || se.scrollWidth > innerWidth + 1,
     dock: inView(d), moves: [...document.querySelectorAll('#dock button, #dock input')].filter(e => !(inside(r(e), d) && inView(r(e)))).map(e => e.id || e.textContent.trim()),
     table: inView(t),
     lowerRight: d.left >= t.left + t.width / 2 && d.top >= t.top + t.height / 2 && d.right <= t.right + 0.5 && d.bottom <= t.bottom + 0.5,
     under: d.top >= t.bottom - 0.5,
-    seats: [...document.querySelectorAll('.seat')].filter(s => meet(r(s), d)).map(s => s.querySelector('.n').textContent),
+    seats: [...document.querySelectorAll('.seat')].filter(s => meet(r(s), d)),
     spills: [...document.querySelectorAll('#actions button')].filter(e => e.scrollWidth > e.clientWidth + 1).map(e => e.textContent.trim()),
-  }; }""")
+  };
+  [n.textContent, tag.textContent] = kept;  // the page's own text back before naming the seats
+  return {...got, seats: got.seats.map(s => s.querySelector('.n').textContent)}; }""")
                     if SHOTS and (w, h) in ((1280, 720), (1920, 1080), (1024, 768)):
                         page.screenshot(path=os.path.join(SHOTS, f"ring-play-{w}x{h}.png"))
                     if (w, h) in DOCKS:

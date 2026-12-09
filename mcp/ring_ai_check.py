@@ -212,14 +212,23 @@ def main():
                 page.set_viewport_size({"width": w, "height": h})
                 page.wait_for_timeout(500)
                 got = page.evaluate("""() => {
+  // The owner's plate as wide as it gets (a rebuy, and an agent's long name beside theirs), whatever the
+  // hands so far left it: the moves meeting it only once the owner has bought in again is still a miss.
+  const you = document.querySelector('.seat.you'), n = you.querySelector('.n'), tag = you.querySelector('.tag');
+  const kept = [n.textContent, tag.textContent];
+  n.textContent = 'You & Claude the long-named agent'; tag.textContent = 'rebuys 12';
   const r = e => e.getBoundingClientRect(), d = r(document.getElementById('dock'));
   const inView = b => b.width > 0 && b.left >= 0 && b.top >= 0 && b.right <= innerWidth + 0.5 && b.bottom <= innerHeight + 0.5;
   const meet = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
   const top = Math.max(0, ...[...document.querySelectorAll('header')].map(h => r(h).bottom).filter(b => b < innerHeight / 2));
-  return {dock: inView(d), out: [...document.querySelectorAll('.seat')].filter(s => !inView(r(s)) || r(s).top < top - 0.5).map(s => s.querySelector('.n').textContent),
+  const seats = [...document.querySelectorAll('.seat')];
+  const got = {dock: inView(d), out: seats.filter(s => !inView(r(s)) || r(s).top < top - 0.5),
           spills: [...document.querySelectorAll('.seat .ai')].filter(e => e.scrollWidth > e.clientWidth + 0.5 || r(e).right > r(e.closest('.seat')).right).map(e => e.textContent),
-          seats: [...document.querySelectorAll('.seat')].filter(s => meet(r(s), d)).map(s => s.querySelector('.n').textContent),
-          ai: [2, 5].map(i => document.querySelectorAll('.seat')[i].querySelector('.ai').textContent)};
+          seats: seats.filter(s => meet(r(s), d)),
+          ai: [2, 5].map(i => seats[i].querySelector('.ai').textContent)};
+  [n.textContent, tag.textContent] = kept;  // the page's own text back before naming the seats
+  const name = s => s.querySelector('.n').textContent;
+  return {...got, out: got.out.map(name), seats: got.seats.map(name)};
 }""")
                 if SHOTS:
                     page.screenshot(path=os.path.join(SHOTS, f"ring-ai-{w}x{h}.png"))
