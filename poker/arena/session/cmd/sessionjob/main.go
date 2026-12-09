@@ -15,6 +15,8 @@
 //	OBGL_SESSION_WAIT       how long to wait for a plan (a Go duration; 2m)
 //	OBGL_SESSION_LEASE      seconds of each lease on the plan (60; renewed at a third of it)
 //	OBGL_SESSION_WORK       where modules and data are written (a temporary directory)
+//	OBGL_SESSION_NATIVE     the image's precompiled house modules (ringtable precompile): a
+//	                        module with its artifact there loads from it; optional
 //
 // A plan message's data is {"v": 1, "plan": <the plan>, "secret": ...,
 // "modules": {sha: gs://...}, "data": {sha: {path: gs://...}}}: each data
@@ -107,14 +109,20 @@ func run(log *slog.Logger) error {
 		}
 		defer os.RemoveAll(work)
 	}
+	native := os.Getenv("OBGL_SESSION_NATIVE")
+	if native != "" {
+		if info, err := os.Stat(native); err != nil || !info.IsDir() {
+			return fmt.Errorf("sessionjob: OBGL_SESSION_NATIVE %q is not a directory", native)
+		}
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	ps := pubsub.New(project)
 	if isWave {
-		w.files, w.records, w.work, w.now, w.log = storage.New(), ps.Topic(records), work, time.Now, log
+		w.files, w.records, w.work, w.native, w.now, w.log = storage.New(), ps.Topic(records), work, native, time.Now, log
 		return w.play(ctx)
 	}
-	err = job(ctx, config{plans: ps.Subscription(plans), records: ps.Topic(records), files: storage.New(), work: work,
+	err = job(ctx, config{plans: ps.Subscription(plans), records: ps.Topic(records), files: storage.New(), work: work, native: native,
 		wait: wait, lease: lease, every: time.Duration(lease) * time.Second / 3, now: time.Now, log: log})
 	if errors.Is(err, errNoPlan) {
 		log.Info("no plan", "waited", wait.String())

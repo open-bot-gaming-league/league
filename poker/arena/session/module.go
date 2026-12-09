@@ -42,11 +42,18 @@ type cached struct {
 // get is the module with sha, loaded from wasm (and native, its artifact,
 // if it has one) if it is the first; a module that fails to compile is not
 // kept, so it fails again. An artifact that cannot be used is logged, with
-// why, and the module is compiled instead.
+// why, and the module is compiled instead. A module loaded with an
+// artifact is kept apart from one loaded from its wasm alone, so a load
+// with no artifact (Load: a coach's module) never gets a program an
+// artifact made, whatever loaded the same sha first.
 func (c *programCache) get(name, sha string, wasm, native []byte) (cached, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if p, ok := c.by[sha]; ok {
+	key := sha
+	if native != nil {
+		key += " native"
+	}
+	if p, ok := c.by[key]; ok {
 		return p, nil
 	}
 	p, stale, err := c.load(wasm, native)
@@ -57,7 +64,7 @@ func (c *programCache) get(name, sha string, wasm, native []byte) (cached, error
 		return cached{}, err
 	}
 	got := cached{prog: p, precompiled: native != nil && stale == nil}
-	c.by[sha] = got
+	c.by[key] = got
 	return got, nil
 }
 
@@ -81,6 +88,18 @@ func LoadHouse(spec, nativeDir string) (*Module, error) {
 		return nil, fmt.Errorf("session: LoadHouse with no directory of artifacts")
 	}
 	return loadSpec(spec, nativeDir)
+}
+
+// LoadHouseParts is LoadHouse's bot given in parts, as Load takes them.
+// Any module may be given: only one whose sha has an artifact in
+// nativeDir loads from it, and nativeDir is the image's, so a coach's
+// module loads from the image's own artifact only when it is, byte for
+// byte, a module the image compiled.
+func LoadHouseParts(name, path, dataDir, nativeDir string) (*Module, error) {
+	if nativeDir == "" {
+		return nil, fmt.Errorf("session: LoadHouseParts with no directory of artifacts")
+	}
+	return load(name, path, dataDir, nativeDir)
 }
 
 func loadSpec(spec, nativeDir string) (*Module, error) {

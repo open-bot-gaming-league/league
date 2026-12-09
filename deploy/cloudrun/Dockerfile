@@ -218,6 +218,9 @@ ENV OBGL_BOTCHECK_NATIVE=./arena/ring/native
 # are the deploy's to set; until they are, no session is queued.
 ENV OBGL_SESSIONPLAN=/app/arena/bin/sessionplan
 ENV OBGL_SESSION_POOL=/app/session-pool.json
+# The session job (the same image) loads the pool's modules from the
+# artifacts compiled above, rather than compiling them at every table.
+ENV OBGL_SESSION_NATIVE=/app/arena/ring/native
 # Ranked tables: what the runner plays them with. Where the records go
 # (OBGL_RECORDS, also the table's -records) and where the bots' files are
 # (OBGL_BOT_FILES_DIR) are the deploy's: RANKED-TABLES.md. The house bots'

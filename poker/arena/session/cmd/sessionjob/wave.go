@@ -60,6 +60,7 @@ type wave struct {
 	deadline  time.Time
 	memory    map[string]uint64 // OBGL_SESSION_MEMORY: a bot's reservation raised since the plan, by name
 	work      string
+	native    string // OBGL_SESSION_NATIVE: the image's precompiled house modules ("": none)
 	now       func() time.Time
 	log       *slog.Logger
 }
@@ -132,7 +133,7 @@ func (w wave) play(ctx context.Context) error {
 	if !stopped {
 		need := seated(p, n) // only the bots these tables seat come down
 		log.Info("tables", "tables", n, "bots", len(need), "deadline", w.deadline.UTC().Format(time.RFC3339))
-		mods, fetched = fetch(ctx, w.files, w.work, req.Modules, req.Data, need, w.now, log)
+		mods, fetched = fetch(ctx, fetcher{files: w.files, work: w.work, native: w.native, now: w.now, log: log}, req.Modules, req.Data, need, p.Challenger.Name)
 	}
 	seat := func(_ int, e session.Entrant) (sdk.Bot, error) {
 		if fetched != nil {
@@ -147,7 +148,7 @@ func (w wave) play(ctx context.Context) error {
 	recs, err := session.RunTables(ctx, p, n, session.Options{Seat: seat, Sink: sink,
 		Stop: func() bool { return stopped || stop() }, Deadline: w.deadline, EndOnOutgrowth: true, Loaded: true})
 	for _, r := range recs {
-		log.Info("table", "table", r.Table, "hands", r.Hands, "stop", r.Stop)
+		log.Info("table", "table", r.Table, "hands", r.Hands, "stop", r.Stop, "seats_ms", r.Wall.LoadMS)
 	}
 	if err := errors.Join(err, fetched); err != nil {
 		return err

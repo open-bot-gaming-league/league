@@ -46,6 +46,7 @@ type config struct {
 	records session.Publisher
 	files   files
 	work    string        // where modules and data are written
+	native  string        // OBGL_SESSION_NATIVE: the image's precompiled house modules ("": none)
 	wait    time.Duration // for a plan, before giving up with none
 	lease   int           // seconds of each lease on the plan
 	every   time.Duration // how often the lease is renewed
@@ -184,7 +185,8 @@ func play(ctx context.Context, c config, m pubsub.Received) error {
 	run := session.Execution{Attempt: max(1, m.DeliveryAttempt), Started: c.now()}
 	log := c.log.With("session", p.Session, "attempt", run.Attempt)
 	log.Info("plan", "plan_sha", p.SHA(), "tables", p.Tables, "hand_cap", p.HandCap)
-	mods, err := fetch(ctx, c.files, c.work, pm.Modules, pm.Data, append([]session.Entrant{p.Challenger}, p.Pool...), c.now, log)
+	mods, err := fetch(ctx, fetcher{files: c.files, work: c.work, native: c.native, now: c.now, log: log}, pm.Modules, pm.Data,
+		append([]session.Entrant{p.Challenger}, p.Pool...), p.Challenger.Name)
 	if err != nil {
 		return err
 	}
@@ -213,26 +215,33 @@ func play(ctx context.Context, c config, m pubsub.Received) error {
 	return nil
 }
 
-// fetcher is what fetch needs: where the files are, where they go, and a
-// clock for the log.
+// fetcher is what fetch needs: where the files are, where they go, the
+// image's precompiled house modules, and a clock for the log.
 type fetcher struct {
-	files files
-	work  string
-	now   func() time.Time
-	log   *slog.Logger
+	files  files
+	work   string
+	native string // OBGL_SESSION_NATIVE: the image's artifacts (session.LoadHouseParts); "" compiles every module
+	now    func() time.Time
+	log    *slog.Logger
 }
 
 // fetch brings each entrant's module and data into work, each sha once,
 // from where modules and data say they are, and loads them; a module or
-// data whose sha is not the entrant's is refused.
-func fetch(ctx context.Context, fs files, work string, modules map[string]string, data map[string]map[string]string,
-	entrants []session.Entrant, now func() time.Time, log *slog.Logger) (map[string]*session.Module, error) {
-	c := fetcher{files: fs, work: work, now: now, log: log}
+// data whose sha is not the entrant's is refused. A module the image
+// precompiled (one with its artifact in c.native) loads from that, any
+// other is compiled. The coach's bot (the entrant named coach) is always
+// compiled from its wasm, even byte for byte a house module. Each bot's
+// times are logged: when its fetch started, when its files were down,
+// when it was loaded.
+func fetch(ctx context.Context, c fetcher, modules map[string]string, data map[string]map[string]string,
+	entrants []session.Entrant, coach string) (map[string]*session.Module, error) {
 	mods := map[string]*session.Module{}
+	start := c.now()
 	for _, e := range entrants {
+		began := c.now()
 		wasm := filepath.Join(c.work, "modules", e.Module+".wasm")
 		if _, err := os.Stat(wasm); err != nil {
-			if err := getModule(ctx, c, modules, e.Module, wasm, log); err != nil {
+			if err := getModule(ctx, c, modules, e.Module, wasm, c.log); err != nil {
 				return nil, fmt.Errorf("sessionjob: %s's module: %w", e.Name, err)
 			}
 		}
@@ -240,12 +249,19 @@ func fetch(ctx context.Context, fs files, work string, modules map[string]string
 		if e.Data != "" {
 			dir = filepath.Join(c.work, "data", e.Data)
 			if _, err := os.Stat(dir); err != nil {
-				if err := getData(ctx, c, data, e.Data, dir, log); err != nil {
+				if err := getData(ctx, c, data, e.Data, dir, c.log); err != nil {
 					return nil, fmt.Errorf("sessionjob: %s's data: %w", e.Name, err)
 				}
 			}
 		}
-		m, err := session.Load(e.Name, wasm, dir)
+		down := c.now()
+		var m *session.Module
+		var err error
+		if c.native != "" && e.Name != coach {
+			m, err = session.LoadHouseParts(e.Name, wasm, dir, c.native)
+		} else {
+			m, err = session.Load(e.Name, wasm, dir)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -253,10 +269,18 @@ func fetch(ctx context.Context, fs files, work string, modules map[string]string
 			return nil, fmt.Errorf("sessionjob: %s came down as module %s data %q; the plan has module %s data %q",
 				e.Name, m.Module, m.Data, e.Module, e.Data)
 		}
+		loaded := c.now()
+		c.log.Info("bot", "name", e.Name, "module", e.Module, "precompiled", m.Precompiled,
+			"fetch_start", stamp(began), "fetched", stamp(down), "loaded", stamp(loaded),
+			"fetch_ms", down.Sub(began).Milliseconds(), "load_ms", loaded.Sub(down).Milliseconds())
 		mods[e.Name] = m
 	}
+	c.log.Info("bots ready", "bots", len(mods), "ms", c.now().Sub(start).Milliseconds())
 	return mods, nil
 }
+
+// stamp is a time as the log gives it: UTC, to the nanosecond.
+func stamp(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
 
 // getModule downloads the module the plan message gives for sha to path.
 func getModule(ctx context.Context, c fetcher, where map[string]string, sha, path string, log *slog.Logger) error {

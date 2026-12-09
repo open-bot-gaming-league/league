@@ -507,10 +507,14 @@ The build does compile the ring modules to machine code (`ringtable
 precompile`, into `./arena/ring/native/`, one file per module sha), and the
 entrypoint starts the ring table with `-native ./arena/ring/native`, so it
 loads its pool in milliseconds; compiling the two modules at start took
-about 15 s of a cold start on one vCPU. Only the ring table's house pool
-loads machine code this way; every other module (a coach's bot, a session
-job's) is compiled from its wasm. The ring table's log says, for each bot,
-`precompiled` or `compiled`. `compiled` for a module that has a file there
+about 15 s of a cold start on one vCPU. The session job loads the same
+files (`OBGL_SESSION_NATIVE`, set in the image): a module it fetches whose
+sha has a file there (a house bot of the session pool) loads from it.
+Only the house modules load machine code this way; a coach's bot is
+always compiled from its wasm, even one byte for byte a house module. The ring table's log says, for
+each bot, `precompiled` or `compiled`; the session job's `bot` line says
+`precompiled`, with when the bot's fetch started, when its files were
+down and when it was loaded. `compiled` for a module that has a file there
 comes with a line saying why the file was not used (made by another
 wasmtime, or changed): the start is then that much slower, and nothing else
 differs.

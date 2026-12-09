@@ -267,3 +267,53 @@ func TestLoadHouseUsesItsArtifacts(t *testing.T) {
 		t.Fatal("LoadHouse with no directory")
 	}
 }
+
+// A module loaded from its artifact and the same module loaded from its
+// wasm alone are kept apart in the process: Load (a coach's module) never
+// gets a program an artifact made, in either order, and LoadHouse still
+// gets its artifact's after a Load of the same bytes.
+func TestLoadNeverReusesAnArtifactsProgram(t *testing.T) {
+	built, err := Build("../guests/tgen")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := compiled
+	defer func() { compiled = old }()
+	for _, houseFirst := range []bool{true, false} {
+		compiled = &programCache{load: arena.LoadNative, by: map[string]cached{}}
+		dir, path := t.TempDir(), filepath.Join(t.TempDir(), "m.wasm")
+		if err := os.WriteFile(path, built, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		art, err := arena.Precompile(built)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, NativeName(built)), art, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		house := func() bool {
+			m, err := LoadHouseParts("H", path, "", dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return m.Precompiled
+		}
+		coach := func() bool {
+			m, err := Load("C", path, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			return m.Precompiled
+		}
+		var h, c bool
+		if houseFirst {
+			h, c = house(), coach()
+		} else {
+			c, h = coach(), house()
+		}
+		if !h || c {
+			t.Fatalf("house first %v: house precompiled %v, coach precompiled %v", houseFirst, h, c)
+		}
+	}
+}

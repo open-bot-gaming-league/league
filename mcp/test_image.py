@@ -207,3 +207,18 @@ def test_image_py_refuses_a_run_form_it_does_not_know():
         except SystemExit:
             continue
         raise AssertionError(f"accepted {rest!r}")
+
+
+def test_the_session_job_loads_the_session_pool_from_the_images_artifacts():
+    """OBGL_SESSION_NATIVE (sessionjob: session.LoadHouseParts) is the
+    directory the image precompiles into, given whole (the job runs from
+    anywhere), and every module of the session pool is precompiled there."""
+    with open(DOCKERFILE, encoding="utf-8") as f:
+        text = f.read()
+    env = dict(tok.partition("=")[::2] for line in re.findall(r"^ENV (.+)$", text, re.M) for tok in shlex.split(line))
+    assert env["OBGL_SESSION_NATIVE"] == "/app/arena/ring/native"
+    assert re.search(r"^WORKDIR /app$", text, re.M)
+    precompiled = re.search(r"^RUN ./arena/bin/ringtable precompile ./arena/ring/native (.+)$", text, re.M).group(1).split()
+    with open(os.path.join(MCP, "..", "deploy", "cloudrun", "session-pool.json"), encoding="utf-8") as f:
+        for b in json.load(f)["bots"]:
+            assert "./" + b["module"] in precompiled, b["name"]
