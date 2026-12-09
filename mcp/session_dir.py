@@ -33,10 +33,13 @@ BIG_BLIND = 100  # chips: the arena's session.BigBlind
 SEATS = 6
 # A seat's position by its distance from the button, round the table.
 POSITIONS = ("BTN", "SB", "BB", "UTG", "HJ", "CO")
-# Where a hand ended for the challenger (Boards' endings): the round it folded in, else how it was won or lost.
 # A seat's flop continuation bets (Boards, _cbets): chances to make one, made, faced, folded to.
 CBETS = ("cbet_chances", "cbet", "fcb_chances", "fcb")
+# Where a hand ended for the challenger (Boards' endings): the round it folded in, else how it was won or lost.
 ENDINGS = ("fold_preflop", "fold_flop", "fold_turn", "fold_river", "uncontested", "showdown")
+# The challenger's best made hand when a hand ended (Boards' made, _made); the last takes in every hand above two pair.
+MADE = ("high_card", "pair", "two_pair_plus")
+CARD_RANKS, CARD_SUITS = "23456789TJQKA", "cdhs"  # a card's name is its rank and suit: "As", "Td" (session.Cards)
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 
 
@@ -274,6 +277,12 @@ class Boards:
                it: folded before the flop, on the flop, turn or river; won
                with no showdown (everyone else folded); or at a showdown.
                They sum to its hands and its net.
+    made       the challenger's hands and net by the best hand its two
+               cards made with the board as dealt when the hand ended for
+               it (_board_seen: a fold on the flop sees the flop only;
+               _made): high card, a pair, or two pair or better. A hand
+               it folded before the flop is not counted, so these sum to
+               its hands and net less those of endings' fold_preflop.
 
     Each opponent, and `you`, also has its flop continuation bets, counted
     a seat a hand like VPIP: cbet_chances (it made the last raise before
@@ -300,6 +309,7 @@ class Boards:
         self.pos = {p: {"hands": 0, "net": 0} for p in POSITIONS}
         self.you = {"hands": 0, "vpip": 0, "pfr": 0, **dict.fromkeys(CBETS, 0)}
         self.ends = {e: {"hands": 0, "net": 0} for e in ENDINGS}
+        self.made = {m: {"hands": 0, "net": 0} for m in MADE}
 
     def records(self, records: list[dict]) -> None:
         for r in records:
@@ -332,9 +342,14 @@ class Boards:
         cb = _cbets(h["events"])
         for k in CBETS:
             self.you[k] += me["chair"] in cb[k]
-        end = self.ends[_ending(h, me["chair"])]
+        ending = _ending(h, me["chair"])
+        end = self.ends[ending]
         end["hands"] += 1
         end["net"] += net
+        if ending != "fold_preflop":
+            made = self.made[_made(me["cards"] + _board_seen(h, me["chair"]))]
+            made["hands"] += 1
+            made["net"] += net
         copies: dict[str, int] = {}
         together: set[str] = set()
         for s in h["seats"]:
@@ -378,7 +393,8 @@ class Boards:
                 "positions": [{"position": p, "hands": v["hands"], "net_bb": _bb(v["net"])}
                               for p, v in self.pos.items()],
                 "you": dict(self.you),
-                "endings": [{"ending": e, "hands": v["hands"], "net_bb": _bb(v["net"])} for e, v in self.ends.items()]}
+                "endings": [{"ending": e, "hands": v["hands"], "net_bb": _bb(v["net"])} for e, v in self.ends.items()],
+                "made": [{"made": m, "hands": v["hands"], "net_bb": _bb(v["net"])} for m, v in self.made.items()]}
 
 
 def _cbets(events: list[dict]) -> dict[str, set[int]]:
@@ -416,13 +432,50 @@ def _cbets(events: list[dict]) -> dict[str, set[int]]:
     return out
 
 
+def _folded(h: dict, chair: int) -> int | None:
+    """The round the seat in chair folded in in hand h (0 before the flop),
+    or None if it never folded."""
+    for e in h["events"]:
+        if e["seat"] == chair and e["kind"] == "fold":
+            return min(e["round"], 3)
+    return None
+
+
 def _ending(h: dict, chair: int) -> str:
     """Where hand h ended for the seat in chair: the round it folded in, or,
     if it never folded, at a showdown or with everyone else folded."""
-    for e in h["events"]:
-        if e["seat"] == chair and e["kind"] == "fold":
-            return ENDINGS[min(e["round"], 3)]
+    folded = _folded(h, chair)
+    if folded is not None:
+        return ENDINGS[folded]
     return "showdown" if h.get("showdown") else "uncontested"
+
+
+def _board_seen(h: dict, chair: int) -> list[str]:
+    """The board as dealt when hand h ended for the seat in chair: up to the
+    round it folded in (none of it before the flop), else the whole board.
+    Cards dealt after its fold were never part of its hand."""
+    folded = _folded(h, chair)
+    return h["board"] if folded is None else h["board"][:(0, 3, 4, 5)[folded]]
+
+
+def _made(cards: list[str]) -> str:
+    """The best hand cards make (a seat's two and the board dealt), as one
+    of MADE: two pair or better is two pairs, three or four of a kind, a
+    full house, a straight (the ace high or low) or a flush. A pair on the
+    board is a pair here too: it is part of every seat's best hand. A name
+    that is not a card raises ValueError."""
+    ranks, suits = [], []
+    for c in cards:
+        if len(c) != 2:
+            raise ValueError(f"not a card: {c!r}")
+        ranks.append(CARD_RANKS.index(c[0]))
+        suits.append(CARD_SUITS.index(c[1]))
+    counts = [ranks.count(r) for r in set(ranks)]
+    have = set(ranks) | ({-1} if 12 in ranks else set())  # the ace plays low in A-2-3-4-5
+    straight = any(all(r + i in have for i in range(5)) for r in range(-1, 9))
+    if sum(n >= 2 for n in counts) >= 2 or max(counts) >= 3 or straight or max(map(suits.count, suits)) >= 5:
+        return "two_pair_plus"
+    return "pair" if max(counts) == 2 else "high_card"
 
 
 def _bb(chips: int) -> float:

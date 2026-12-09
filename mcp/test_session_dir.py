@@ -228,10 +228,11 @@ def test_a_line_that_is_not_json_is_passed_over(tmp_path):
     assert SessionDir(tmp_path).stats("s")["hands"] == 80
 
 
-def _hand(button, seats, events, showdown=False):
-    """A hand line: seats (chair, name, put, won), the challenger at entry 0."""
-    return {"v": 1, "table": 0, "hand": 1, "button": button, "events": events, "showdown": showdown,
-            "seats": [{"chair": c, "entry": c, "name": n, "put": p, "won": w} for c, n, p, w in seats]}
+def _hand(button, seats, events, showdown=False, board=(), cards=("2c", "7d")):
+    """A hand line: seats (chair, name, put, won), the challenger at entry 0,
+    every seat holding cards."""
+    return {"v": 1, "table": 0, "hand": 1, "button": button, "events": events, "showdown": showdown, "board": list(board),
+            "seats": [{"chair": c, "entry": c, "name": n, "put": p, "won": w, "cards": list(cards)} for c, n, p, w in seats]}
 
 
 def test_the_boards_on_hands_made_by_hand():
@@ -261,6 +262,84 @@ def test_the_boards_on_hands_made_by_hand():
     assert {k: out["you"][k] for k in ("hands", "vpip", "pfr")} == {"hands": 2, "vpip": 1, "pfr": 1}
     ends = {e["ending"]: (e["hands"], e["net_bb"]) for e in out["endings"]}
     assert ends["showdown"] == (1, 1.0) and ends["fold_flop"] == (1, -1.0) and ends["uncontested"] == (0, 0.0)
+
+
+@pytest.mark.parametrize("cards, want", [
+    ("Ah Kd", "high_card"),
+    ("Ah Ad", "pair"),
+    ("Ah Kd 2c 2d 9s", "pair"),  # a pair on the board is every seat's pair
+    ("2h 3d 4s 5c 7d", "high_card"),  # four to a straight
+    ("2h 9h Jh 4h Kd Kc", "pair"),  # four to a flush
+    ("Qh Kd As 2c 3d", "high_card"),  # a straight does not turn the corner
+    ("Ah Kd Ac Kc 9s", "two_pair_plus"),
+    ("Ah Kd 2c 2d 9s 9h", "two_pair_plus"),  # both pairs on the board
+    ("7c 7d 7h 2s 9d", "two_pair_plus"),
+    ("7c 7d 7h 7s 9d", "two_pair_plus"),
+    ("7c 7d 7h 9s 9d", "two_pair_plus"),
+    ("Ah 2d 3s 4c 5d", "two_pair_plus"),  # the ace low
+    ("Th Jd Qs Kc Ad", "two_pair_plus"),  # the ace high
+    ("2h 3d 4s 5c 9d 7h 6c", "two_pair_plus"),  # five in a row among seven
+    ("2h 9h Jh 4h Kh", "two_pair_plus"),
+    ("2h 9h Jh 4h Kd 5h", "two_pair_plus"),
+])
+def test_the_best_made_hand(cards, want):
+    assert session_dir._made(cards.split()) == want
+
+
+@pytest.mark.parametrize("bad", ["??", "1h", "Ax", "A", "Ahh", ""])
+def test_a_name_that_is_not_a_card_is_refused(bad):
+    with pytest.raises(ValueError):
+        session_dir._made(["Ah", bad])
+
+
+def test_your_results_by_hand_on_hands_made_by_hand():
+    """Each hand by the best hand the challenger's cards made with the board
+    as dealt when it ended; a hand it folded before the flop is left out."""
+    b = session_dir.Boards([{"table": 0, "entries": [{"challenger": True}] + [{}] * 5}])
+    ev = lambda seat, kind, rnd=0: {"seat": seat, "round": rnd, "kind": kind}  # noqa: E731
+    seats = lambda me, a: [(0, "Me", *me), (1, "A", *a)] + [(c, "B", 0, 0) for c in range(2, 6)]  # noqa: E731
+    folds = [ev(c, "fold") for c in range(2, 6)]
+    # Folded before the flop, holding aces: not counted.
+    b.add(_hand(0, seats((0, 0), (100, 100)), folds + [ev(0, "fold")], cards=("Ah", "Ad")))
+    # Raised and everyone folded before the flop: no board, a pocket pair.
+    b.add(_hand(0, seats((300, 400), (100, 0)), folds + [ev(0, "raise"), ev(1, "fold")], cards=("9h", "9d")))
+    # Folded on the flop with nothing: high card.
+    b.add(_hand(0, seats((300, 0), (300, 600)), folds + [ev(0, "raise"), ev(1, "call"), ev(1, "bet", 1), ev(0, "fold", 1)],
+                board=("2s", "5d", "Jc"), cards=("Ah", "Kd")))
+    # Folded on the flop with nothing; the turn and river dealt after it pair the king and the ace: still high card.
+    b.add(_hand(0, seats((300, 0), (300, 600)), folds + [ev(0, "raise"), ev(1, "call"), ev(1, "bet", 1), ev(0, "fold", 1)],
+                board=("2s", "5d", "Jc", "Kh", "Ac"), cards=("Ah", "Kd")))
+    # Folded on the turn after it paired the king; the river's ace came after: a pair.
+    b.add(_hand(0, seats((500, 0), (500, 1000)), folds + [ev(0, "raise"), ev(1, "call"), ev(1, "check", 1), ev(0, "bet", 1),
+                ev(1, "call", 1), ev(1, "bet", 2), ev(0, "fold", 2)], board=("2s", "5d", "Jc", "Kh", "Ac"), cards=("Ah", "Kd")))
+    # Lost at a showdown with a flush, to a better one: two pair or better.
+    b.add(_hand(0, seats((1000, 0), (1000, 2000)), folds + [ev(0, "raise"), ev(1, "call")], showdown=True,
+                board=("2h", "5h", "Jh", "3c", "Qh"), cards=("Ah", "4d")))
+    out = b.done(10)
+    made = {m["made"]: (m["hands"], m["net_bb"]) for m in out["made"]}
+    assert list(made) == list(session_dir.MADE)
+    assert made == {"high_card": (2, -6.0), "pair": (2, -4.0), "two_pair_plus": (1, -10.0)}
+    ends = {e["ending"]: (e["hands"], e["net_bb"]) for e in out["endings"]}
+    assert ends["fold_preflop"] == (1, 0.0) and out["hands"] == 6
+
+
+def test_your_results_by_hand_add_up_to_the_records():
+    """The rows count every hand the challenger did not fold before the
+    flop, and with those hands' net they make the tables' recorded net."""
+    d, chal = SessionDir(FIXTURE), _challengers()
+    s, st = d.session("fixture-1"), d.stats("fixture-1")
+    want = dict.fromkeys(session_dir.MADE, 0)
+    for h in hands():
+        me = next(x for x in h["seats"] if x["entry"] in chal[h["table"]])
+        if not any(e["seat"] == me["chair"] and e["kind"] == "fold" and e["round"] == 0 for e in h["events"]):
+            fold = [e["round"] for e in h["events"] if e["seat"] == me["chair"] and e["kind"] == "fold"]
+            want[session_dir._made(me["cards"] + h["board"][:(0, 3, 4, 5)[fold[0]] if fold else 5])] += 1
+    made = {m["made"]: m for m in st["made"]}
+    assert {k: m["hands"] for k, m in made.items()} == want and all(want.values())  # the fixture has each
+    preflop = next(e for e in st["endings"] if e["ending"] == "fold_preflop")
+    assert sum(want.values()) == st["hands"] - preflop["hands"]
+    recorded = sum(r["chal"]["net"] for r in s["tables"]) / 100
+    assert sum(m["net_bb"] for m in st["made"]) + preflop["net_bb"] == pytest.approx(recorded, abs=0.05)
 
 
 def test_a_pot_played_together_and_lost_counts_against_you_in_those_pots():

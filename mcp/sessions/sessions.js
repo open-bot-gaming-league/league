@@ -151,6 +151,7 @@
 
   var ENDINGS = { fold_preflop: "Folded before the flop", fold_flop: "Folded on the flop", fold_turn: "Folded on the turn",
                   fold_river: "Folded on the river", uncontested: "Won, everyone else folded", showdown: "Showdown" };
+  var MADE = { high_card: "High card", pair: "A pair", two_pair_plus: "Two pair or better" };
 
   // Your bb/100 over the hands you and this bot both played: a dash when there were none.
   function perHand(o) {
@@ -182,6 +183,10 @@
       return "<tr><td>" + (ENDINGS[e.ending] || esc(e.ending)) + "</td><td>" + num(e.hands) + "</td><td>" + pct(e.hands, st.hands) +
         '</td><td class="' + cls(e.net_bb) + '">' + signed(e.net_bb, 1) + "</td></tr>";
     }).join("");
+    var made = (st.made || []).map(function (m) {
+      return "<tr><td>" + (MADE[m.made] || esc(m.made)) + "</td><td>" + num(m.hands) + '</td><td class="' + cls(m.net_bb) + '">' + signed(m.net_bb, 1) +
+        '</td><td class="' + cls(m.net_bb) + '">' + (m.hands ? signed(m.net_bb / m.hands * 100, 1) : "\u2014") + "</td></tr>";
+    }).join("");
     var pos = st.positions.map(function (p) {
       return "<tr><td>" + p.position + "</td><td>" + num(p.hands) + '</td><td class="' + cls(p.net_bb) + '">' + signed(p.net_bb, 1) +
         '</td><td class="' + cls(p.net_bb) + '">' + (p.hands ? signed(p.net_bb / p.hands * 100, 1) : "\u2014") + "</td></tr>";
@@ -202,6 +207,8 @@
       pos + "</tbody></table></div>" +
       (ends ? '<div class="panel"><h2>Where your hands ended</h2><table class="board"><thead><tr><th></th><th>Hands</th><th>Share</th><th>Net bb</th></tr></thead><tbody>' +
         ends + '</tbody></table><p class="note">Each hand once: the round you folded in, or, if you never folded, whether it went to a showdown or everyone else folded. These add up to your hands and your net.</p></div>' : "") +
+      (made ? '<div class="panel"><h2>Your results by hand</h2><table class="board"><thead><tr><th>Best hand</th><th>Hands</th><th>Net bb</th><th>bb/100</th></tr></thead><tbody>' +
+        made + '</tbody></table><p class="note">By the best hand your two cards made with the board as dealt when the hand ended for you (a fold on the flop sees the flop only); the board\u2019s own cards count as yours, a pair on it included. Two pair or better takes in three of a kind, straights, flushes and up. Hands you folded before the flop are not counted here.</p></div>' : "") +
       "</div>" +
       '<div class="panel"><h2>Tables</h2><table class="board"><thead><tr><th>Table</th><th>Hands</th><th>Net bb</th><th>Hz</th><th>Load</th>' +
       "<th>Replacements</th><th>Stopped by</th></tr></thead><tbody>" + tabs + "</tbody></table></div>";

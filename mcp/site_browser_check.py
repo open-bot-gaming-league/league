@@ -106,20 +106,22 @@ def main():
             got = header(page)
             assert got["first"] and got["who"] == "alice" and [n[0] for n in got["nav"]] == NAV and got["nav"][0][2], got
 
-        @step("BOARDS: the finished session's boards: your row on the opponents board, your bb/100 in the pots together, where your hands ended")
+        @step("BOARDS: the finished session's boards: your row on the opponents board, your bb/100 in the pots together, where your hands ended, your results by hand")
         def _():
             page.wait_for_selector("table.board tr.you", timeout=10000)
             got = page.evaluate("""() => {
   const panels = [...document.querySelectorAll('.panel')];
   const find = t => panels.find(p => (p.querySelector('h2') || {}).textContent === t);
-  const opp = find('Opponents'), ends = find('Where your hands ended');
+  const opp = find('Opponents'), ends = find('Where your hands ended'), made = find('Your results by hand');
   return {heads: [...opp.querySelectorAll('th')].map(e => e.textContent),
           you: [...opp.querySelectorAll('tr.you td')].map(e => e.textContent),
-          rows: ends ? [...ends.querySelectorAll('tbody tr')].map(r => r.firstChild.textContent) : null};
+          rows: ends ? [...ends.querySelectorAll('tbody tr')].map(r => r.firstChild.textContent) : null,
+          made: made ? [...made.querySelectorAll('tbody tr')].map(r => r.firstChild.textContent) : null};
 }""")
             assert "Your bb/100 in those hands" in got["heads"] and got["you"][0] == "You" and got["you"][2].endswith("%"), got
             assert got["rows"] == ["Folded before the flop", "Folded on the flop", "Folded on the turn", "Folded on the river",
                                    "Won, everyone else folded", "Showdown"], got
+            assert got["made"] == ["High card", "A pair", "Two pair or better"], got
             if shots:
                 page.screenshot(path=os.path.join(shots, "session-boards-1280.png"), full_page=True)
 
@@ -141,22 +143,23 @@ def main():
   return {heads: [...opp.querySelectorAll('th')].map(e => e.textContent),
           rows: [...opp.querySelectorAll('tbody tr')].map(r => [...r.children].map(c => c.textContent)),
           note: opp.querySelector('p.note').textContent,
-          ends: panels.some(p => (p.querySelector('h2') || {}).textContent === 'Where your hands ended')};
+          ends: panels.some(p => (p.querySelector('h2') || {}).textContent === 'Where your hands ended'),
+          made: panels.some(p => (p.querySelector('h2') || {}).textContent === 'Your results by hand')};
 }""")
             finally:
                 page.unroute(stats)
 
-        @step("OLDBOARDS: boards filed before you, endings and together_net read as before: no rate column, note, You row or endings panel")
+        @step("OLDBOARDS: boards filed before you, endings, results by hand and together_net read as before: no rate column, note, You row, endings or by-hand panel")
         def _():
             def old(body):
-                body.pop("you"), body.pop("endings")
+                body.pop("you"), body.pop("endings"), body.pop("made")
                 for o in body["opponents"]:
                     for k in ("together_net", "cbet_chances", "cbet", "fcb_chances", "fcb"):
                         o.pop(k)
             got = opponents_board(old)
             assert got["heads"] == ["Bot", "Hands", "VPIP", "PFR", "Pots with you", "Your net against it", "Its net"], got
             assert got["rows"] and all(len(r) == 7 and r[0] != "You" for r in got["rows"]), got
-            assert "bb/100" not in got["note"] and not got["ends"], got
+            assert "bb/100" not in got["note"] and not got["ends"] and not got["made"], got
 
         @step("NOTOGETHER: on new boards an opponent never played together shows a dash, and every row fills the columns")
         def _():
