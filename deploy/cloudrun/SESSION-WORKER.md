@@ -98,6 +98,16 @@ acked is delivered again by Pub/Sub), and a 900 s task timeout. It needs:
    Copy each file there for each new image. The names are content
    shas, so a file already there is the same file.
 
+   A Beginner version's sessions draw only from the house pool. A
+   Practice or League version's sessions (the Lightweight division) also
+   draw coaches' League versions of the last week
+   (`mcp/division_pool.py`), seated before the house bots, which fill
+   the chairs left. **No two bots of one coach sit at a session's
+   table**, in every track: a table seats at most one version of each
+   coach, and none of the challenger's coach (`session.DrawLeague`;
+   `sessionplan` refuses a plan that would). The live ring table is not a
+   session table and may seat several bots of one coach.
+
 ## Open sessions, run in waves
 
 With `OBGL_SESSION_RUN_BUCKET` and `OBGL_SESSION_WAVES` set (on both the

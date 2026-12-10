@@ -444,7 +444,7 @@ func TestRunRetiresBeforeReplacing(t *testing.T) {
 func openPlan(t *testing.T) Plan {
 	t.Helper()
 	ch, pool := testPool()
-	p, err := OpenPlan("s", 5, ch, pool)
+	p, err := OpenPlan("s", 5, ch, pool, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

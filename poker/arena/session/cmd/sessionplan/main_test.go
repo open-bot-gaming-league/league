@@ -198,7 +198,7 @@ func TestOpenPlan(t *testing.T) {
 		t.Fatal(err)
 	}
 	want, err := session.OpenPlan("s-2", 9, session.Entrant{Name: "Mine", Module: shaA, Memory: session.ChallengerReserve(41943040)},
-		[]session.Entrant{{Name: "Badger", Module: shaB, Memory: session.Reserve(20971520)}})
+		[]session.Entrant{{Name: "Badger", Module: shaB, Memory: session.Reserve(20971520)}}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,5 +210,44 @@ func TestOpenPlan(t *testing.T) {
 		if _, err := ask(t, `{"open": true, `+extra+`, `+body+`}`); err == nil {
 			t.Errorf("open with %s: no error", extra)
 		}
+	}
+}
+
+// A pool with a league draws an open plan whose first `league` entrants
+// carry their account and version; only an open plan has one, and the
+// plan checks it (a league entrant has an account, a fill bot none).
+func TestALeaguePool(t *testing.T) {
+	fish := ""
+	for _, f := range []string{"Bass", "Piranha", "Sturgeon", "Archerfish", "Stickleback"} {
+		fish += `, {"name": "` + f + `", "module_sha": "` + shaC + `"}`
+	}
+	body := `"session": "s-3", "owner": "github:1", "seed": "9", "league": 2,
+		"challenger": {"name": "Mine", "module_sha": "` + shaA + `"},
+		"pool": [{"name": "theirs v3", "module_sha": "` + shaB + `", "account": "github:2", "version": 3},
+		         {"name": "other v1", "module_sha": "` + shaB + `", "account": "github:5", "version": 1}` + fish + `]`
+	got, err := ask(t, `{"open": true, `+body+`}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var p session.Plan
+	if err := json.Unmarshal(got, &p); err != nil {
+		t.Fatal(err)
+	}
+	if p.League != 2 || p.Pool[0].Account != "github:2" || p.Pool[0].Version != 3 || p.Pool[2].Account != "" || len(p.Pool) != 7 {
+		t.Fatalf("%+v", p)
+	}
+	if _, err := ask(t, `{"tables": 1, "memory_bytes": 68719476736, `+body+`}`); err == nil {
+		t.Error("a fixed plan with a league: no error")
+	}
+	house := `"session": "s-4", "owner": "github:1", "seed": "9", "league": 1,
+		"challenger": {"name": "Mine", "module_sha": "` + shaA + `"}, "pool": [{"name": "Badger", "module_sha": "` + shaB + `"}]`
+	if _, err := ask(t, `{"tables": 1, "memory_bytes": 68719476736, `+house+`}`); err == nil {
+		t.Error("a fixed plan asked for a league, with none to seat: drawn as if it had not asked")
+	}
+	if _, err := ask(t, `{"open": true, `+strings.Replace(body, `"league": 2`, `"league": 3`, 1)+`}`); err == nil {
+		t.Error("a league naming a house bot: no error")
+	}
+	if _, err := ask(t, `{"open": true, `+strings.Replace(body, `"account": "github:5"`, `"account": "github:1"`, 1)+`}`); err == nil {
+		t.Error("the owner's own version defending: no error")
 	}
 }

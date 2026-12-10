@@ -147,10 +147,21 @@ def table_bytes(m: Mapping[str, Any]) -> int:
     return now[m["challenger"]] + sum(defenders)
 
 
-def field_of(plan: Mapping[str, Any], data_bytes: int, rate: float = PREDICTED_RATE) -> ss.Field:
-    """What a table of the plan's needs (table_bytes), and every bot's data
-    on each task's disk."""
-    return ss.Field(table_bytes=table_bytes(memory_of(plan)), data_bytes=data_bytes, rate=rate)
+def field_of(plan: Mapping[str, Any], data: Mapping[str, int], rate: float = PREDICTED_RATE) -> ss.Field:
+    """What a table of the plan's needs (table_bytes), and the bots' data
+    (data: bytes by data sha, every bot's): a task holds the challenger's
+    and the data of the defenders its tables seat (ss.Field.data), grouped
+    by coach: a table seats one version of a coach (session.DrawLeague).
+    A data file two coaches (or a coach and a house bot) share is in each
+    one's group, since a table may seat either; the challenger's is its own."""
+    own = plan["challenger"].get("data_sha")
+    groups: dict[str, set[str]] = {}
+    for i, e in enumerate(plan["pool"]):
+        if e.get("data_sha") and e["data_sha"] != own:
+            groups.setdefault(e.get("account") or f"house {i}", set()).add(e["data_sha"])
+    return ss.Field(table_bytes=table_bytes(memory_of(plan)), data_bytes=sum(data.values()), rate=rate,
+                    defender_data=tuple(tuple(sorted((data[s] for s in g), reverse=True)) for g in groups.values()),
+                    own_data=data[own] if own else 0)
 
 
 def outgrown(docs: Mapping[int, Mapping[str, Any]]) -> dict[int, list[dict]]:
@@ -189,7 +200,12 @@ def raise_for(m: dict, entries: Sequence[Mapping[str, Any]], ran: Mapping[str, i
 
 
 def field_from(d: Mapping[str, Any]) -> ss.Field:
-    return ss.Field(table_bytes=int(d["table_bytes"]), data_bytes=int(d["data_bytes"]), rate=float(d["rate"]))
+    """The field as progress keeps it (defender_data: a {"data": [bytes]} a
+    group, Firestore keeping no array in an array); one kept before
+    defender_data has every bot's data on each task."""
+    return ss.Field(table_bytes=int(d["table_bytes"]), data_bytes=int(d["data_bytes"]), rate=float(d["rate"]),
+                    defender_data=tuple(tuple(int(x) for x in g["data"]) for g in d.get("defender_data", ())),
+                    own_data=int(d.get("own_data", 0)))
 
 
 def launch_of(d: Mapping[str, Any]) -> ss.Launch:
@@ -307,18 +323,20 @@ class Runner:
 
     # The queue's side.
 
-    def first(self, plan: Mapping[str, Any], data_bytes: int, now: float, size: int = credits.DEFAULT_SIZE) -> dict | None:
+    def first(self, plan: Mapping[str, Any], data: Mapping[str, int], now: float, size: int = credits.DEFAULT_SIZE) -> dict | None:
         """The progress an open session of `size` hands begins with, its
         first wave decided; None if not one table of it fits a class within
         its budget: the runner's budget (a default-size session's) in
-        proportion to the size's price (credits.SIZES)."""
-        f = field_of(plan, data_bytes)
+        proportion to the size's price (credits.SIZES). data: the bots'
+        data, bytes by data sha."""
+        f = field_of(plan, data)
         target = {"hands": size, "budget": self.budget * credits.SIZES[size] / credits.PRICE}
         l = ss.first_wave(f, now, target["budget"], size)
         if l is None:
             return None
         p = {"step": 1, "last_step_at": now, "next_table": l.tables, "first_hand": None, "spent": 0.0, "stop": None, "size": target,
-             "field": {"table_bytes": f.table_bytes, "data_bytes": f.data_bytes, "rate": f.rate},
+             "field": {"table_bytes": f.table_bytes, "data_bytes": f.data_bytes, "rate": f.rate,
+                       "defender_data": [{"data": list(g)} for g in f.defender_data], "own_data": f.own_data},
              "memory": memory_of(plan), "outgrown": []}
         w = launch_dict(p, l, 1, target["budget"])
         if w is None:

@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"reflect"
@@ -309,7 +310,7 @@ func TestNewPlanTablesAreUnchanged(t *testing.T) {
 // is drawn the same whenever it is drawn, as a fixed plan's would be.
 func TestOpenPlan(t *testing.T) {
 	ch, pool := testPool()
-	p, err := OpenPlan("s", 42, ch, pool)
+	p, err := OpenPlan("s", 42, ch, pool, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -336,11 +337,162 @@ func TestOpenPlan(t *testing.T) {
 			t.Fatalf("table %d of a pool of five seats %d different entrants", tn, len(seen))
 		}
 	}
-	if _, err := OpenPlan("s", 42, ch, nil); err == nil {
+	if _, err := OpenPlan("s", 42, ch, nil, 0); err == nil {
 		t.Error("an open plan with no pool")
 	}
 	p.Table = fixed.Table[:1]
 	if err := p.Check(); err == nil {
 		t.Error("an open plan with a table in it")
+	}
+}
+
+// leaguePool is the challenger and a pool of n coaches' versions then the
+// five house fish.
+func leaguePool(n int) (Entrant, []Entrant) {
+	pool := []Entrant{}
+	for i := range n {
+		pool = append(pool, Entrant{Name: fmt.Sprintf("v%d", i), Module: fmt.Sprintf("m%d", i), Account: fmt.Sprintf("github:%d", i), Version: 1})
+	}
+	for _, f := range []string{"Bass", "Piranha", "Sturgeon", "Archerfish", "Stickleback"} {
+		pool = append(pool, Entrant{Name: f, Module: "h" + f})
+	}
+	return Entrant{Name: "Mine", Module: "c0"}, pool
+}
+
+func TestDrawLeagueSeatsTheLeagueFirstAndFillsFromTheFish(t *testing.T) {
+	for _, n := range []int{0, 1, 2, 5, 7} {
+		ch, pool := leaguePool(n)
+		p, err := OpenPlan("s", 42, ch, pool, n)
+		if err != nil {
+			t.Fatalf("league %d: %v", n, err)
+		}
+		league := map[int]int{}
+		for tn := range 400 {
+			tp := p.Draw(tn)
+			if err := p.checkTable(tp); err != nil {
+				t.Fatalf("league %d, table %d: %v", n, tn, err)
+			}
+			seen, coaches := map[int]bool{}, 0
+			for _, e := range tp.Seats {
+				if e == -1 {
+					continue
+				}
+				if seen[e] {
+					t.Fatalf("league %d, table %d seats %d twice: %v", n, tn, e, tp.Seats)
+				}
+				seen[e] = true
+				if e < n {
+					coaches++
+					league[e]++
+				}
+			}
+			if len(seen) != Seats-1 || coaches != min(n, Seats-1) {
+				t.Fatalf("league %d, table %d: %d defenders, %d of the league: %v", n, tn, len(seen), coaches, tp.Seats)
+			}
+			if n == 0 && !reflect.DeepEqual(tp, DrawTable(42, tn, len(pool))) {
+				t.Fatalf("no league: table %d is not DrawTable's", tn)
+			}
+			if !reflect.DeepEqual(tp, p.Draw(tn)) {
+				t.Fatalf("league %d: table %d drawn twice differs", n, tn)
+			}
+		}
+		for e := range n { // more than five: each sits at some tables, none at all of them
+			if c := league[e]; c == 0 || n > Seats-1 && c == 400 {
+				t.Errorf("league %d: version %d sat at %d of 400 tables", n, e, c)
+			}
+		}
+	}
+}
+
+func TestDrawLeagueSeatsTheChallengerAsDrawTableDoes(t *testing.T) {
+	ch, pool := leaguePool(2)
+	p, _ := OpenPlan("s", 7, ch, pool, 2)
+	for tn := range 50 {
+		if a, b := p.Draw(tn).Challenger(), DrawTable(7, tn, len(pool)).Challenger(); a != b {
+			t.Fatalf("table %d: challenger in chair %d, DrawTable's %d", tn, a, b)
+		}
+	}
+}
+
+func TestAPlanRefusesALeagueItCanNotSeat(t *testing.T) {
+	ch, pool := leaguePool(2)
+	for name, p := range map[string]func() (Plan, error){
+		"short fill":        func() (Plan, error) { return OpenPlan("s", 1, ch, pool[:5], 2) }, // 2 + 3 fish: 3 chairs to fill, 3 there: fine
+		"too short fill":    func() (Plan, error) { return OpenPlan("s", 1, ch, pool[:4], 2) },
+		"league past pool":  func() (Plan, error) { return OpenPlan("s", 1, ch, pool, len(pool)+1) },
+		"fish with account": func() (Plan, error) { return OpenPlan("s", 1, ch, pool, 1) },
+		"coach with none":   func() (Plan, error) { return OpenPlan("s", 1, ch, pool, 3) },
+		"negative":          func() (Plan, error) { return OpenPlan("s", 1, ch, pool, -1) },
+		"owner's own": func() (Plan, error) {
+			p, err := OpenPlan("s", 1, ch, pool, 2)
+			p.Owner = pool[0].Account
+			return p, errors.Join(err, p.Check())
+		},
+		"fixed, with a league": func() (Plan, error) {
+			p, err := OpenPlan("s", 1, ch, pool, 2)
+			p.Tables, p.Table = 1, []TablePlan{p.Draw(0)}
+			return p, errors.Join(err, p.Check())
+		},
+		"one coach, 3 fish": func() (Plan, error) { // two versions of one coach sit as one: 4 chairs to fill, 3 there
+			same := append([]Entrant{}, pool[:5]...)
+			same[1].Account = same[0].Account
+			return OpenPlan("s", 1, ch, same, 2)
+		},
+	} {
+		_, err := p()
+		if (err == nil) != (name == "short fill") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestAPlanWithNoLeagueEncodesAsBefore(t *testing.T) {
+	ch, pool := testPool()
+	p, _ := OpenPlan("s", 42, ch, pool, 0)
+	if j := string(p.JSON()); strings.Contains(j, "league") || strings.Contains(j, "account") || strings.Contains(j, `"version"`) {
+		t.Fatalf("a plan with no league names one: %s", j)
+	}
+}
+
+// The rule: no two bots of one coach at a session's table. One coach with
+// ten versions and two with one each: at every table each coach sits at
+// most once (so all three sit, with two fish), the flooder with each of
+// its versions about as often as any other, and more often than the two
+// single versions are drawn first.
+func TestDrawLeagueSeatsOneVersionACoach(t *testing.T) {
+	var pool []Entrant
+	for i := range 10 {
+		pool = append(pool, Entrant{Name: fmt.Sprintf("flood v%d", i+1), Module: fmt.Sprintf("f%d", i), Account: "github:9", Version: i + 1})
+	}
+	pool = append(pool, Entrant{Name: "a v1", Module: "a", Account: "github:2", Version: 1},
+		Entrant{Name: "b v1", Module: "b", Account: "github:3", Version: 1})
+	_, fish := leaguePool(0)
+	pool = append(pool, fish...)
+	p, err := OpenPlan("s", 11, Entrant{Name: "Mine", Module: "c0"}, pool, 12)
+	if err != nil {
+		t.Fatal(err)
+	}
+	versions := map[int]int{}
+	for tn := range 2000 {
+		tp := p.Draw(tn)
+		coaches, fishes := map[string]int{}, 0
+		for _, e := range tp.Seats {
+			switch {
+			case e < 0:
+			case e < 12:
+				coaches[pool[e].Account]++
+				versions[e]++
+			default:
+				fishes++
+			}
+		}
+		if len(coaches) != 3 || coaches["github:9"] != 1 || coaches["github:2"] != 1 || coaches["github:3"] != 1 || fishes != 2 {
+			t.Fatalf("table %d seats %v and %d fish: %v", tn, coaches, fishes, tp.Seats)
+		}
+	}
+	for v := range 10 { // each of the flooder's ten: about a tenth of the tables
+		if versions[v] < 120 || versions[v] > 290 {
+			t.Errorf("flood v%d sat at %d of 2000 tables", v+1, versions[v])
+		}
 	}
 }

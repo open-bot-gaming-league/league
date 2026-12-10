@@ -26,6 +26,9 @@
 // played by number until the session stops them, so tables, memory_bytes
 // and hands must be 0; each seat's reservation is as above.
 //
+// With -draw n it reads a plan and writes its first n tables' chairs, as
+// the job draws them (for a check of the draw from outside Go).
+//
 // With -sha it reads a plan instead, as the session job reads the plan in
 // a plan message (no field it does not know), and writes the sha the job
 // signs with: so a plan, however encoded, can be checked against the
@@ -57,6 +60,7 @@ type request struct {
 	Seed       uint64 `json:"seed,string"`
 	Challenger seat   `json:"challenger"`
 	Pool       []seat `json:"pool"`
+	League     int    `json:"league,omitempty"`
 }
 
 // seat is a bot in the request: an entrant, the size of its data, and its
@@ -67,6 +71,8 @@ type seat struct {
 	Data      string `json:"data_sha"`
 	DataBytes uint64 `json:"data_bytes"`
 	Peak      uint64 `json:"peak_bytes"`
+	Account   string `json:"account,omitempty"`
+	Version   int    `json:"version,omitempty"`
 }
 
 var (
@@ -76,10 +82,14 @@ var (
 
 func main() {
 	sha := flag.Bool("sha", false, "read a plan and write its sha, as the session job computes it")
+	tables := flag.Int("draw", 0, "read a plan and write its first n tables' chairs (Plan.Draw), as the session job seats them")
 	flag.Parse()
 	do := run
 	if *sha {
 		do = planSHA
+	}
+	if *tables > 0 {
+		do = func(in io.Reader, out io.Writer) error { return planDraw(in, out, *tables) }
 	}
 	if err := do(os.Stdin, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -98,6 +108,21 @@ func run(in io.Reader, out io.Writer) error {
 	}
 	_, err = out.Write(p.JSON())
 	return err
+}
+
+// planDraw reads a plan as the session job does and writes, as one JSON
+// list, the chairs of its tables 0 to n-1 (each a list of pool indices, -1
+// the challenger), as the job draws them.
+func planDraw(in io.Reader, out io.Writer, n int) error {
+	var p session.Plan
+	if err := decode(in, &p); err != nil {
+		return fmt.Errorf("sessionplan: the plan: %w", err)
+	}
+	seats := [][]int{}
+	for t := range n {
+		seats = append(seats, p.Draw(t).Seats)
+	}
+	return json.NewEncoder(out).Encode(seats)
 }
 
 // planSHA reads a plan as the session job does and writes its sha.
@@ -139,6 +164,9 @@ func plan(r request) (session.Plan, error) {
 	if r.Open && (r.Tables != 0 || r.Memory != 0 || r.Hands != 0) {
 		return session.Plan{}, fmt.Errorf("sessionplan: an open plan has no tables, memory or hands of its own")
 	}
+	if r.League != 0 && !r.Open {
+		return session.Plan{}, fmt.Errorf("sessionplan: a pool with a league is drawn only for an open plan")
+	}
 	data := map[string]uint64{}
 	for _, e := range append([]seat{r.Challenger}, r.Pool...) {
 		if !sha256Hex.MatchString(e.Module) || (e.Data != "" && !sha256Hex.MatchString(e.Data)) {
@@ -157,7 +185,8 @@ func plan(r request) (session.Plan, error) {
 	var pool []session.Entrant
 	var reserved []uint64
 	for _, e := range r.Pool {
-		pool = append(pool, session.Entrant{Name: e.Name, Module: e.Module, Data: e.Data, Memory: session.Reserve(e.Peak)})
+		pool = append(pool, session.Entrant{Name: e.Name, Module: e.Module, Data: e.Data, Memory: session.Reserve(e.Peak),
+			Account: e.Account, Version: e.Version})
 		reserved = append(reserved, session.Reserve(e.Peak))
 	}
 	tables := 0
@@ -176,7 +205,7 @@ func plan(r request) (session.Plan, error) {
 	}
 	draw := func() (session.Plan, error) { return session.NewPlan(r.Session, r.Seed, tables, challenger, pool) }
 	if r.Open {
-		draw = func() (session.Plan, error) { return session.OpenPlan(r.Session, r.Seed, challenger, pool) }
+		draw = func() (session.Plan, error) { return session.OpenPlan(r.Session, r.Seed, challenger, pool, r.League) }
 	}
 	p, err := draw()
 	if err != nil {
@@ -185,6 +214,9 @@ func plan(r request) (session.Plan, error) {
 	p.Owner = r.Owner
 	if r.Hands > 0 {
 		p.HandCap = r.Hands
+	}
+	if err := p.Check(); err != nil { // again, with its owner
+		return session.Plan{}, err
 	}
 	return p, nil
 }

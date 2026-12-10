@@ -90,8 +90,8 @@ async def checked(bots: Bots, account: str, sid: str) -> dict:
     return done
 
 
-async def submit(bots: Bots, account: str, wasm=WASM, data=None, name="mybot") -> dict:
-    sub = await bots.create(account, manifest(name, wasm, data))
+async def submit(bots: Bots, account: str, wasm=WASM, data=None, name="mybot", **body) -> dict:
+    sub = await bots.create(account, manifest(name, wasm, data) | body)
     upload_all(bots, sub, by_sha(wasm, *(data or {}).values()))
     return await checked(bots, account, sub["id"])
 

@@ -129,3 +129,22 @@ async def test_dry_run_lists_then_delete_removes_only_that_account():
 
     again = _run(project, ME)
     assert again.returncode == 1 and "no account record" in again.stderr
+
+
+@pytest.mark.asyncio
+async def test_an_accounts_versions_leave_the_division_pool_and_others_stay():
+    if not os.environ.get("FIRESTORE_EMULATOR_HOST"):
+        pytest.skip("FIRESTORE_EMULATOR_HOST not set (no Firestore emulator)")
+    import division_pool
+    project = f"demo-obgl-{uuid.uuid4().hex[:12]}"
+    store = FirestoreStore(project)
+    await store.put("accounts", ME, {"provider": "github", "provider_user_id": "1", "display_name": "n"})
+    pool = {"entries": [{"account": a, "name": "b", "version": v, "created_at": FAR} for a, v in ((ME, 1), (OTHER, 1), (ME, 2))]}
+    await store.put(*division_pool.KEY, pool)
+    dry = _run(project, ME)
+    assert dry.returncode == 0, dry.stderr
+    assert dry.stdout.splitlines()[0] == "would take 2 of its versions out of oauth_division-pool/lightweight", dry.stdout
+    assert await store.get(*division_pool.KEY) == pool  # a dry run changes nothing
+    done = _run(project, ME, "--delete")
+    assert done.returncode == 0, done.stderr
+    assert await store.get(*division_pool.KEY) == {"entries": [{"account": OTHER, "name": "b", "version": 1, "created_at": FAR}]}

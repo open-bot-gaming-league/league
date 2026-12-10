@@ -35,24 +35,33 @@ type Entrant struct {
 	// the plan's limits.memory_bytes): what the session reserves for it
 	// (Reserve). A seat that grows past it has a memory fault.
 	Memory uint64 `json:"memory_bytes,omitempty"`
+	// Account and Version name a coach's version that defends (a
+	// division's pool, Plan.League): the account it is of and its version
+	// number. A house bot has neither.
+	Account string `json:"account,omitempty"`
+	Version int    `json:"version,omitempty"`
 }
 
 // Plan is a session as promised before any table starts: what each table
 // will seat, under which limits and seeds. The records say what happened.
 type Plan struct {
-	Session    string      `json:"session"`
-	Owner      string      `json:"owner,omitempty"` // the account the session is for, as the league names it
-	Seed       uint64      `json:"seed,string"`     // a decimal string: JSON numbers do not hold every uint64
-	Runner     string      `json:"runner"`          // the runner's source revision (league.RunnerVersion)
-	Tables     int         `json:"tables"`          // X; 0 for an open plan (OpenPlan)
-	HandCap    int         `json:"hand_cap"`        // each table's: SessionHands / X, rounded up; 0: none
-	Setup      int         `json:"setup_s"`
-	Seconds    int         `json:"table_s"` // of play from each table's hand 2; 0: no minute, and no deadline of the plan's own
-	Grace      int         `json:"grace_s"`
-	Limits     PlanLimits  `json:"limits"`
-	Challenger Entrant     `json:"challenger"`
-	Pool       []Entrant   `json:"pool"`
-	Table      []TablePlan `json:"table"`
+	Session    string     `json:"session"`
+	Owner      string     `json:"owner,omitempty"` // the account the session is for, as the league names it
+	Seed       uint64     `json:"seed,string"`     // a decimal string: JSON numbers do not hold every uint64
+	Runner     string     `json:"runner"`          // the runner's source revision (league.RunnerVersion)
+	Tables     int        `json:"tables"`          // X; 0 for an open plan (OpenPlan)
+	HandCap    int        `json:"hand_cap"`        // each table's: SessionHands / X, rounded up; 0: none
+	Setup      int        `json:"setup_s"`
+	Seconds    int        `json:"table_s"` // of play from each table's hand 2; 0: no minute, and no deadline of the plan's own
+	Grace      int        `json:"grace_s"`
+	Limits     PlanLimits `json:"limits"`
+	Challenger Entrant    `json:"challenger"`
+	Pool       []Entrant  `json:"pool"`
+	// League is how many of the pool, from its start, are coaches'
+	// versions (a division's pool); the rest fill the chairs they leave
+	// (Draw). 0: the pool is all house bots, drawn as DrawTable draws.
+	League int         `json:"league,omitempty"`
+	Table  []TablePlan `json:"table"`
 }
 
 // TablePlan is one table: its seed (TableSeed) and who sits where.
@@ -87,7 +96,7 @@ func NewPlan(id string, seed uint64, x int, challenger Entrant, pool []Entrant) 
 	p := newPlan(id, seed, challenger, pool)
 	p.Tables, p.HandCap, p.Seconds, p.Grace = x, (SessionHands+x-1)/x, TableSeconds, GraceSeconds
 	for t := range x {
-		p.Table = append(p.Table, DrawTable(seed, t, len(pool)))
+		p.Table = append(p.Table, p.Draw(t))
 	}
 	if err := p.Check(); err != nil {
 		return Plan{}, err
@@ -99,9 +108,11 @@ func NewPlan(id string, seed uint64, x int, challenger Entrant, pool []Entrant) 
 // number is drawn by DrawTable when it is played (RunTables), and a table
 // plays until the session stops it (Options.Stop, Options.Deadline), with
 // no hand cap and no minute of its own. Its plan has no tables, and
-// Tables, HandCap, Seconds and Grace are 0.
-func OpenPlan(id string, seed uint64, challenger Entrant, pool []Entrant) (Plan, error) {
+// Tables, HandCap, Seconds and Grace are 0. league: how many of the pool,
+// from its start, are coaches' versions (Plan.League; 0 for none).
+func OpenPlan(id string, seed uint64, challenger Entrant, pool []Entrant, league int) (Plan, error) {
 	p := newPlan(id, seed, challenger, pool)
+	p.League = league
 	if err := p.Check(); err != nil {
 		return Plan{}, err
 	}
@@ -146,6 +157,75 @@ func DrawTable(seed uint64, t, pool int) TablePlan {
 	return TablePlan{Table: t, Seed: ts, Seats: seats}
 }
 
+// Draw is table t of the plan: DrawTable with a pool of house bots
+// (League 0); with a league, DrawLeague over the league's coaches.
+func (p Plan) Draw(t int) TablePlan {
+	if p.League == 0 {
+		return DrawTable(p.Seed, t, len(p.Pool))
+	}
+	coaches := make([]string, p.League)
+	for i, e := range p.Pool[:p.League] {
+		coaches[i] = e.Account
+	}
+	return DrawLeague(p.Seed, t, coaches, len(p.Pool)-p.League)
+}
+
+// DrawLeague is table t (from 0) of a session whose pool is coaches'
+// versions (coaches[i]: the account version i is of) and then `fill`
+// house bots: its own seed (TableSeed), the challenger in a chair drawn
+// as DrawTable draws it, and Seats-1 defenders, all different.
+//
+// The rule: no two bots of one coach sit at a session's table. So a
+// table seats at most one version of each coach (the challenger's coach
+// has none in the pool: the league server leaves its versions out, and
+// sessionplan refuses them). The versions are taken in an order drawn by
+// the table's seed, each skipped if its coach already sits, until every
+// chair has one or the versions are gone; the chairs left are drawn from
+// the fill. Every version is as likely as any other to come first, so a
+// coach with more versions in the pool sits more often, with one of them.
+// With Seats-1 coaches or fewer, every coach sits at every table. The
+// defenders' chairs are drawn too. Pool indices: the league's
+// 0..len(coaches)-1, the fill's after them.
+func DrawLeague(seed uint64, t int, coaches []string, fill int) TablePlan {
+	ts := TableSeed(seed, t)
+	at := stream(ts, "seats", 0).IntN(Seats)
+	order := func(from, n int, label string) []int {
+		left := make([]int, n)
+		for i := range left {
+			left[i] = from + i
+		}
+		r, out := stream(ts, label, 0), []int{}
+		for range n {
+			k := r.IntN(len(left))
+			out = append(out, left[k])
+			left = append(left[:k], left[k+1:]...)
+		}
+		return out
+	}
+	defenders, sitting := []int{}, map[string]bool{}
+	for _, v := range order(0, len(coaches), "league") {
+		if len(defenders) == Seats-1 {
+			break
+		}
+		if !sitting[coaches[v]] {
+			sitting[coaches[v]] = true
+			defenders = append(defenders, v)
+		}
+	}
+	defenders = append(defenders, order(len(coaches), fill, "fill")...)[:Seats-1]
+	r := stream(ts, "chairs", 0)
+	r.Shuffle(len(defenders), func(i, j int) { defenders[i], defenders[j] = defenders[j], defenders[i] })
+	seats := make([]int, Seats)
+	for c := range seats {
+		if c == at {
+			seats[c] = -1
+			continue
+		}
+		seats[c], defenders = defenders[0], defenders[1:]
+	}
+	return TablePlan{Table: t, Seed: ts, Seats: seats}
+}
+
 // Check is whether a plan can be played as it says, however it was made:
 // its tables are the X it names, numbered from 0 in order (an open plan,
 // X = 0, has none: OpenPlan), each a table checkTable passes; it has a
@@ -159,6 +239,24 @@ func (p Plan) Check() error {
 	}
 	if len(p.Pool) == 0 {
 		return fmt.Errorf("session: the pool is empty")
+	}
+	if p.League < 0 || p.League > len(p.Pool) || p.League > 0 && p.Tables > 0 {
+		return fmt.Errorf("session: a league of %d in a pool of %d (a league only in an open plan)", p.League, len(p.Pool))
+	}
+	coaches := map[string]bool{}
+	for i, e := range p.Pool {
+		if (i < p.League) != (e.Account != "") {
+			return fmt.Errorf("session: the pool's first %d are coaches' versions, each with its account, and no others: %q", p.League, e.Name)
+		}
+		if e.Account != "" {
+			if e.Account == p.Owner {
+				return fmt.Errorf("session: %q is the owner's: no two bots of one coach sit at a table", e.Name)
+			}
+			coaches[e.Account] = true
+		}
+	}
+	if p.League > 0 && len(p.Pool)-p.League < Seats-1-min(len(coaches), Seats-1) {
+		return fmt.Errorf("session: %d coaches and %d house bots leave chairs no one fills", len(coaches), len(p.Pool)-p.League)
 	}
 	if m := SeatMemory(); p.Limits.MemoryBytes != m {
 		return fmt.Errorf("session: the plan's seat memory limit is %d bytes, this runner's %d", p.Limits.MemoryBytes, m)

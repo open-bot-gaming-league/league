@@ -4,7 +4,7 @@ numbered version of a named bot of the account's. Auth is the account's
 program token (programs.py), on the table's API (bot_web.py has the routes).
 
     bot-submissions  submission id -> {account, name, wasm: {size, sha256},
-                     data: [{path, size, sha256}], state, created_at,
+                     data: [{path, size, sha256}], track, state, created_at,
                      sessions: {sha256: upload session} while open,
                      lease_until, attempts while a runner checks it,
                      version, bot, table once finalized, ...}
@@ -12,7 +12,7 @@ program token (programs.py), on the table's API (bot_web.py has the routes).
                             -> finalized (a version) | rejected (problems)
                             | superseded (the account started another)
     account-bots     account id -> {versions: [{name, version, submission,
-                     created_at, wasm, data_files, data_bytes}], open: submission id | None,
+                     created_at, wasm, data_files, data_bytes, track}], open: submission id | None,
                      checking: submission id | None, asked: [when finalize was asked, the
                      last hour's]}
     finalize-queue   "queue" -> {submissions: [id, ...], started_at}: the
@@ -34,6 +34,9 @@ being checked at a time. An account has at most one open submission: starting an
 drops the first and its uploads, unless it declares the same files under
 the same name, which picks the first up where it left off.
 
+A submission names its track (division_pool.TRACKS; League if it names
+none), and its version keeps it: a track is never changed after.
+
 Throttle: Limits.per_hour finalize requests per account in any hour
 (OBGL_BOT_SUBMITS_PER_HOUR, default 1). Checked when a submission is made
 and again when finalize is asked, before it is queued; a refused finalize
@@ -47,7 +50,8 @@ Records that change together are written in one transaction
 (the account's record, the submission, the finalize queue), filing a
 checked version (the account's versions, the submission finalized with its
 ranked table, the table, the ranked queue, the account's tables, off the
-finalize queue: ranked.py's part through `ranked`), and rejecting one (the
+finalize queue: ranked.py's part through `ranked`; and, for a League
+six-seat version, the Lightweight pool: division_pool.py), and rejecting one (the
 submission, the account's record, off the queue). Only the bucket's files
 (bot_files.py) are outside it: they are read, promoted and removed before
 the transaction, by steps that may be done again.
@@ -70,6 +74,7 @@ from typing import Protocol
 import anyio
 import anyio.to_thread
 
+import division_pool
 from bot_files import BotFiles, Changed, bot_key, native_key, upload_key
 from jobs import JobStarter, kick, taken
 from oauth.store import AuthStore, Key, Record
@@ -370,12 +375,14 @@ class Bots:
         being checked, if it declares the same files under the same name):
         its status()."""
         name, wasm, data = self._manifest(body)
+        track = _track(body)
         async with self._lock(account):
             index = await self._index(account)
             for kept, state in ((index.get("checking"), "checking"), (index["open"], "open")):
                 old = await self.store.get("bot-submissions", kept) if kept else None
                 if old is not None and old["state"] == state and (state == "checking" or old["expires_at"] > self.clock()) \
-                        and (old["name"], old["wasm"], old["data"]) == (name, wasm, data):
+                        and (old["name"], old["wasm"], old["data"]) == (name, wasm, data) \
+                        and division_pool.track_of(old) == track:
                     return await self._status(kept, old)
             self._throttle(index)
             if index["open"]:
@@ -383,7 +390,7 @@ class Bots:
             sid = secrets.token_hex(16)
             now = int(self.clock())
             sub = {"account": account, "name": name, "wasm": wasm, "data": data, "state": "open",
-                   "created_at": now, "expires_at": now + OPEN_FOR}
+                   "created_at": now, "expires_at": now + OPEN_FOR, "track": track}
             await self.store.put("bot-submissions", sid, sub)
             await self.store.update("account-bots", account, lambda i: {**(i or {"versions": []}), "open": sid})
             return await self._status(sid, sub)
@@ -488,7 +495,7 @@ class Bots:
             return
         if abi == RING:
             await anyio.to_thread.run_sync(lambda: self._native(account, sid, sub))
-        keys = [("account-bots", account), ("bot-submissions", sid), FINALIZE_QUEUE]
+        keys = [("account-bots", account), ("bot-submissions", sid), FINALIZE_QUEUE, division_pool.KEY]
         if self.ranked is not None:
             keys += self.ranked.filing(account, sid)
 
@@ -505,7 +512,9 @@ class Bots:
                 version = 1 + max((v["version"] for v in i["versions"] if v["name"] == s["name"]), default=0)
                 entry = {"name": s["name"], "version": version, "submission": sid, "created_at": int(self.clock()),
                          "wasm": s["wasm"], "data_files": len(s["data"]),
-                         "data_bytes": sum(f["size"] for f in s["data"])} | ({"abi": abi} if abi is not None else {}) | memory
+                         "data_bytes": sum(f["size"] for f in s["data"]),
+                         "track": division_pool.track_of(s)} \
+                    | ({"abi": abi} if abi is not None else {}) | memory
                 i = {**i, "versions": [*i["versions"], entry]}
             s = {**_settled(s), "state": "finalized", "version": entry["version"],
                  "finalized_at": entry["created_at"], "bot": entry}
@@ -517,6 +526,9 @@ class Bots:
             q = _without(r[FINALIZE_QUEUE], sid)
             if q is not None:
                 writes[FINALIZE_QUEUE] = q
+            if abi == RING and division_pool.track_of(entry) == division_pool.LEAGUE:
+                # A League version defends from now on (only a six-seat one can sit at a session's table).
+                writes[division_pool.KEY] = division_pool.entered(r[division_pool.KEY], account, entry, self.clock())
             return writes
 
         if await self.store.transact(keys, file) and self.ranked is not None:
@@ -768,6 +780,15 @@ class Bots:
             for sha in self._blobs(sub):
                 self.files.delete(upload_key(sub["account"], sid, sha))
         await anyio.to_thread.run_sync(remove)
+
+
+def _track(body: Mapping) -> str:
+    """The track a submission asks for (division_pool.TRACKS; League if it
+    names none), or Refused."""
+    track = body.get("track", division_pool.LEAGUE)
+    if track not in division_pool.TRACKS:
+        raise Refused(400, ["track: " + ", ".join(division_pool.TRACKS[:-1]) + " or " + division_pool.TRACKS[-1]])
+    return track
 
 
 def _clean_path(path: str) -> bool:

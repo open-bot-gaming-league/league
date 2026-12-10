@@ -15,7 +15,8 @@ It then files, in one store transaction,
     store "session-secrets"   {secret, plan_sha, owner}: read only by the
                               session worker, to check the session's messages
     store "sessions"          the session's index, {owner, state "queued",
-                              plan, plan_sha, queued_at}
+                              plan, plan_sha, queued_at, size, price, division,
+                              left_out (if any: coaches' versions drawn, left out)}
     store "account-sessions"  the owner's session ids, newest first, and
                               each one's queued_at (queued: by id)
     store "session-sweep"     the sessions open, for the sweep (session_sweep.py)
@@ -81,6 +82,7 @@ from typing import Any, Protocol
 import anyio.to_thread
 
 import credits
+import division_pool
 import jobs
 import session_open
 import session_run
@@ -114,12 +116,22 @@ def _repeated(filed: dict, owner: str, challenger: Seat, size: int) -> dict:
     name and version, "mybot v2"), module and data; and of the same size
     (one filed before sessions had sizes is of the default). So another
     version is refused even when its files are the same as the first's,
-    and a retry never changes what was bought."""
+    and a retry never changes what was bought. (A version's track, and so
+    the session's division, is fixed when it is filed: the same version is
+    the same division.)"""
     was, now = filed["plan"].get("challenger", {}), challenger.entrant()
     if (filed.get("owner") != owner or any(was.get(k, "") != now.get(k, "") for k in ("name", "module_sha", "data_sha"))
             or filed.get("size", credits.DEFAULT_SIZE) != size):
         raise Conflict("that request already started a different session: start this one as a new request")
     return filed
+
+
+class NoTableFits(QueueError):
+    """Not one table of the session fits a machine within its budget (its
+    bots' data or memory): its text says so."""
+
+    def __init__(self) -> None:
+        super().__init__("not one table of this session fits a machine within its budget")
 
 
 class NotEnoughCredits(QueueError):
@@ -151,10 +163,18 @@ class Seat:
     data_bytes: int = 0
     peak_bytes: int = 0
     native_url: str = ""
+    # A coach's version defending (the Lightweight pool): its account and
+    # version number; a house bot has neither.
+    account: str = ""
+    version: int = 0
+    # The challenger's track (division_pool.TRACKS), whose division the
+    # session plays in; a defender's is not used.
+    track: str = division_pool.BEGINNER
 
     def entrant(self) -> dict:
         e = {"name": self.name, "module_sha": self.module_sha, "peak_bytes": self.peak_bytes}
-        return e | ({"data_sha": self.data_sha, "data_bytes": self.data_bytes} if self.data_sha else {})
+        e |= {"data_sha": self.data_sha, "data_bytes": self.data_bytes} if self.data_sha else {}
+        return e | ({"account": self.account, "version": self.version} if self.account else {})
 
 
 class Publisher(Protocol):
@@ -279,11 +299,19 @@ class SessionQueue:
 
     async def add(self, owner: str, challenger: Seat, pool: Sequence[Seat], tables: int = MAX_TABLES,
                   session_id: str | None = None, hands: int = 0, seed: int = 0, repeat: bool = False,
-                  size: int = credits.DEFAULT_SIZE) -> dict:
+                  size: int = credits.DEFAULT_SIZE, left_out: Sequence[str] = ()) -> dict:
         """Queue a session for `owner`'s `challenger` against defenders
         drawn from `pool`, at up to `tables` tables at once (as many as the
         job's memory holds, with each seat's memory reserved): its index
         record as filed.
+        The session plays in its challenger's track's division
+        (division_pool.division_of), as the index records. In Lightweight
+        the pool's coaches' versions (seats with an account; none of the
+        owner's) come first in it, and fill the chairs before the house
+        bots after them, one version a coach at a table (the plan's league,
+        session.DrawLeague; only in waves, with a runner). left_out: the
+        names of coaches' versions drawn but left out (no table fit a
+        machine with them), as the index records.
         size: the hands it aims for, one of credits.SIZES (more than the
         default only in waves, with a runner). The owner pays the size's
         price for it, in the transaction that files it.
@@ -308,6 +336,16 @@ class SessionQueue:
             raise QueueError("a session's size is " + " or ".join(f"{n:,}" for n in credits.SIZES) + " hands")
         if size != credits.DEFAULT_SIZE and self.runner is None:
             raise QueueError(f"only sessions run in waves can be of {size:,} hands")
+        if challenger.track not in division_pool.TRACKS:
+            raise QueueError("a challenger's track is " + ", ".join(division_pool.TRACKS))
+        division = division_pool.division_of(challenger.track)
+        league = next((i for i, s in enumerate(pool) if not s.account), len(pool))
+        if any(s.account for s in pool[league:]):
+            raise QueueError("a pool's coaches' versions come before its house bots")
+        if league and division != division_pool.LIGHTWEIGHT:
+            raise QueueError("only a Lightweight session seats coaches' versions")
+        if league and self.runner is None:
+            raise QueueError("only sessions run in waves can seat coaches' versions")
         price = credits.SIZES[size]
         if repeat:  # a plain retry: answered before any planning
             filed = await self.store.get(SESSIONS, sid)
@@ -321,6 +359,8 @@ class SessionQueue:
                    "challenger": challenger.entrant(), "pool": [s.entrant() for s in pool]}
         if self.runner is not None:  # an open plan: the scheduler decides its tables (session_run.py)
             request.update(open=True, tables=0, memory_bytes=0, hands=0)
+        if league:
+            request["league"] = league
         plan_bytes = await anyio.to_thread.run_sync(self.planner, request)
         plan_sha = hashlib.sha256(plan_bytes).hexdigest()
         plan = json.loads(plan_bytes)
@@ -328,15 +368,15 @@ class SessionQueue:
             raise RuntimeError(f"sessionplan answered for session {plan.get('session')!r}, owner {plan.get('owner')!r}")
         secret = self.secret()
         index = {"owner": owner, "state": "queued", "plan": plan, "plan_sha": plan_sha, "queued_at": self.clock(),
-                 "size": size, "price": price}
+                 "size": size, "price": price, "division": division} | ({"left_out": list(left_out)} if left_out else {})
         keys = [(SECRETS, sid), (SESSIONS, sid), (ACCOUNTS, owner), (session_sweep.KIND, session_sweep.OPEN),
                 (credits.KIND, owner)]
         progress = None
         if self.runner is not None:
             sizes = {s.data_sha: s.data_bytes for s in [*pool, challenger] if s.data_sha}
-            progress = self.runner.first(plan, sum(sizes.values()), index["queued_at"], size)
+            progress = self.runner.first(plan, sizes, index["queued_at"], size)
             if progress is None:
-                raise QueueError("not one table of this session fits a machine within its budget")
+                raise NoTableFits()
             keys.append((session_open.PROGRESS, sid))
 
         found: list[dict] = []  # set when a repeat finds the session filed meanwhile

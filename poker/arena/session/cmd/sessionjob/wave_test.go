@@ -77,7 +77,7 @@ func filed(t *testing.T, first, tables, perTask, task int, deadline time.Time) (
 		files.local["bots/modules/"+m.Module] = wasm
 		putData(t, &msg, files, m.Data, dir)
 	}
-	p, err := session.OpenPlan("sess-1", 7, es[0], es[1:])
+	p, err := session.OpenPlan("sess-1", 7, es[0], es[1:], 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -318,7 +318,7 @@ func TestSeated(t *testing.T) {
 	for i := range 9 {
 		pool = append(pool, session.Entrant{Name: fmt.Sprint("b", i), Module: fmt.Sprint("m", i)})
 	}
-	p, err := session.OpenPlan("s", 3, session.Entrant{Name: "me", Module: "c"}, pool)
+	p, err := session.OpenPlan("s", 3, session.Entrant{Name: "me", Module: "c"}, pool, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -531,5 +531,31 @@ func TestWaveFromEnv(t *testing.T) {
 		if _, ok, err := waveFromEnv(env(m)); !ok || err == nil {
 			t.Errorf("%s=%q: no error", k, v)
 		}
+	}
+}
+
+// A league plan's tables come down as its draw seats them (Plan.Draw):
+// both versions of a league of two, and the fish those tables seat.
+func TestSeatedLeague(t *testing.T) {
+	pool := []session.Entrant{{Name: "v0", Module: "m0", Account: "github:1"}, {Name: "v1", Module: "m1", Account: "github:2"}}
+	for i := range 5 {
+		pool = append(pool, session.Entrant{Name: fmt.Sprint("f", i), Module: fmt.Sprint("h", i)})
+	}
+	p, err := session.OpenPlan("s", 3, session.Entrant{Name: "me", Module: "c"}, pool, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]bool{"me": true}
+	for _, e := range p.Draw(9).Seats {
+		if e >= 0 {
+			want[pool[e].Name] = true
+		}
+	}
+	names := map[string]bool{}
+	for _, e := range seated(p, []int{9}) {
+		names[e.Name] = true
+	}
+	if fmt.Sprint(names) != fmt.Sprint(want) || !names["v0"] || !names["v1"] || len(names) != session.Seats {
+		t.Fatalf("seated %v, want %v", names, want)
 	}
 }

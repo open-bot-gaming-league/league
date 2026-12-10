@@ -27,7 +27,7 @@ from session_queue import Conflict, GoPlanner, PubSubTopic, QueueError, Seat, Se
 import session_run
 import session_start
 from session_start import SessionStarter, load_pool, staging, session_starter_from_env
-from test_bots import WASM, submit
+from test_bots import WASM, submit as _submit
 from test_session_queue import Published, sessionplan  # noqa: F401  (the fixture)
 
 ME = f"github:{USER_A['id']}"
@@ -57,6 +57,13 @@ def pool_file(tmp_path):
         return str(root / "pool.json")
     return make
 
+
+
+async def submit(*args, track="beginner", **kw):
+    """test_bots.submit, a Beginner version unless said: these starters run
+    no scheduler, so a Practice or League version is refused (Lightweight
+    sessions are run in waves); test_division_pool starts those."""
+    return await _submit(*args, track=track, **kw)
 
 def _bots(store, tmp_path, said):
     return Bots(store, LocalFiles(str(tmp_path / "bots"), "http://league.test"), lambda wasm: said, Limits(per_hour=0))
@@ -225,6 +232,22 @@ async def test_a_bot_it_cannot_find_is_refused(sessionplan, pool_file, tmp_path,
         await _starter(sessionplan, store, bots, pool_file(), pub).start(ME, bot, version)
     assert not pub.messages
 
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("track", ["practice", "league"])
+async def test_without_waves_a_practice_or_league_version_is_refused_with_why(sessionplan, pool_file, tmp_path, track):
+    """A Practice or League version plays a Lightweight session, which only
+    a session run in waves can seat: a server that runs none (a fixed plan)
+    refuses it before drawing anyone, saying so, whether or not another
+    coach has a League bot; nothing is charged or published."""
+    store, pub = MemoryStore(), Published()
+    bots = _bots(store, tmp_path, 2)
+    await submit(bots, ME, track=track)
+    with pytest.raises(QueueError, match=f"mybot v1 is a {track.capitalize()} version.*only Beginner sessions.*submit it again as beginner"):
+        await _starter(sessionplan, store, bots, pool_file(), pub).start(ME, "mybot")
+    import credits
+    assert not pub.messages and await store.get(credits.KIND, ME) is None
 
 @pytest.mark.asyncio
 async def test_a_heads_up_bot_is_refused_with_why(sessionplan, pool_file, tmp_path):
@@ -470,7 +493,7 @@ async def test_a_key_names_only_its_own_accounts_session_and_only_its_start(sess
     store, pub = MemoryStore(), Published()
     bots = _bots(store, tmp_path, 2)
     await submit(bots, ME, data=DATA)
-    await submit(bots, bob, data=DATA)
+    await submit(bots, bob, data=DATA, track="beginner")  # not in ME's pool: this queue plays no league
     starter = _starter(sessionplan, store, bots, pool_file(), pub)
     mine = await starter.start(ME, "mybot", request=REQ)
     his = await starter.start(bob, "mybot", request=REQ)

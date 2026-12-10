@@ -54,6 +54,7 @@ START_LOST_AFTER = 150.0
 TABLES_MAX = 32  # the most tables a session has running at once
 GIB = 1 << 30
 TASK_OVERHEAD = GIB // 4  # a task's own memory, besides the tables and the bots' data
+DEFENDERS = 5  # the defenders at a table (session.Seats - 1)
 
 # Cloud Run jobs, us-west1, instance-based: per vCPU-second and per GiB-second.
 CPU_USD = 0.000018
@@ -71,10 +72,13 @@ class SizeClass:
     def usd_per_s(self) -> float:
         return self.cpu * CPU_USD + self.memory / GIB * MEMORY_USD
 
-    def tables(self, table_bytes: int, data_bytes: int) -> int:
-        """How many tables of table_bytes each one task holds."""
-        room = self.memory - TASK_OVERHEAD - data_bytes
-        return max(0, min(self.cpu, room // table_bytes)) if table_bytes > 0 else self.cpu
+    def tables(self, f: Field) -> int:
+        """How many tables of f one task holds: k tables of f.table_bytes
+        each, with the data k tables can seat (Field.data) on its disk."""
+        for k in range(self.cpu, 0, -1):
+            if k * f.table_bytes + f.data(k) <= self.memory - TASK_OVERHEAD:
+                return k
+        return 0
 
 
 # The size classes deployed (one job each). Cloud Run ties memory to vCPU:
@@ -93,11 +97,30 @@ CLASSES = (
 @dataclass(frozen=True)
 class Field:
     """What a session's tables need: the memory one table reserves (its
-    six seats' reservations), the bots' data on each task's disk, and the
-    predicted hands a second of one table (on its one vCPU; more than 0)."""
+    six seats' reservations), the bots' data (data_bytes: every bot's), and
+    the predicted hands a second of one table (on its one vCPU; more than
+    0). defender_data: the defenders' data, if the data a task holds is to
+    be bounded by the defenders its tables can seat (else every bot's data
+    is on every task's disk): a group a coach (the bytes of each of its
+    versions' data, the largest first), and a group of one for each house
+    bot's; a file two groups share is in both (counted twice: more than
+    the task holds, never less). own_data: the challenger's data, with
+    defender_data."""
     table_bytes: int
     data_bytes: int
     rate: float
+    defender_data: tuple[tuple[int, ...], ...] = ()
+    own_data: int = 0
+
+    def data(self, tables: int) -> int:
+        """The most data a task of `tables` tables holds on its disk: the
+        challenger's, and the largest of the defenders its tables can seat,
+        Seats-1 a table and one version of a coach a table (so at most
+        `tables` of a group); never more than every bot's."""
+        if not self.defender_data:
+            return self.data_bytes
+        seatable = sorted((b for g in self.defender_data for b in g[:tables]), reverse=True)
+        return min(self.data_bytes, self.own_data + sum(seatable[:DEFENDERS * tables]))
 
 
 @dataclass(frozen=True)
@@ -181,7 +204,7 @@ def place(n: int, f: Field) -> tuple[SizeClass, int] | None:
     and how many tables a task holds; None if no class holds one table."""
     best = None
     for c in CLASSES:
-        k = c.tables(f.table_bytes, f.data_bytes)
+        k = c.tables(f)
         if k < 1:
             continue
         usd = math.ceil(n / k) * c.usd_per_s

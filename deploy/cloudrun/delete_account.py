@@ -12,7 +12,9 @@ deletes them only with --delete. Exit 1 if it finds no account record.
 
 It reads whole collections (the store keeps `record` as one unindexed JSON
 string, so there is no query): fine at this scale, not a thing to run in a loop.
-It does not touch the game server's hands file (CLOUDRUN.md, "Session state"),
+It takes the account's versions out of each division's pool (one record
+every coach's versions share: rewritten, not deleted) before anything is
+deleted. It does not touch the game server's hands file (CLOUDRUN.md, "Session state"),
 nor the account's submitted bots' files, ranked tables' records and
 sessions' hand logs in Cloud Storage: it prints the commands that remove
 those (BOT-STORAGE.md and RANKED-TABLES.md, "Deleting an account"; a
@@ -60,6 +62,37 @@ def find(db, account):
     return refs
 
 
+POOLS = ("lightweight",)  # mcp/division_pool.py: each division's pool, one record each
+
+
+def pooled(db, account):
+    """[(pool key, how many of its entries are the account's versions)]: the
+    division pools that draw the account's versions as defenders."""
+    out = []
+    for key in POOLS:
+        doc = db.collection("oauth_division-pool").document(key).get()
+        if doc.exists:
+            n = sum(e.get("account") == account for e in json.loads(doc.get("record")).get("entries", []))
+            if n:
+                out.append((key, n))
+    return out
+
+
+def unpool(db, account, key):
+    """Take the account's versions out of the pool `key`, in a transaction
+    (a version filed meanwhile stays): kept, not deleted, as the pool is
+    every coach's."""
+    ref = db.collection("oauth_division-pool").document(key)
+
+    @firestore.transactional
+    def strip(tx):
+        rec = json.loads(ref.get(transaction=tx).get("record"))
+        rec["entries"] = [e for e in rec.get("entries", []) if e.get("account") != account]
+        tx.set(ref, {"record": json.dumps(rec, separators=(",", ":"))})
+
+    strip(db.transaction())
+
+
 def open_session(db, sid):
     """An open session's progress and its tables' documents (mcp/session_open.py), if it has them."""
     progress = db.collection("oauth_session-progress").document(sid).get()
@@ -89,6 +122,10 @@ def main():
     found = ("oauth_accounts", args.account) in refs
     if not found:
         print(f"no account record {args.account!r} in {args.project}", file=sys.stderr)
+    pools = pooled(db, args.account)
+    # Out of the pools first: no session drawn while this runs seats a version whose files are going.
+    for key, n in pools:
+        print(f"{'take' if args.delete else 'would take'} {n} of its versions out of oauth_division-pool/{key}")
     for collection, doc_id in refs:
         print(f"{'delete' if args.delete else 'would delete'} {collection}/{doc_id}")
     if any(c in ("oauth_account-bots", "oauth_bot-submissions") for c, _ in refs):
@@ -105,6 +142,8 @@ def main():
         print("and its sessions' hand logs: gcloud storage rm -r "
               + " ".join(f"gs://{args.hands_bucket}/sessions/{s}/" for s in sessions), file=sys.stderr)
     if args.delete:
+        for key, _ in pools:
+            unpool(db, args.account, key)
         for collection, doc_id in refs:
             db.collection(collection).document(doc_id).delete()
     return 0 if found else 1

@@ -195,7 +195,7 @@ func raised(p session.Plan, memory map[string]uint64) error {
 func seated(p session.Plan, n []int) []session.Entrant {
 	need, seen := []session.Entrant{p.Challenger}, map[int]bool{}
 	for _, t := range n {
-		for _, e := range session.DrawTable(p.Seed, t, len(p.Pool)).Seats {
+		for _, e := range p.Draw(t).Seats {
 			if e >= 0 && !seen[e] {
 				seen[e] = true
 				need = append(need, p.Pool[e])

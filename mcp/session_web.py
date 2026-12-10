@@ -152,6 +152,7 @@ class SessionWeb:
         if got is None or got[0]["plan"].get("owner") != account:
             raise ApiError(404, "no such session")
         s, row = got
+        s = {**s, "plan": public_plan(s["plan"], account)}
         return {"session": s, "log": run_log(s), "row": row, "stops": {"tables": STOPS, "session": SESSION_STOPS}}
 
     def stats(self, account: str, request: Request) -> dict:
@@ -236,6 +237,15 @@ def register_session_routes(server, sessions: SessionWeb) -> None:
     for path in (SESSIONS_PATH, SESSIONS_PATH + "/"):
         server.custom_route(path, methods=["GET"])(sessions._page("index.html"))
     server.custom_route(SESSIONS_PATH + "/{id}", methods=["GET"])(sessions._page("session.html"))
+
+
+def public_plan(plan: dict, account: str) -> dict:
+    """The plan as `account` sees it: a coach's version defending shows its
+    label and version, not the account it is of (an account id is never in
+    the page's JSON but its own)."""
+    if "pool" not in plan:
+        return plan
+    return {**plan, "pool": [{k: v for k, v in e.items() if k != "account" or v == account} for e in plan["pool"]]}
 
 
 def _start(started: str) -> float:

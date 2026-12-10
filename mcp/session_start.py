@@ -56,6 +56,7 @@ import hashlib
 import json
 import logging
 import os
+import random
 import re
 import sys
 from collections.abc import Mapping, Sequence
@@ -64,13 +65,15 @@ from pathlib import Path
 import anyio.to_thread
 
 import credits
+import division_pool
 from bot_files import bot_key, native_key
 from bots import HEADS_UP, HEADS_UP_NOTE, RING, Bots
 import session_run
-from session_queue import QueueError, Seat, SessionQueue, data_sha
+from session_queue import NoTableFits, QueueError, Seat, SessionQueue, data_sha
 
 HOUSE = "house/"  # the house bots' files in the bots' bucket, by sha256
 REQUEST = re.compile(r"[A-Za-z0-9_-]{16,100}")  # a start's request key
+LEAGUE_MAX = 20  # the most coaches' versions a session's pool draws (SessionStarter.defenders)
 
 
 def session_id(account: str, request: str) -> str:
@@ -134,16 +137,23 @@ def staging(pool_file: str, bucket: str) -> list[tuple[Path, str]]:
 
 
 class SessionStarter:
-    def __init__(self, queue: SessionQueue, bots: Bots, bucket: str, pool: Sequence[Seat]) -> None:
+    def __init__(self, queue: SessionQueue, bots: Bots, bucket: str, pool: Sequence[Seat],
+                 rng: random.Random | None = None) -> None:
         self.queue, self.bots, self.bucket, self.pool = queue, bots, bucket, list(pool)
+        self.rng = rng or random.SystemRandom()
 
     async def start(self, account: str, bot: str, version: int | None = None, request: str | None = None,
                     size: int | None = None) -> dict:
         """Queue a session for the account's bot: {session, state, tables}.
         With a request key, the session that key names for this account:
         queued by the first start that gives it, found by any later one.
-        Raises QueueError for one it refuses (no such bot, a heads-up bot,
-        anything SessionQueue.add refuses), with a sentence the coach can act on."""
+        It plays in its version's track's division: its defenders are the
+        house fish (a Beginner version), or drawn from the Lightweight pool
+        with fish filling the chairs it leaves (a Practice or League one:
+        defenders).
+        Raises QueueError for one it refuses (no such bot, a heads-up bot, a
+        Practice or League one where sessions are not run in waves, anything
+        SessionQueue.add refuses), with a sentence the coach can act on."""
         if not isinstance(bot, str) or not bot or (version is not None and (not isinstance(version, int) or isinstance(version, bool))):
             raise QueueError("name one of your bots (bot), and a version number if not its newest")
         if request is not None and not (isinstance(request, str) and REQUEST.fullmatch(request)):
@@ -160,11 +170,11 @@ class SessionStarter:
         if abi != RING:
             raise QueueError(f"the league could not confirm that {label} is built for six seats (its module's check "
                              "did not say so): submit it again")
-        files = entry["files"]
-        url = lambda sha: f"gs://{self.bucket}/{bot_key(account, sha)}"  # noqa: E731
-        # Its memory as measured when it was checked (bots.Bots._memory), from
-        # which the session reserves its seats' memory; a version never
-        # measured has the whole seat limit (session.ChallengerReserve).
+        track = division_pool.track_of(entry)
+        if division_pool.division_of(track) == division_pool.LIGHTWEIGHT and self.queue.runner is None:
+            # A Lightweight session seats coaches' versions, which only a session run in waves can (SessionQueue.add).
+            raise QueueError(f"{label} is a {track.capitalize()} version, and this league server runs only Beginner sessions "
+                             "(Practice and League sessions are run in waves, which it does not run): submit it again as beginner to play here")
         module = entry["wasm"]["sha256"]
         # The artifact the league compiled of the module when it checked it
         # (bots.Bots._native), if there is one: the job loads the bot from it.
@@ -174,18 +184,78 @@ class SessionStarter:
         except Exception:  # only a faster start is lost: the job compiles it
             log.warning("%s: whether its native artifact is there could not be read; queued without it", label, exc_info=True)
             made = False
-        challenger = Seat(label, module, url(module),
-                          data_sha(files) if files else "", {f["path"]: url(f["sha256"]) for f in files},
-                          sum(f["size"] for f in files), int(entry.get("memory_bytes", 0)),
-                          f"gs://{self.bucket}/{native}" if made else "")
-        challenger, *pool = [await self._peaked(s) for s in [challenger, *self.pool]]
-        if request is None:
-            index = await self.queue.add(account, challenger, pool, size=size)
-        else:
-            index = await self.queue.add(account, challenger, pool, session_id=session_id(account, request), repeat=True,
-                                         size=size)
+        challenger = dataclasses.replace(self._seat(account, entry, label), track=track,
+                                         native_url=f"gs://{self.bucket}/{native}" if made else "")
+        coaches = await self.defenders(account, label, division_pool.division_of(track))
+        challenger, *pool = [await self._peaked(s) for s in [challenger, *coaches, *self.pool]]
+        league, left_out = pool[:len(coaches)], []
+        while True:
+            try:
+                if request is None:
+                    index = await self.queue.add(account, challenger, [*league, *pool[len(coaches):]], size=size,
+                                                 left_out=left_out)
+                else:
+                    index = await self.queue.add(account, challenger, [*league, *pool[len(coaches):]],
+                                                 session_id=session_id(account, request), repeat=True, size=size,
+                                                 left_out=left_out)
+                break
+            except NoTableFits:
+                # Other coaches' data must never keep a session from starting: the version with the most
+                # leaves the draw, until a table fits (with none left, fish fill every chair); if none is
+                # left and still none fits, it is the challenger's own data.
+                if not league:
+                    raise
+                drop = max(league, key=lambda s: s.data_bytes)
+                log.warning("%s: no table fits with %s (%d bytes of data) in the draw; drawn without it",
+                            label, drop.name, drop.data_bytes)
+                league = [s for s in league if s is not drop]
+                left_out.append(drop.name)
         return {"session": index["plan"]["session"], "state": index["state"], "tables": index["plan"]["tables"]}
 
+
+    def _seat(self, account: str, entry: Mapping, name: str) -> Seat:
+        """A version of the account's (Bots.version: with its files) as a
+        bot for a session, named `name`. Its memory is as measured when it
+        was checked (bots.Bots._memory), from which the session reserves
+        its seats' memory; a version never measured has the whole seat
+        limit (session.ChallengerReserve, session.Reserve)."""
+        files = entry["files"]
+        url = lambda sha: f"gs://{self.bucket}/{bot_key(account, sha)}"  # noqa: E731
+        module = entry["wasm"]["sha256"]
+        return Seat(name, module, url(module), data_sha(files) if files else "", {f["path"]: url(f["sha256"]) for f in files},
+                    sum(f["size"] for f in files), int(entry.get("memory_bytes", 0)))
+
+    async def defenders(self, account: str, challenger: str, division: str) -> list[Seat]:
+        """The coaches' versions a session of the account's, in `division`,
+        seats before the house fish: none in Beginner; in Lightweight up to
+        LEAGUE_MAX drawn from the pool (division_pool.eligible: League
+        versions filed in its window, none of the account's own), each
+        version as likely as any other, so a coach with more versions in
+        it is drawn more often. A table seats one version a coach at most
+        (session.DrawLeague). If no table of the session would fit a
+        machine with them all (their data), start draws without the
+        largest, one at a time, down to none (the fish fill the chairs),
+        and the index names those left out (left_out). A version gone since (deleted, its account
+        too) or not six-seat is left out. Each is named by its label, made
+        unique in the session (" #2" ...: the plan's names are), and
+        carries its account and version."""
+        if division != division_pool.LIGHTWEIGHT:
+            return []
+        now = self.queue.clock()
+        eligible = division_pool.eligible(await self.queue.store.get(*division_pool.KEY), now, account)
+        picked = self.rng.sample(eligible, min(LEAGUE_MAX, len(eligible)))
+        taken, out = {challenger, *(s.name for s in self.pool)}, []
+        for e in picked:
+            entry = await self.bots.version(e["account"], e["name"], e["version"])
+            if entry is None or entry.get("abi") != RING or division_pool.track_of(entry) != division_pool.LEAGUE:
+                continue  # gone since it was pooled (the version decides, not the pool record)
+            name, k = f"{e['name']} v{e['version']}", 1
+            while name in taken:
+                k += 1
+                name = f"{e['name']} v{e['version']} #{k}"
+            taken.add(name)
+            out.append(dataclasses.replace(self._seat(e["account"], entry, name), account=e["account"], version=e["version"]))
+        return out
 
     async def _peaked(self, s: Seat) -> Seat:
         """s with the most memory it has been seen to use: its own peak, or

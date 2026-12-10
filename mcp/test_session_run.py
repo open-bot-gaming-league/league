@@ -61,7 +61,7 @@ PLAN = {"session": SID, "tables": 0, "limits": {"memory_bytes": SEAT},
 def world(rate=50.0, budget=ss.BUDGET_USD, size=ss.HANDS_MIN):
     store, bucket, waves, clock = MemoryStore(), MemoryBlobs(), FakeWaves(), Clock()
     r = sr.Runner(store, bucket, waves, clock=clock, budget=budget)
-    p = r.first(PLAN, 0, clock(), size)
+    p = r.first(PLAN, {}, clock(), size)
     p["field"]["rate"] = rate
     asyncio.run(store.put(so.PROGRESS, SID, p))
     return r, store, bucket, waves, clock
@@ -616,9 +616,9 @@ def test_a_closed_session_takes_no_more_steps():
 def test_the_field_reserves_the_challenger_and_the_five_largest_defenders():
     p = lambda c, pool: {"limits": {"memory_bytes": 1000}, "challenger": {"name": "C", "memory_bytes": c},  # noqa: E731
                          "pool": [{"name": f"P{i}", "memory_bytes": m} for i, m in enumerate(pool)]}
-    f = sr.field_of(p(100, (1, 50, 7, 9, 3, 40)), 5)
+    f = sr.field_of(p(100, (1, 50, 7, 9, 3, 40)), {"d": 5})
     assert f.table_bytes == 100 + 50 + 40 + 9 + 7 + 3 and f.data_bytes == 5
-    f = sr.field_of(p(100, (10, 30)), 0)
+    f = sr.field_of(p(100, (10, 30)), {})
     assert f.table_bytes == 100 + 30 * 5  # a pool of two draws with repeats: the largest, five times
 
 

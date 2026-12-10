@@ -60,7 +60,7 @@ type Options struct {
 // table's bots (then Options.Loaded, now), so the session hears of the
 // table while that runs. up is when the caller's process started (Options.Up).
 func Loading(p Plan, t int, up, now time.Time) TableRecord {
-	tp := DrawTable(p.Seed, t, len(p.Pool))
+	tp := p.Draw(t)
 	if p.Tables > 0 {
 		tp = p.Table[t]
 	}
@@ -120,7 +120,7 @@ func RunTables(ctx context.Context, p Plan, n []int, o Options) ([]TableRecord, 
 		case p.Tables > 0:
 			tps[i] = p.Table[t]
 		default:
-			tps[i] = DrawTable(p.Seed, t, len(p.Pool))
+			tps[i] = p.Draw(t)
 		}
 		seen[t] = true
 	}

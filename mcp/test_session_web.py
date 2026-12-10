@@ -243,7 +243,7 @@ def test_a_sessions_page_reads_it_once_for_its_view_and_its_row():
 
     web = SessionWeb(None, Dir())
     got = web.one("github:1", SimpleNamespace(path_params={"id": "x"}))
-    assert got["row"] == {"id": "x"} and got["session"] is s and reads == ["x"]
+    assert got["row"] == {"id": "x"} and got["session"] == s and reads == ["x"]
     with pytest.raises(Exception) as e:
         web.one("github:2", SimpleNamespace(path_params={"id": "x"}))
     assert getattr(e.value, "status", None) == 404

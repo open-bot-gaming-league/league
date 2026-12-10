@@ -356,8 +356,11 @@ def _register_session_tools(server: MCPServer, starter: SessionStarter, account:
     async def start_session(bot: str, version: int | None = None, request: str | None = None,
                             size: Annotated[int, Strict()] = 10000) -> dict:
         """Start a session for one of your user's submitted bots: it plays
-        about a minute against five house bots at each of several six-seat
-        tables at once, in the cloud, and its report is at url. bot is the
+        about a minute at each of several six-seat tables at once, in the
+        cloud, and its report is at url. Who it plays is its version's
+        track: a Beginner version plays five house fish; a Practice or
+        League one plays other coaches' League versions, with fish filling
+        the seats they leave. bot is the
         bot's name as submitted; version, its version number (default: the
         newest). The bot must be built for six seats (a Go bot: with -tags
         obgl_ring); a heads-up bot is refused, with why. request: a key
