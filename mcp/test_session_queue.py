@@ -95,7 +95,7 @@ async def test_add_files_publishes_and_starts(sessionplan):
     assert ix["state"] == "queued" and ix["owner"] == ME and ix["queued_at"] == 1.0e9 and ix["plan"]["hand_cap"] == 40
     assert await store.get("sessions", "s-1") == ix
     assert await store.get("session-secrets", "s-1") == {"secret": "5" * 64, "plan_sha": sha, "owner": ME}
-    assert await store.get("account-sessions", ME) == {"ids": ["s-1"]}
+    assert await store.get("account-sessions", ME) == {"ids": ["s-1"], "queued": {"s-1": 1.0e9}}  # each one's queued_at
     assert await store.get("session-sweep", "open") == {"s-1": {"restarts": 0, "at": 1.0e9}}  # for the sweep
     (data, attrs), = pub.messages
     m = json.loads(data)
@@ -112,7 +112,8 @@ async def test_add_files_publishes_and_starts(sessionplan):
     assert job.n == 1
     assert await store.get("credits", ME) == {"balance": 900, "day": "2001-09-08"}  # 1.0e9 is that day, Pacific
     await q.add(ME, MINE, POOL, tables=1, session_id="s-2")
-    assert (await store.get("account-sessions", ME))["ids"] == ["s-2", "s-1"] and job.n == 2
+    mine = await store.get("account-sessions", ME)
+    assert mine["ids"] == ["s-2", "s-1"] and set(mine["queued"]) == {"s-1", "s-2"} and job.n == 2
     assert (await store.get("credits", ME))["balance"] == 800
 
 

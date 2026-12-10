@@ -93,15 +93,16 @@ class SessionDir:
                 "progress": progress(plan, tables), "table_progress": [table_progress(plan, r) for r in tables],
                 "compute": session_open.compute(None, tables, None, False, int(plan.get("tables", 0)))}  # no queued time or waves here
 
-    def owned(self, account: str) -> list[str]:
+    def owned(self, account: str) -> tuple[list[str], dict[str, float]]:
         """The account's sessions' ids, the newest first: those whose plan
-        names it as owner."""
-        out = []
+        names it as owner; and when each started (its plan written)."""
+        out, at = [], {}
         for i in self.ids():
             s = self.session(i)
             if s is not None and s["plan"].get("owner") == account:
                 out.append(i)
-        return out
+                at[i] = (self.root / i / "plan.json").stat().st_mtime
+        return out, at
 
     def summary(self, session_id: str) -> dict | None:
         """A session's row in the list: what it is, how far it got, how the
@@ -587,4 +588,11 @@ def _mtime(path: Path) -> float:
 
 
 def _mtime_iso(path: Path) -> str:
-    return datetime.datetime.fromtimestamp(path.stat().st_mtime, datetime.UTC).isoformat(timespec="seconds")
+    return started_iso(path.stat().st_mtime)
+
+
+def started_iso(at: float) -> str:
+    """When a session started, as its row says it: the time to the
+    microsecond (which may round up), then cut to the second. Everything
+    that judges a start by its seconds goes through here."""
+    return datetime.datetime.fromtimestamp(at, datetime.UTC).isoformat(timespec="seconds")

@@ -147,7 +147,10 @@ def test_a_done_session_reads_as_its_directory(world):
     store, blobs, d, cloud = world
     file_all(asyncio.run, store, blobs, d)
     local = SessionDir(d.parent)
-    assert cloud.owned("github:1001") == ["s-1"] and cloud.owned("github:2") == []
+    # A list written as before queued times were kept: its ids, no times.
+    assert cloud.owned("github:1001") == (["s-1"], {}) and cloud.owned("github:2") == ([], {})
+    asyncio.run(store.put("account-sessions", "github:1001", {"ids": ["s-1"], "queued": {"s-1": 1.0e9}}))
+    assert cloud.owned("github:1001") == (["s-1"], {"s-1": 1.0e9})  # and each one's queued time, as the queue files it
     assert _minus_started(cloud.session("s-1")) == _minus_started(local.session("s-1"))
     assert cloud.session("s-1")["started"] == "2001-09-09T01:46:40+00:00"
     assert cloud.session("s-1")["compute"]["start"] == 1e9 and local.session("s-1")["compute"]["start"] is None

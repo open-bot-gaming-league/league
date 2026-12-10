@@ -3,7 +3,8 @@
 session directory. Both give the pages the same rows, sessions and boards
 (SessionStore, below).
 
-    store "account-sessions"  an account's session ids, newest first
+    store "account-sessions"  an account's session ids, newest first, and
+                              each one's queued_at (queued: by id)
     store "sessions"          a session's index: plan, its tables' latest
                               records, chunk cursors, result, and once done
                               its boards ("stats")
@@ -27,7 +28,6 @@ store is called through `call` (anyio.from_thread.run by default).
 from __future__ import annotations
 
 import collections
-import datetime
 import gzip
 import json
 import threading
@@ -40,7 +40,7 @@ import anyio.from_thread
 from oauth.store import AuthStore
 import session_open
 from session_blobs import Blobs, chunk_name
-from session_dir import _ID, VERSION, Boards, _state, progress, summary_row, table_progress
+from session_dir import _ID, VERSION, Boards, _state, progress, started_iso, summary_row, table_progress
 
 ACCOUNTS = "account-sessions"
 SESSIONS = "sessions"
@@ -49,7 +49,7 @@ LIVE_KEPT = 16  # sessions whose live boards are kept between reads
 
 
 class SessionStore(Protocol):
-    def owned(self, account: str) -> list[str]: ...
+    def owned(self, account: str) -> tuple[list[str], dict[str, float]]: ...
     def session(self, session_id: str) -> dict | None: ...
     def summary(self, session_id: str) -> dict | None: ...
     def read(self, session_id: str) -> tuple[dict, dict] | None: ...
@@ -77,9 +77,11 @@ class CloudSessions:
             ix = self.call(session_open.composite, self.store, session_id, ix)
         return ix
 
-    def owned(self, account: str) -> list[str]:
-        rec = self.call(self.store.get, ACCOUNTS, account)
-        return list(rec.get("ids", [])) if rec else []
+    def owned(self, account: str) -> tuple[list[str], dict[str, float]]:
+        """The account's session ids, the newest first, and when each was
+        queued; a session filed before its list kept the time has none."""
+        rec = self.call(self.store.get, ACCOUNTS, account) or {}
+        return list(rec.get("ids", [])), dict(rec.get("queued", {}))
 
     def session(self, session_id: str) -> dict | None:
         ix = self._index(session_id)
@@ -169,7 +171,7 @@ def _view(session_id: str, ix: dict, now: float) -> dict:
     result = ix.get("result")
     state = "failed" if ix.get("state") == "failed" and result is None else \
         _state(plan, tables, result, ix.get("updated", 0.0), now)  # failed: given up, no result will come
-    started = datetime.datetime.fromtimestamp(ix.get("queued_at", 0), datetime.UTC).isoformat(timespec="seconds")
+    started = started_iso(ix.get("queued_at", 0))
     return {"id": session_id, "plan": plan, "tables": tables, "result": result,
             "state": state, "started": started,
             "progress": progress(plan, tables), "table_progress": [table_progress(plan, r) for r in tables],

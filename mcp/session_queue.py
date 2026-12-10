@@ -16,7 +16,8 @@ It then files, in one store transaction,
                               session worker, to check the session's messages
     store "sessions"          the session's index, {owner, state "queued",
                               plan, plan_sha, queued_at}
-    store "account-sessions"  the owner's session ids, newest first
+    store "account-sessions"  the owner's session ids, newest first, and
+                              each one's queued_at (queued: by id)
     store "session-sweep"     the sessions open, for the sweep (session_sweep.py)
     store "credits"           the owner's balance, less the session's price
                               (credits.py); a balance short of it files nothing
@@ -338,10 +339,11 @@ class SessionQueue:
             paid = credits.charged(got[(credits.KIND, owner)], index["queued_at"])
             if paid is None:
                 raise NotEnoughCredits(credits.short(got[(credits.KIND, owner)], index["queued_at"]))
-            ids = (got[(ACCOUNTS, owner)] or {}).get("ids", [])
+            mine = got[(ACCOUNTS, owner)] or {}
             out = {(credits.KIND, owner): paid,
                    (SECRETS, sid): {"secret": secret, "plan_sha": plan_sha, "owner": owner} | ({"open": True} if progress else {}),
-                   (SESSIONS, sid): index, (ACCOUNTS, owner): {"ids": [sid, *ids]},
+                   (SESSIONS, sid): index, (ACCOUNTS, owner): {
+                       "ids": [sid, *mine.get("ids", [])], "queued": {**mine.get("queued", {}), sid: index["queued_at"]}},
                    (session_sweep.KIND, session_sweep.OPEN): session_sweep.opened(got[(session_sweep.KIND, session_sweep.OPEN)],
                                                                                  sid, index["queued_at"])}
             if progress is not None:

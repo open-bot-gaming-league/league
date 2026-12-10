@@ -43,7 +43,7 @@ import anyio
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 
-from session_dir import SESSION_STOPS, STOPS, run_log
+from session_dir import SESSION_STOPS, STOPS, run_log, started_iso
 from session_queue import QueueError
 from session_start import SessionStarter
 from session_store import Expired, SessionStore
@@ -97,7 +97,7 @@ class SessionWeb:
         the cursor given (after), or the newest. The cursor names the last
         session a page read, so sessions started since come before it and
         move nothing after it. Only the page's rows are read."""
-        ids = self.dir.owned(account)
+        ids, queued = self.dir.owned(account)
         at = 0
         if "after" in request.query_params:
             # No signature: a cursor is valid if it is canonical and names a session of this account's
@@ -115,30 +115,36 @@ class SessionWeb:
                 rows.append(row)
         out = {"sessions": rows, "next": _cursor(ids[at - 1]) if at < len(ids) else None}
         if "after" not in request.query_params:
-            out["recent"] = self.recent(account, ids, rows)
+            out["recent"] = self.recent(account, ids, rows, queued)
         return out
 
-    def recent(self, account: str, ids: list[str], read: list[dict]) -> dict:
+    def recent(self, account: str, ids: list[str], read: list[dict], queued: dict[str, float]) -> dict:
         """The league header's numbers: the hands and net of the sessions
         done that started in the last RECENT_S seconds, and the latest done
         session (id, net_bb; None if none), over the newest RECENT_READ
         sessions (those the page read, read is, not read again). Each is
         judged by its own start, with no stop at the first older one: the
         list's order is the order sessions were queued in, which near the
-        week's edge need not be their start times' order. partial: there
-        are more sessions than were read, so the numbers may be short of
-        the whole, and a latest not found among them is None."""
+        week's edge need not be their start times' order. partial: the
+        numbers may be short of the whole, because a session not read
+        started in the week, or its start is not known (queued: when each
+        was queued, as the account's list keeps it); or none read was done,
+        so a latest not found among them is None. It goes by the list's
+        times, not its order, so no order is assumed."""
         since, kept = self.clock() - RECENT_S, {r["id"]: r for r in read}
         hands, net, latest = 0, 0.0, None
         for sid in ids[:RECENT_READ]:
             row = kept[sid] if sid in kept else self._row(account, sid)
             if row is None or row["state"] != "done":
                 continue
-            if datetime.datetime.fromisoformat(row["started"]).timestamp() >= since:
+            if _start(row["started"]) >= since:
                 hands, net = hands + row["hands"], net + row["net_bb"]
             if latest is None:
                 latest = {"id": row["id"], "net_bb": row["net_bb"]}
-        return {"hands": hands, "net_bb": net, "latest": latest, "partial": len(ids) > RECENT_READ}
+        unread = ids[RECENT_READ:]
+        # An unread one is judged as its row would be: its queued_at as the row says it (started_iso).
+        missed = any(i not in queued or _start(started_iso(queued[i])) >= since for i in unread)
+        return {"hands": hands, "net_bb": net, "latest": latest, "partial": missed or (bool(unread) and latest is None)}
 
     def one(self, account: str, request: Request) -> dict:
         sid = request.path_params["id"]
@@ -230,6 +236,11 @@ def register_session_routes(server, sessions: SessionWeb) -> None:
     for path in (SESSIONS_PATH, SESSIONS_PATH + "/"):
         server.custom_route(path, methods=["GET"])(sessions._page("index.html"))
     server.custom_route(SESSIONS_PATH + "/{id}", methods=["GET"])(sessions._page("session.html"))
+
+
+def _start(started: str) -> float:
+    """A row's started, as seconds."""
+    return datetime.datetime.fromisoformat(started).timestamp()
 
 
 def _cursor(session_id: str) -> str:

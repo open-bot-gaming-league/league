@@ -9,6 +9,7 @@ import asyncio
 import gzip
 import datetime
 import json
+import math
 import os
 import shutil
 import sys
@@ -260,7 +261,8 @@ class _Sessions:
         return self.now - 3600 * self.ids.index(sid)
 
     def owned(self, account):
-        return list(self.ids)  # as a store's list may hold ids whose read says another owner
+        # as a store's list may hold ids whose read says another owner; each one's queued time
+        return list(self.ids), {i: self.started(i) for i in self.ids}
 
     def read(self, sid):
         self.reads.append(sid)
@@ -339,7 +341,8 @@ def test_the_first_page_has_the_headers_numbers_over_the_whole_week():
     got = _page(web)["recent"]
     assert got["hands"] == 100 * len(want) and got["net_bb"] == sum(float(i[1:]) for i in want)
     assert got["latest"] == {"id": want[0], "net_bb": float(want[0][1:])}
-    assert len(set(store.reads)) == session_web.RECENT_READ and got["partial"]  # 400 sessions: the newest 200 read
+    # 400 sessions: the newest 200 read, and all of the week (168) among them, so not partial
+    assert len(set(store.reads)) == session_web.RECENT_READ and got["partial"] is False
     small = _Sessions(150, now)
     assert _page(SessionWeb(None, small, clock=lambda: now))["recent"]["partial"] is False  # all of them read
     # Nothing done yet in the week: the latest is the newest done one before it.
@@ -405,3 +408,125 @@ def test_the_headers_mark_names_the_servers_cap():
     import session_web
     js = (Path(__file__).parent / "site" / "league.js").read_text()
     assert int(re.search(r"var READ = (\d+);", js).group(1)) == session_web.RECENT_READ
+
+
+def _cut(n, now, started, done=lambda k: True, known=lambda k: True):
+    """n of Alice's sessions, s<n-1> listed first: started[k] when s<k>
+    started, done(k) whether it is done, known(k) whether the list keeps
+    its queued time. The ids the list holds are in list order, whatever
+    their starts."""
+    class Cut(_Sessions):
+        def started(self, sid):
+            return started[int(sid[1:])]
+
+        def owned(self, account):
+            return list(self.ids), {i: self.started(i) for i in self.ids if known(int(i[1:]))}
+
+        def read(self, sid):
+            self.reads.append(sid)
+            k = int(sid[1:])
+            iso = session_dir.started_iso(self.started(sid))  # as the stores say it
+            return {"plan": {"owner": "alice"}}, {"id": sid, "started": iso, "state": "done" if done(k) else "running",
+                                                  "hands": 100, "net_bb": 1.0}
+    return Cut(n, now)
+
+
+def _whole(store, now):
+    """recent() with every session read: what the numbers are."""
+    import session_web
+    from session_web import SessionWeb
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(session_web, "RECENT_READ", len(store.ids) + 1)
+        return _page(SessionWeb(None, store, clock=lambda: now))["recent"]
+
+
+@pytest.mark.parametrize("before", [1, 601, 30 * 86400])
+def test_an_unread_session_of_the_week_behind_an_older_one_is_marked(before):
+    """Queue order is not start order, by any amount: the last row read
+    started `before` seconds before the week and the next, unread, a
+    second inside it. Its hands are missing, and the mark says so."""
+    import session_web
+    from session_web import SessionWeb
+    now = 1_800_000_000.0
+    edge, n = now - session_web.RECENT_S, session_web.RECENT_READ + 1
+    started = {k: now - 60 * (n - 1 - k) for k in range(n)}  # s<n-1> the newest
+    started[1], started[0] = edge - before, edge + 1  # row 200 read, row 201 not
+    store = _cut(n, now, started)
+    got = _page(SessionWeb(None, store, clock=lambda: now))["recent"]
+    assert _whole(_cut(n, now, started), now)["hands"] == got["hands"] + 100 and got["partial"] is True
+
+
+def test_the_week_all_read_is_not_marked_and_an_unknown_start_is():
+    """Every session of the week among those read: no mark, however many
+    older ones were not read. A session the list has no time for (filed
+    before it kept them), unread: marked."""
+    import session_web
+    from session_web import SessionWeb
+    now = 1_800_000_000.0
+    edge, n = now - session_web.RECENT_S, session_web.RECENT_READ + 50
+    started = {k: edge - 1 - (49 - k) if k < 50 else now - (n - 1 - k) for k in range(n)}  # the 50 unread: before the week
+    started[49] = edge - 1  # the newest unread: a second before it
+    got = _page(SessionWeb(None, _cut(n, now, started), clock=lambda: now))["recent"]
+    assert got["partial"] is False and got["hands"] == 100 * session_web.RECENT_READ
+    got = _page(SessionWeb(None, _cut(n, now, started, known=lambda k: k != 3), clock=lambda: now))["recent"]
+    assert got["partial"] is True
+
+
+def test_the_mark_is_never_missing_from_numbers_short_of_the_whole():
+    """Whatever the list's order, starts, states and the cap: numbers short
+    of what reading every session gives are marked, and so is a latest not
+    found."""
+    import random
+    import session_web
+    from session_web import SessionWeb
+    rng = random.Random(408)
+    for _ in range(400):
+        now = 1_800_000_000.0 + rng.choice([0, rng.random()])
+        edge = now - session_web.RECENT_S
+        n = rng.randint(1, 40)
+        cap = rng.randint(1, 45)
+        near = lambda: rng.choice([  # around the week's edge, either side, whole or not
+            edge + rng.choice([-1, 0, 1]) * rng.choice([1, 2, 601, 86400]) + rng.choice([0, 0, rng.random()]),
+            math.nextafter(math.floor(edge) + rng.randint(-1, 1), rng.choice([-math.inf, math.inf]))])
+        started = {k: near() for k in range(n)}
+        done = {k: rng.random() < 0.7 for k in range(n)}
+        known = {k: rng.random() < 0.9 for k in range(n)}
+        store = _cut(n, now, started, done.__getitem__, known.__getitem__)
+        rng.shuffle(store.ids)  # list order: any
+        whole = _whole(store, now)
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(session_web, "RECENT_READ", cap)
+            got = _page(SessionWeb(None, store, clock=lambda: now))["recent"]
+        if not got["partial"]:
+            assert got["hands"] == whole["hands"] and got["net_bb"] == whole["net_bb"]
+            assert got["latest"] == whole["latest"]
+
+
+def test_none_read_done_is_marked_though_the_unread_are_before_the_week():
+    """The latest done session may be among those not read: marked, even
+    when every one not read started before the week."""
+    import session_web
+    from session_web import SessionWeb
+    now = 1_800_000_000.0
+    edge, n = now - session_web.RECENT_S, session_web.RECENT_READ + 1
+    started = {k: now - (n - 1 - k) for k in range(n)}
+    started[0] = edge - 86400  # the one not read: before the week, and done
+    store = _cut(n, now, started, done=lambda k: k == 0)
+    got = _page(SessionWeb(None, store, clock=lambda: now))["recent"]
+    assert got["latest"] is None and got["partial"] is True and _whole(store, now)["latest"] == {"id": "s0", "net_bb": 1.0}
+
+
+@pytest.mark.parametrize("now", [1_800_000_000.0, 1_800_000_000.25])
+def test_an_unread_start_just_short_of_a_second_is_judged_as_its_row_would_be(now):
+    """A start a hair below a whole second reads, in its row, as that
+    second (the microsecond rounds up). Unread at the week's edge, it is
+    judged the same way: its hands are counted by a full read, so marked."""
+    import session_web
+    from session_web import SessionWeb
+    n = session_web.RECENT_READ + 1
+    edge = math.ceil(now - session_web.RECENT_S)
+    started = {k: now - (n - 1 - k) for k in range(n)}
+    started[1], started[0] = edge - 3600, math.nextafter(edge, -math.inf)  # the read one before the week; the unread one at its edge
+    got = _page(SessionWeb(None, _cut(n, now, started), clock=lambda: now))["recent"]
+    whole = _whole(_cut(n, now, started), now)
+    assert whole["hands"] == got["hands"] + 100 and got["partial"] is True
