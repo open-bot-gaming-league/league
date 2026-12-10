@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any
 
 import session_open
+import session_scheduler
 
 VERSION = 1  # the records' and hand lines' "v" this reader knows
 BIG_BLIND = 100  # chips: the arena's session.BigBlind
@@ -265,7 +266,7 @@ def run_log(s: dict) -> list[dict]:
                 line(t, max(e.get("to", 0), 0), f"Table {t}: {e['name']} stood up: {e['fault']}", "entries.fault")
         if r["state"] in ("done", "failed"):
             why = r.get("stop_reason", "")
-            text = f"Table {t}: stopped after {r['hands']} hands ({_STOPS.get(why, why)})"
+            text = f"Table {t}: stopped after {r['hands']} hands (by {STOPS.get(why, why)})"
             if r.get("error"):
                 text += f": {r['error']}"
             line(t, r["hands"], text, "stop_reason")
@@ -278,10 +279,21 @@ def run_log(s: dict) -> list[dict]:
     return head + rest
 
 
-_STOPS = {"cap": "its hand cap", "clock": "its minute of play", "session_deadline": "the session's deadline",
-          "fault": "the challenger stood up", "host": "the host stopped it", "error": "an error",
-          "outgrowth": "a bot outgrew its memory; the table was replaced", "stopped": "the session stopped",
-          "deadline": "its wave's deadline"}
+STOPS = {"cap": "the hand cap", "clock": "the minute of play", "session_deadline": "the session's deadline",
+         "deadline": "the wave's deadline", "stopped": "the scheduler stopping the session", "outgrowth": "a bot outgrowing its memory",
+         "fault": "the challenger standing up", "host": "the host", "error": "an error",
+         "": "nothing recorded (its last record never came)"}
+"""Words for why a table stopped (its record's stop_reason: the runner's
+StopReasons, poker/arena/session/record.go; "" for a table whose last
+record never came, which the merge counts under no reason), 'Stopped by
+...'. The one copy: the pages get it from the session API."""
+
+SESSION_STOPS = {"target": f"its target ({session_scheduler.HANDS_MIN:,} hands over {session_scheduler.WALL_MIN:g} s of play)",
+                 "hands_max": f"the {session_scheduler.HANDS_MAX:,}-hand limit",
+                 "wall_max": f"the {session_scheduler.WALL_MAX / 60:g}-minute limit", "budget": "its budget",
+                 "start_failed": "no table starting", "outgrown": "the challenger outgrowing a whole seat's memory"}
+"""Words for why the scheduler stopped a session played in waves (its
+progress's stop: session_scheduler.Stop, or outgrown from session_run)."""
 
 
 class Boards:

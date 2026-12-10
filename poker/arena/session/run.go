@@ -330,13 +330,13 @@ func (r *runner) cut(played int) bool {
 	}
 	switch {
 	case r.err != nil:
-		r.stop = "error"
+		r.stop = StopError
 	case r.ctx.Err() != nil:
-		r.stop = "host"
+		r.stop = StopHost
 	case !r.deadline.IsZero() && !now.Before(r.deadline):
-		r.stop = "session_deadline"
+		r.stop = StopSessionDeadline
 	case r.p.Seconds > 0 && r.playedFor(now) >= time.Duration(r.p.Seconds)*time.Second:
-		r.stop = "clock"
+		r.stop = StopClock
 	default:
 		r.stop = r.told(now)
 		return r.stop != ""
@@ -350,9 +350,9 @@ func (r *runner) cut(played int) bool {
 func (r *runner) told(now time.Time) string {
 	switch {
 	case !r.o.Deadline.IsZero() && !now.Before(r.o.Deadline):
-		return "deadline"
+		return StopDeadline
 	case r.stopped.stop():
-		return "stopped"
+		return StopStopped
 	}
 	return ""
 }
@@ -370,7 +370,7 @@ func (r *runner) hand(h HandRecord) {
 
 // fail ends the table on an error that is not the sink's.
 func (r *runner) fail(err error) (TableRecord, error) {
-	r.rec.State, r.rec.Stop, r.rec.Error = "failed", "error", err.Error()
+	r.rec.State, r.rec.Stop, r.rec.Error = "failed", StopError, err.Error()
 	r.write(true)
 	return r.rec, r.err
 }

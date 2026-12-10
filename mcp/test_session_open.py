@@ -162,6 +162,9 @@ def test_compute_is_the_runs_numbers_and_each_tables_rate():
                         "wall": {"clock0": stamp(85), "elapsed_ms": 30_000, "times": {"up": stamp(74), "hand1": stamp(84)}}}]
     c = so.compute(progress, lost, q, True)
     assert c["runtime"] is None and c["rows"][2]["seen"] - q == pytest.approx(115, abs=1e-3) and c["rows"][0]["seen"] is None
+    # Why the scheduler stopped it: its progress's stop, None until it has (and for a fixed plan).
+    assert so.compute({**progress, "stop": "target"}, recs, q, True)["stop"] == "target"
+    assert so.compute(progress, recs, q, True)["stop"] is None and so.compute(None, recs, None, True)["stop"] is None
 
 
 def test_compute_of_a_session_from_before_the_times_or_of_a_fixed_plan():

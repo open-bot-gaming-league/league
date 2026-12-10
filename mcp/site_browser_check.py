@@ -309,6 +309,59 @@ def main():
             finally:
                 page.unroute(one, waves)
 
+        @step("STOPWORDS: a session played in waves says what its scheduler stopped it for, in words, and names only its tables' other reasons")
+        def _():
+            one = "**/table/sessions/api/s/alices"
+
+            def waves(route):
+                body = route.fetch().json()
+                body["session"]["compute"]["stop"] = "target"
+                body["session"]["result"]["stops"] = {"stopped": 2, "outgrowth": 1}
+                route.fulfill(json=body)
+
+            page.route(one, waves)
+            try:
+                page.goto(base + "/table/sessions/alices")
+                page.wait_for_selector("#content #status")
+                status = page.locator("#content #status").inner_text()
+            finally:
+                page.unroute(one, waves)
+            assert status.startswith("Stopped by its target (10,000 hands") and "a bot outgrowing its memory \u00D7 1" in status, status
+            assert status.count("\u00D7") == 1, status  # the tables' stopped (the session's own stop) is not named again
+
+            def lost_and_given_up(route):
+                body = route.fetch().json()
+                body["session"]["compute"]["stop"] = "target"
+                body["session"]["result"]["stops"] = {"stopped": 2, "": 1}  # a table whose last record never came
+                body["session"]["tables"][0].pop("stop_reason", None)
+                route.fulfill(json=body)
+
+            page.route(one, lost_and_given_up)
+            try:
+                page.goto(base + "/table/sessions/alices")
+                page.wait_for_selector("table.board tr.you")
+                status = page.locator("#content #status").inner_text()
+                cells = page.evaluate("""() => [...document.querySelectorAll('.panel')].find(p => (p.querySelector('h2') || {}).textContent === 'Tables')
+                  .querySelector('tbody tr').lastElementChild.textContent""")
+            finally:
+                page.unroute(one, lost_and_given_up)
+            assert "nothing recorded" in status and " by  \u00D7" not in status and "nothing recorded" in cells, (status, cells)
+
+            def failed_start(route):
+                body = route.fetch().json()
+                body["session"].update(state="failed", result=None)
+                body["session"]["compute"]["stop"] = "start_failed"
+                route.fulfill(json=body)
+
+            page.route(one, failed_start)
+            try:
+                page.goto(base + "/table/sessions/alices")
+                page.get_by_text("Given up", exact=True).wait_for()
+                status = page.locator("#content #status").inner_text()
+            finally:
+                page.unroute(one, failed_start)
+            assert "Stopped by no table starting" in status, status
+
         @step("LATE RESULT: a given-up fixed session keeps its final layout and picks up a late result")
         def _():
             detail = page.context.new_page()

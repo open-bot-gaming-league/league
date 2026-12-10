@@ -17,8 +17,9 @@ An account's sessions are those whose plan names it as owner.
                                             session for one of the account's bots (session_start.py),
                                             where sessions are queued here; 400 for one refused,
                                             403 from another origin, 415 for a body that is not JSON
-    GET /table/sessions/api/s/<id>          {session, log, row}: plan, tables' latest records, result, state,
-                                            how its run went (compute); its row in the list (the two summary lines)
+    GET /table/sessions/api/s/<id>          {session, log, row, stops}: plan, tables' latest records, result, state,
+                                            how its run went (compute); its row in the list (the two summary lines);
+                                            words for why tables and sessions stop (session_dir STOPS, SESSION_STOPS)
     GET /table/sessions/api/s/<id>/stats    the report's boards (session_dir.Boards)
     GET /table/sessions/api/s/<id>/hands.jsonl.gz   its hand logs, for download (410 once deleted)
 """
@@ -34,7 +35,7 @@ import anyio
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 
-from session_dir import run_log
+from session_dir import SESSION_STOPS, STOPS, run_log
 from session_queue import QueueError
 from session_start import SessionStarter
 from session_store import Expired, SessionStore
@@ -84,7 +85,7 @@ class SessionWeb:
         if got is None or got[0]["plan"].get("owner") != account:
             raise ApiError(404, "no such session")
         s, row = got
-        return {"session": s, "log": run_log(s), "row": row}
+        return {"session": s, "log": run_log(s), "row": row, "stops": {"tables": STOPS, "session": SESSION_STOPS}}
 
     def stats(self, account: str, request: Request) -> dict:
         sid = request.path_params["id"]

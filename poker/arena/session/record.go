@@ -33,11 +33,7 @@ type TableRecord struct {
 	// State is loading (the seats starting), hand1 (the untimed first
 	// hand), running, done or failed (the table could not go on: Error).
 	State string `json:"state"`
-	// Stop, once done or failed, is why: cap (the hand cap), clock (the
-	// table's minute), session_deadline, deadline (Options.Deadline),
-	// stopped (Options.Stop), outgrowth (a seat outgrew its memory:
-	// Options.EndOnOutgrowth; its entry has Outgrew), fault (the
-	// challenger stopped for good) or error.
+	// Stop, once done or failed, is why: one of StopReasons.
 	Stop    string        `json:"stop_reason,omitempty"`
 	Error   string        `json:"error,omitempty"`
 	Hands   int           `json:"hands"`
@@ -45,6 +41,21 @@ type TableRecord struct {
 	Entries []EntryRecord `json:"entries"` // every bot that sat, in the order it sat down
 	Wall    Wall          `json:"wall"`
 }
+
+// Why a table stopped (TableRecord.Stop). The runner writes no other
+// value; the league's pages give each one words (mcp/session_dir.py
+// STOPS), and their test reads this block.
+const (
+	StopCap             = "cap"              // the plan's hand cap
+	StopClock           = "clock"            // the table's minute of play
+	StopSessionDeadline = "session_deadline" // the plan's deadline for the session
+	StopDeadline        = "deadline"         // Options.Deadline: its wave's deadline
+	StopStopped         = "stopped"          // Options.Stop: the session was stopped
+	StopOutgrowth       = "outgrowth"        // a seat outgrew its memory (Options.EndOnOutgrowth); its entry has Outgrew
+	StopFault           = "fault"            // the challenger stopped for good
+	StopHost            = "host"             // the host stopped the table
+	StopError           = "error"            // the table could not go on (Error)
+)
 
 // Sums are the challenger's hands as integers, so that tables merge
 // exactly in any order: the count, the sum of its result in each hand

@@ -7,8 +7,10 @@
   var BASE = "/table/sessions";
   var API = BASE + "/api";
   var POLL_MS = 1000, IDLE_MS = 5000, LATE_MS = 15000;  // LATE_MS: a result may still come for an unpublished session
-  var STOPS = { cap: "hand cap", clock: "minute of play", session_deadline: "session deadline",
-                fault: "challenger stood up", host: "stopped", error: "error" };
+  // Words for why tables (STOPS) and a session (SESSION_STOPS) stopped: the
+  // session API's (session_dir.py), set from each answer; a reason with no
+  // words shows as it is.
+  var STOPS = {}, SESSION_STOPS = {};
 
   function esc(s) {
     return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
@@ -233,7 +235,7 @@
   // ---- one session ----
 
   function tableCard(r, done) {
-    var chip = r.state === "done" ? '<span class="chip done">' + esc(STOPS[r.stop_reason] || r.stop_reason) + "</span>"
+    var chip = r.state === "done" ? '<span class="chip done">' + stopWord(r.stop_reason) + "</span>"
       : r.state === "failed" ? '<span class="chip failed">failed</span>' : '<span class="chip playing">' + esc(r.state) + "</span>";
     var net = (r.chal ? r.chal.net : 0) / 100;
     return '<div class="tcard"><div class="top"><span>Table ' + r.table + "</span>" + chip + "</div>" +
@@ -288,7 +290,7 @@
       var net = r.chal.net / 100;
       return "<tr><td>Table " + r.table + "</td><td>" + num(r.hands) + '</td><td class="' + cls(net) + '">' + signed(net, 1) +
         "</td><td>" + num(r.wall.hz) + "</td><td>" + num(r.wall.load_ms / 1000, 1) + " s</td><td>" + num(r.wall.replace_ms / 1000, 1) +
-        " s</td><td>" + esc(STOPS[r.stop_reason] || r.stop_reason) + (r.error ? ': <span class="error">' + esc(r.error) + "</span>" : "") + "</td></tr>";
+        " s</td><td>" + stopWord(r.stop_reason) + (r.error ? ': <span class="error">' + esc(r.error) + "</span>" : "") + "</td></tr>";
     }).join("");
     return '<div class="boards">' +
       '<div class="panel wide" data-scroll="opponents"><h2>Opponents</h2><table class="board"><thead><tr><th>Bot</th><th>Hands</th><th>VPIP</th><th>PFR</th>' +
@@ -314,21 +316,35 @@
     return '<details class="panel"' + (open ? " open" : "") + '><summary data-key="log">Run log</summary>' + '<div class="log">' + lines + "</div></details>";
   }
 
+  // "Stopped by" what stopped the session: for one played in waves, the
+  // scheduler's reason (its tables all stopped because it did, so they are
+  // named only for any other reason); else its tables' reasons, counted.
+  function stopWord(k) { return esc(STOPS[k || ""] || k); }  // a table's stop reason in words ("": none came)
+  function stoppedBy(stop, stops) {
+    var counted = function (k) { return stopWord(k) + " \u00D7 " + stops[k]; };
+    if (!stop) return "Stopped by " + Object.keys(stops).map(counted).join(", ");
+    var other = Object.keys(stops).filter(function (k) { return k !== "stopped"; });
+    return "Stopped by " + esc(SESSION_STOPS[stop] || stop) + (other.length ? "; tables also by " + other.map(counted).join(", ") : "");
+  }
+
   function sessionPage() {
     var main = document.getElementById("content");
     var id = decodeURIComponent(location.pathname.slice(BASE.length + 1).replace(/\/$/, ""));
     function draw(list, one, st) {
       header(list);
       var s = one.session, plan = s.plan, res = s.result, live = playing(s);
+      STOPS = one.stops.tables;
+      SESSION_STOPS = one.stops.session;
       var hands = res ? res.hands : s.tables.reduce(function (a, r) { return a + r.hands; }, 0);
       var tables = plan.tables || s.tables.filter(function (r) { return r.hands > 0; }).length;
       var tableText = tables ? " at " + num(tables) + (tables === 1 ? " table" : " tables") : " (no tables played)";
       var handText = plan.tables && plan.hand_cap ? "up to " + num(plan.hand_cap) + " hands a table"
         : num(hands) + (hands === 1 ? " hand played" : " hands played");
       // Under the two lines: what stopped the tables, or why there is no result, or how far a fixed plan has got.
-      var status = res ? "Stopped by " + Object.keys(res.stops).map(function (k) { return esc(STOPS[k] || k) + " \u00D7 " + res.stops[k]; }).join(", ")
+      var status = res ? stoppedBy(s.compute.stop, res.stops)
         : live ? (plan.tables ? Math.round(100 * s.progress) + "% done" : "")
-        : '<span class="chip failed">' + (s.state === "failed" ? "Given up" : "Not published") + "</span>";
+        : '<span class="chip failed">' + (s.state === "failed" ? "Given up" : "Not published") + "</span>" +
+          (s.compute.stop ? " " + esc("Stopped by " + (SESSION_STOPS[s.compute.stop] || s.compute.stop) + ".") : "");
       redraw(main,
         '<a class="back" data-key="back" href="' + BASE + '/">\u2190 Sessions</a>' +
         "<h1>" + (live ? '<span class="dot"></span>' : "") + esc(plan.challenger.name) + tableText + "</h1>" +

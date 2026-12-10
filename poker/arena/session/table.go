@@ -209,7 +209,7 @@ func NewTable(cfg Config) (*Table, error) {
 		t.res.Entries[cfg.Challenger].Challenger = true
 	}
 	t.button = stream(cfg.Seed, "button", 0).IntN(n)
-	t.res.Stopped = "cap"
+	t.res.Stopped = StopCap
 	return t, nil
 }
 
@@ -284,7 +284,7 @@ func (t *Table) Submit(chair, hand, step int, a sdk.Action) error {
 // fail ends the table with err: Done, Stopped "error", and every later
 // Advance or Submit returns err.
 func (t *Table) fail(err error) error {
-	t.err, t.done, t.res.Stopped = err, true, "error"
+	t.err, t.done, t.res.Stopped = err, true, StopError
 	return err
 }
 
@@ -307,7 +307,7 @@ func (t *Table) between() error {
 		for i := range t.chair {
 			if e := t.entry(i); outgrew(e.Player) {
 				e.Fault = faulted(e.Player)
-				t.res.Stopped, t.done = "outgrowth", true
+				t.res.Stopped, t.done = StopOutgrowth, true
 				return nil
 			}
 		}
@@ -315,7 +315,7 @@ func (t *Table) between() error {
 	if t.cfg.Challenger != NoChallenger {
 		if c := t.entry(t.cfg.Challenger); faulted(c.Player) != nil {
 			c.Fault = faulted(c.Player)
-			t.res.Stopped, t.done = "fault", true
+			t.res.Stopped, t.done = StopFault, true
 			return nil
 		}
 	}

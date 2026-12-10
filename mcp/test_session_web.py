@@ -21,6 +21,7 @@ import pytest
 
 from conftest import USER_A, USER_B, _site
 from oauth.store import MemoryStore
+import session_dir
 
 FIXTURE = Path(__file__).parent / "testdata" / "sessions" / "fixture-1"  # owner github:1001, USER_A
 
@@ -93,6 +94,7 @@ async def test_an_account_sees_its_own_sessions(sessions_site):
         row = listed["sessions"][0]
         assert (row["state"], row["hands"], row["net_bb"]) == ("done", result["hands"], result["net_bb"])
         one = (await alice.get("/table/sessions/api/s/alices")).json()
+        assert one["stops"] == {"tables": session_dir.STOPS, "session": session_dir.SESSION_STOPS}  # the page's only words for them
         own = lambda r: {k: v for k, v in r.items() if k not in ("session", "plan_sha")}  # noqa: E731
         assert own(one["session"]["result"]) == own(result) and one["log"][-1]["field"] == "result"
         assert one["row"] == row and one["session"]["compute"]["rows"]  # the page's two lines read its list row

@@ -466,5 +466,34 @@ def test_continuation_bets_by_hand(events, want):
 
 
 def test_every_stop_a_table_record_can_give_reads_as_words():
-    for why in ("cap", "clock", "session_deadline", "deadline", "stopped", "outgrowth", "fault", "host", "error"):
-        assert why in session_dir._STOPS, why
+    """STOPS has words for exactly the runner's StopReasons (read from
+    record.go) and "" (no last record), and the runner sets or returns no
+    reason as a bare string (a lint over the package's Go source: it sees
+    assignments to a stop field and string returns, not every path)."""
+    import re
+
+    src = Path(__file__).resolve().parent.parent / "poker" / "arena" / "session"
+    block = re.search(r"const \(\n((?:\s*Stop\w+\s*= \"\w+\".*\n)+)\)", (src / "record.go").read_text())
+    reasons = set(re.findall(r'= "(\w+)"', block.group(1)))
+    assert reasons and set(session_dir.STOPS) == reasons | {""}, set(session_dir.STOPS) ^ (reasons | {""})
+    for go in src.glob("*.go"):  # a reason set as a bare string would miss the block, and its words
+        if not go.name.endswith("_test.go"):
+            for line in go.read_text().splitlines():
+                code = line.split("//")[0]
+                if re.search(r"(r\.stop|\.Stop|\.Stopped)\b.*=", code):
+                    # a state, or "stop" (a table told to stop, which the runner turns into its reason)
+                    bare = set(re.findall(r'"(\w+)"', code)) - {"done", "failed", "stop"}
+                    assert not bare, (go.name, line)
+                # A function giving a reason back (runner.told) returns a constant; only "" (none) as a literal.
+                assert not re.search(r'\breturn "\w+"\s*$', code), (go.name, line)
+
+
+def test_every_stop_a_session_can_give_reads_as_words():
+    """SESSION_STOPS has words for each reason the scheduler stops a
+    session (session_scheduler.Stop) and for outgrown (session_run)."""
+    import typing
+
+    import session_scheduler
+
+    assert set(session_dir.SESSION_STOPS) == set(typing.get_args(session_scheduler.Stop)) | {"outgrown"}
+    assert '"outgrown"' in (Path(session_dir.__file__).parent / "session_run.py").read_text()

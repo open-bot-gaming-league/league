@@ -195,6 +195,9 @@ def compute(progress: Mapping[str, Any] | None, records: Iterable[Mapping[str, A
                  with no queued time. total_bound: some wave's execution
                  end is unknown (or there are no waves), so total is the
                  least it was
+        stop     why the scheduler stopped a session played in waves (its
+                 progress's stop; session_dir.SESSION_STOPS has the
+                 words), else None
         timed    whether any row has its runner's times (up, loading or
                  hand 1): a session played before the runner kept them
                  (Wall.Times) has none, and no timeline to draw"""
@@ -219,7 +222,8 @@ def compute(progress: Mapping[str, Any] | None, records: Iterable[Mapping[str, A
             "jobs": sum(-(-int(w["tables"]) // max(1, int(w.get("per_task") or 1))) for w in launches) or None,
             "runtime": runtime, "total": total,
             "total_bound": total is not None and (not launches or any(w.get("ended") is None for w in launches)),
-            "timed": any(r["up"] is not None or r["loading"] is not None or r["hand1"] is not None for r in rows)}
+            "timed": any(r["up"] is not None or r["loading"] is not None or r["hand1"] is not None for r in rows),
+            "stop": (progress or {}).get("stop")}
 
 
 def merge(session_id: str, plan_sha: str, records: Iterable[Mapping[str, Any]]) -> dict:
