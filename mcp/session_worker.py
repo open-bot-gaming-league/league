@@ -417,9 +417,9 @@ class Validator:
             if moved(got):
                 return None  # a table came up meanwhile: the next message or sweep closes it
             out = {ix_key: {**ix, "state": "failed", "updated": now}, p_key: {**got[p_key], "closed": now}}
-            back = credits.refunded(got[c_key])
+            back = credits.refunded(got[c_key], credits.paid(ix))
             if back is not None:  # else the balance was deleted (the account is going): no refund
-                out[ix_key]["refunded"] = credits.PRICE
+                out[ix_key]["refunded"] = credits.paid(ix)
                 out[c_key] = back
             return out
 

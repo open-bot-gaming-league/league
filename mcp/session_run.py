@@ -83,6 +83,7 @@ from typing import Any, Protocol
 
 import anyio.to_thread
 
+import credits
 import session_jobs
 import session_open
 import session_scheduler as ss
@@ -306,23 +307,31 @@ class Runner:
 
     # The queue's side.
 
-    def first(self, plan: Mapping[str, Any], data_bytes: int, now: float) -> dict | None:
-        """The progress an open session begins with, its first wave decided;
-        None if not one table of it fits a class within the budget."""
+    def first(self, plan: Mapping[str, Any], data_bytes: int, now: float, size: int = credits.DEFAULT_SIZE) -> dict | None:
+        """The progress an open session of `size` hands begins with, its
+        first wave decided; None if not one table of it fits a class within
+        its budget: the runner's budget (a default-size session's) in
+        proportion to the size's price (credits.SIZES)."""
         f = field_of(plan, data_bytes)
-        l = ss.first_wave(f, now, self.budget)
+        target = {"hands": size, "budget": self.budget * credits.SIZES[size] / credits.PRICE}
+        l = ss.first_wave(f, now, target["budget"], size)
         if l is None:
             return None
-        p = {"step": 1, "last_step_at": now, "next_table": l.tables, "first_hand": None, "spent": 0.0, "stop": None,
+        p = {"step": 1, "last_step_at": now, "next_table": l.tables, "first_hand": None, "spent": 0.0, "stop": None, "size": target,
              "field": {"table_bytes": f.table_bytes, "data_bytes": f.data_bytes, "rate": f.rate},
              "memory": memory_of(plan), "outgrown": []}
-        w = launch_dict(p, l, 1, self.budget)
+        w = launch_dict(p, l, 1, target["budget"])
         if w is None:
             return None
         p["launches"] = [w]
         trace(p, {"step": 1, "at": now, "do": "launch", "why": "first", "hands": 0, "rate": f.rate, "measured": False,
                   **_wave_of(w)})
         return p
+
+    def size_of(self, progress: Mapping[str, Any]) -> dict:
+        """The session's hands and budget, as its progress began with them;
+        a default-size session's for one begun before sessions had sizes."""
+        return progress.get("size") or {"hands": ss.HANDS_MIN, "budget": self.budget}
 
     async def files(self, sid: str, request: bytes, secret: str) -> None:
         """The run request and the secret, where every task reads them."""
@@ -415,9 +424,10 @@ class Runner:
             snap = snapshot(p, docs, now)
             p["first_hand"] = snap.first_hand
             if not p.get("stop"):
-                d = ss.step(snap, field_from(p["field"]), p["next_table"], self.budget)
+                target = self.size_of(p)
+                d = ss.step(snap, field_from(p["field"]), p["next_table"], target["budget"], target["hands"])
                 p["spent"] = d.spent
-                w = None if d.launch is None else launch_dict(p, d.launch, p["step"] + 1, self.budget)
+                w = None if d.launch is None else launch_dict(p, d.launch, p["step"] + 1, target["budget"])
                 entry = {"step": p["step"] + 1, "at": now, "do": "wait", **_seen(d)}
                 if w is not None:
                     p["launches"].append(w)

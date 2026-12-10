@@ -16,11 +16,11 @@ SMALL = Field(table_bytes=ss.GIB // 2, data_bytes=0, rate=18)
 
 
 def play(f: Field, true_rate: float, budget: float = ss.BUDGET_USD, lost: frozenset[int] = frozenset(),
-         every: float = 5.0) -> dict:
+         every: float = 5.0, target: int = ss.HANDS_MIN) -> dict:
     """A session from queue to stop: f is what the scheduler is told,
     true_rate what each table really plays; tables in `lost` never come up."""
     launches = []
-    first = ss.first_wave(f, 0.0, budget)
+    first = ss.first_wave(f, 0.0, budget, target)
     assert first is not None
     launches.append(first)
     next_table = first.tables
@@ -36,7 +36,7 @@ def play(f: Field, true_rate: float, budget: float = ss.BUDGET_USD, lost: frozen
                 first_hand = up if first_hand is None else min(first_hand, up)
                 tables[n] = Table(hands=math.floor(true_rate * (now - up)), rate=true_rate, played=now - up,
                                   playing=True, heard=now)
-        d = ss.step(Snapshot(now, first_hand, tuple(launches), tables), f, next_table, budget)
+        d = ss.step(Snapshot(now, first_hand, tuple(launches), tables), f, next_table, budget, target)
         decisions.append(d)
         if d.launch is not None:
             assert list(d.launch.numbers())[0] == next_table
@@ -244,3 +244,38 @@ def test_the_rate_is_pooled_by_each_tables_play_not_averaged():
               1: Table(hands=241, rate=40.0, played=6.0, playing=True, heard=90.0)}
     d = ss.step(Snapshot(90.0, 30.0, (l,), tables), ss.Field(table_bytes=1 << 28, data_bytes=0, rate=45.0), 2)
     assert d.measured and d.rate == pytest.approx(840 / 66, abs=1e-9)
+
+
+def test_a_100k_target_at_the_predicted_rate_is_one_wave_reaching_it_by_the_aim():
+    """100,000 hands at 45 a table: 19 tables, in by AIM, within its $0.90
+    and far under it; a 10K session of the field stops on its target."""
+    f = Field(ss.GIB, 0, 45)
+    r = play(f, 45, budget=0.9, target=100_000)
+    assert r["stop"] == "hands_max" and len(r["launches"]) == 1 and r["launches"][0].tables == 19
+    assert r["hands"] >= 100_000 and r["played"] <= ss.AIM and r["spent"] < 0.1
+    assert play(f, 45)["stop"] == "target"
+
+
+def test_a_100k_target_on_a_slow_field_gets_a_second_wave_and_the_wall_stops_it():
+    """At 10 a table it is short: a second wave (TABLES_MAX at most), then
+    WALL_MAX, with the hands it got; never the 10K target's stop."""
+    r = play(Field(ss.GIB, 0, 45), 10, budget=0.9, target=100_000)
+    assert r["stop"] == "wall_max" and len(r["launches"]) == 2
+    assert sum(l.tables for l in r["launches"]) <= ss.TABLES_MAX and ss.HANDS_MIN < r["hands"] < 100_000
+    assert all(d.stop != "target" for d in r["decisions"])
+
+
+def test_a_100k_target_replaces_tables_lost_before_the_rate_is_measured():
+    """Before MEASURE_AFTER only lost tables are replaced, by what the
+    session's own target still needs: the survivors' hands at the predicted
+    rate pass 10,000 but not 100,000, so the lost ones come back."""
+    f = Field(ss.GIB, 0, 45)
+    first = ss.first_wave(f, 0.0, 0.9, 100_000)
+    assert first.tables == 19
+    now = ss.START_LOST_AFTER + 1  # tables 15-18 never came up
+    up = first.at + ss.START_S
+    tables = {n: Table(hands=round(45 * (now - up - 140)), rate=45, played=now - up - 140, playing=True, heard=now)
+              for n in range(15)}
+    s = Snapshot(now, now - 20, (first,), tables)  # 20 s of play: not yet measured
+    d = ss.step(s, f, 19, 0.9, 100_000)
+    assert d.why == "replacing" and d.launch is not None and d.launch.tables == 4 and d.by_end > ss.HANDS_MIN

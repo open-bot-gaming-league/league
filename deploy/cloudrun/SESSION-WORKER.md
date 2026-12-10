@@ -149,6 +149,9 @@ signed-in browser, or with the `start_session` tool from their agent
 that gives a request key can be sent again safely: the same key from the
 same account answers the session it started and charges nothing more,
 and a start that failed keeps its key, so trying again takes a new one.
+A start may give a size: 10,000 hands (the default, 100 credits) or
+100,000 (900 credits). The bigger one runs more tables at once, within
+the same time limits, and spends up to its price's budget.
 
 ## Answers it gives Pub/Sub
 

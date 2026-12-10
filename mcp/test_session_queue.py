@@ -548,3 +548,75 @@ def test_open_env(sessionplan, monkeypatch):
         queue_from_env({**base, "OBGL_SESSION_WAVES": ""}, store)
     with pytest.raises(ValueError, match="not both"):
         queue_from_env({**base, "OBGL_SESSION_PLANS_TOPIC": "projects/demo-obgl/topics/plans"}, store)
+
+
+@pytest.mark.asyncio
+async def test_a_100k_session_pays_900_and_aims_for_100k_on_more_tables(sessionplan):
+    store, waves = MemoryStore(), FakeWaves()
+    await store.put("credits", ME, {"balance": 1000, "day": "2001-09-08"})
+    small = await open_queue(sessionplan, store, waves=waves).add(ME, MINE, POOL, session_id="s-s")
+    assert (await store.get("credits", ME))["balance"] == 900 and small["size"] == 10_000 and small["price"] == 100
+    await store.put("credits", ME, {"balance": 1000, "day": "2001-09-08"})
+    ix = await open_queue(sessionplan, store, waves=waves).add(ME, MINE, POOL, session_id="s-b", size=100_000)
+    assert ix["size"] == 100_000 and ix["price"] == 900 and (await store.get("credits", ME))["balance"] == 100
+    big, little = await store.get(session_open.PROGRESS, "s-b"), await store.get(session_open.PROGRESS, "s-s")
+    assert big["size"] == {"hands": 100_000, "budget": pytest.approx(0.9)}
+    assert little["size"] == {"hands": 10_000, "budget": pytest.approx(session_run.ss.BUDGET_USD)}
+    rate = big["field"]["rate"]
+    want = min(session_run.ss.need(100_000, rate, session_run.ss.AIM), session_run.ss.TABLES_MAX)
+    assert big["launches"][0]["tables"] == want > little["launches"][0]["tables"]
+
+
+@pytest.mark.asyncio
+async def test_a_100k_session_short_of_900_is_refused_and_one_not_filed_gets_its_900_back(sessionplan):
+    store = MemoryStore()
+    await store.put("credits", ME, {"balance": 500, "day": "2001-09-08"})
+    with pytest.raises(NotEnoughCredits, match="A session costs 900 credits and you have 500"):
+        await open_queue(sessionplan, store).add(ME, MINE, POOL, session_id="s-b", size=100_000)
+    assert await store.get("sessions", "s-b") is None and (await store.get("credits", ME))["balance"] == 500
+    await store.put("credits", ME, {"balance": 1000, "day": "2001-09-08"})
+    with pytest.raises(RuntimeError, match="run request was not filed"):
+        await open_queue(sessionplan, store, Bucket(fail=OSError("503"))).add(ME, MINE, POOL, session_id="s-b", size=100_000)
+    ix = await store.get("sessions", "s-b")
+    assert ix["state"] == "failed" and ix["refunded"] == 900 and (await store.get("credits", ME))["balance"] == 1000
+
+
+@pytest.mark.asyncio
+async def test_a_repeated_request_of_another_size_is_refused_and_charges_nothing(sessionplan):
+    from session_queue import Conflict
+    store = MemoryStore()
+    await store.put("credits", ME, {"balance": 1000, "day": "2001-09-08"})
+    q = open_queue(sessionplan, store)
+    first = await q.add(ME, MINE, POOL, session_id="s-r", repeat=True)
+    with pytest.raises(Conflict) as e:
+        await q.add(ME, MINE, POOL, session_id="s-r", repeat=True, size=100_000)
+    assert e.value.status == 409 and (await store.get("credits", ME))["balance"] == 900
+    assert await q.add(ME, MINE, POOL, session_id="s-r", repeat=True) == first
+    # One filed before sessions had sizes is of the default.
+    old = {k: v for k, v in first.items() if k not in ("size", "price")}
+    await store.put("sessions", "s-old", old)
+    assert await q.add(ME, MINE, POOL, session_id="s-old", repeat=True) == old
+    with pytest.raises(Conflict):
+        await q.add(ME, MINE, POOL, session_id="s-old", repeat=True, size=100_000)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [0, 5_000, 1_000_000, True, "100000", 100_000.0])
+async def test_a_size_that_is_not_one_is_refused(sessionplan, size):
+    store = MemoryStore()
+    with pytest.raises(QueueError, match="10,000 or 100,000 hands"):
+        await open_queue(sessionplan, store).add(ME, MINE, POOL, session_id="s-x", size=size)
+    assert await store.get("sessions", "s-x") is None
+
+
+@pytest.mark.asyncio
+async def test_a_100k_session_is_refused_where_sessions_are_not_run_in_waves(sessionplan):
+    store, pub = MemoryStore(), Published()
+    with pytest.raises(QueueError, match="in waves"):
+        await queue(sessionplan, store, pub, Started()).add(ME, MINE, POOL, session_id="s-x", size=100_000)
+    assert await store.get("sessions", "s-x") is None and not pub.messages
+
+
+def test_the_default_size_is_the_schedulers_target_and_its_price_its_budget():
+    assert credits.SIZES[credits.DEFAULT_SIZE] == credits.PRICE and credits.DEFAULT_SIZE == session_run.ss.HANDS_MIN
+    assert session_run.ss.BUDGET_USD == pytest.approx(credits.PRICE / 1000)

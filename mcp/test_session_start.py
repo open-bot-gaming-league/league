@@ -343,7 +343,7 @@ async def test_a_start_that_fails_unexpectedly_does_not_say_try_again(start_site
     start would spend a second session's credits)."""
     import session_start
 
-    async def fails(self, account, bot, version, request):
+    async def fails(self, account, bot, version, request, size):
         raise RuntimeError("after the queue")
 
     monkeypatch.setattr(session_start.SessionStarter, "start", fails)
@@ -515,3 +515,34 @@ async def test_the_browser_and_the_agent_send_a_request_key(start_site):
                      for _ in range(2)]
             assert agent[0] == agent[1] and agent[0]["state"] == "queued"
     assert len(pub.messages) == 2
+
+
+@pytest.mark.asyncio
+async def test_the_browser_and_the_agent_send_a_size(start_site):
+    """size reaches the queue from both: this site's queue has no runner,
+    so 100,000 hands is refused by the queue, in its words; a size that is
+    not one is refused before anything is queued."""
+    pub = Published()
+    with start_site(pub) as site:
+        await submit(site.wiring.bots, ME, data=DATA)
+        async with site.browser(USER_A) as alice:
+            r = await alice.post("/table/sessions/api/new", json={"bot": "mybot", "size": 100000})
+            assert r.status_code == 400 and "in waves" in r.json()["error"], r.text
+            for size in (5000, "100000", True, 100000.0):
+                r = await alice.post("/table/sessions/api/new", json={"bot": "mybot", "size": size})
+                assert r.status_code == 400 and "size is 10,000 or 100,000 hands" in r.json()["error"], r.text
+            r = await alice.post("/table/sessions/api/new", json={"bot": "mybot", "size": 10000})
+            assert r.status_code == 200, r.text
+        token = await site.agent_token(USER_A)
+        async with ot.mcp_client(f"{site.base}/mcp", token) as mcp:
+            big = json.loads((await mcp.call_tool("start_session", {"bot": "mybot", "size": 100000})).content[0].text)
+            assert "in waves" in big["error"]
+            # Not an integer, as JSON sends it: refused before anything is queued or charged.
+            for size in ("10000", 10000.0, True, "100000"):
+                bad = await mcp.call_tool("start_session", {"bot": "mybot", "size": size})
+                assert bad.is_error and "size" in bad.content[0].text, (size, bad)
+            ok = json.loads((await mcp.call_tool("start_session", {"bot": "mybot", "size": 10000})).content[0].text)
+            assert ok["state"] == "queued"
+    assert len(pub.messages) == 2
+    assert len((await site.wiring.bots.store.get("account-sessions", ME))["ids"]) == 2
+    assert (await site.wiring.bots.store.get("credits", ME))["balance"] == 800

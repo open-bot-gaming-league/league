@@ -71,9 +71,11 @@ import socket
 import sys
 import time
 from collections.abc import Callable
+from typing import Annotated
 from urllib.parse import quote
 
 import anyio.to_thread
+from pydantic import Strict
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -350,7 +352,9 @@ def _register_docs_routes(server: MCPServer, oauth: OAuthConfig | None, ring: bo
 
 def _register_session_tools(server: MCPServer, starter: SessionStarter, account: Callable[[], str | None], pages: str) -> None:
     @server.tool()
-    async def start_session(bot: str, version: int | None = None, request: str | None = None) -> dict:
+    # Strict: a size is a JSON integer, never "10000" or 10000.0 made one (the queue checks which).
+    async def start_session(bot: str, version: int | None = None, request: str | None = None,
+                            size: Annotated[int, Strict()] = 10000) -> dict:
         """Start a session for one of your user's submitted bots: it plays
         about a minute against five house bots at each of several six-seat
         tables at once, in the cloud, and its report is at url. bot is the
@@ -362,9 +366,11 @@ def _register_session_tools(server: MCPServer, starter: SessionStarter, account:
         the session it started, charging nothing more. A start that
         failed keeps its key too: the same key answers that failed
         session, so make a new key to try again. Without a key, every
-        call starts (and pays for) a new session."""
+        call starts (and pays for) a new session. size: the hands the
+        session aims for, 10000 (100 credits) or 100000 (900 credits; more
+        tables at once, so it takes about as long)."""
         try:
-            started = await starter.start(account(), bot, version, request)
+            started = await starter.start(account(), bot, version, request, size)
         except QueueError as e:
             return {"error": str(e)}
         return {**started, "url": pages + started["session"]}

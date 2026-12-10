@@ -4,7 +4,8 @@ queue a session (session_queue.py).
     store "credits"   per account: {balance, day}: its balance as of the
                       Pacific calendar day `day` (YYYY-MM-DD)
 
-A session costs PRICE credits. At midnight Pacific every balance below
+A session costs its size's price (SIZES: by its hands; PRICE for the
+default size). At midnight Pacific every balance below
 TOP_UP is topped up to TOP_UP, however much was spent. Nothing runs at
 midnight: a balance is topped up when it is next read, from the day its
 record was last written. An account with no record has TOP_UP. There is
@@ -25,7 +26,12 @@ from zoneinfo import ZoneInfo
 from oauth.store import AuthStore, Record
 
 KIND = "credits"
-PRICE = 100  # credits a session costs
+PRICE = 100  # credits a session of DEFAULT_SIZE hands costs
+DEFAULT_SIZE = 10_000
+# A session's size (the hands it aims for) and its price in credits: 10K
+# for 100, 100K for 900. Its compute budget is its price at
+# 1,000 credits a dollar (session_run.Runner).
+SIZES = {DEFAULT_SIZE: PRICE, 100_000: 900}
 TOP_UP = 1000  # credits a balance is topped up to at midnight Pacific
 PACIFIC = ZoneInfo("America/Los_Angeles")
 
@@ -71,6 +77,12 @@ def refunded(rec: Record | None, price: int = PRICE) -> Record | None:
     if rec is None:
         return None
     return {**rec, "balance": rec["balance"] + price}
+
+
+def paid(index: Record) -> int:
+    """What a session's index records it was charged: its price, or PRICE
+    for one filed before sessions had sizes."""
+    return int(index.get("price", PRICE))
 
 
 def short(rec: Record | None, at: float, price: int = PRICE) -> str:

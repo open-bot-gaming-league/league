@@ -6,16 +6,20 @@ house pool, and queues the session (session_queue.SessionQueue.add), which
 starts the session job. The browser and the coach's agent start one the
 same way:
 
-    POST /table/sessions/api/new   {"bot": name, "version": n (optional), "request": key (optional)}
+    POST /table/sessions/api/new   {"bot": name, "version": n (optional), "request": key (optional),
+                                    "size": hands (optional: 10000, the default, or 100000)}
                                    -> {session, state, tables, url}
-    MCP tool start_session(bot, version=None, request=None)
+    MCP tool start_session(bot, version=None, request=None, size=10000)
+
+A session's size is the hands it aims for, and sets its price
+(credits.SIZES: 100 credits for 10,000, 900 for 100,000).
 
 A request key makes a start safe to send again (a retry after a timeout,
 a second click): the session's id is derived from the account and the key
 (session_id), so the same key from the same account always names the same
 session, and a start that finds it filed answers it, charging nothing
 (SessionQueue.add, repeat). A key names one start of one bot version:
-sent for another version it is refused (409), and a start that failed
+sent for another version or another size it is refused (409), and a start that failed
 keeps its key (the key answers the failed session), so trying again takes
 a new key. Without one, every start is a new session.
 
@@ -59,6 +63,7 @@ from pathlib import Path
 
 import anyio.to_thread
 
+import credits
 from bot_files import bot_key, native_key
 from bots import HEADS_UP, HEADS_UP_NOTE, RING, Bots
 import session_run
@@ -132,7 +137,8 @@ class SessionStarter:
     def __init__(self, queue: SessionQueue, bots: Bots, bucket: str, pool: Sequence[Seat]) -> None:
         self.queue, self.bots, self.bucket, self.pool = queue, bots, bucket, list(pool)
 
-    async def start(self, account: str, bot: str, version: int | None = None, request: str | None = None) -> dict:
+    async def start(self, account: str, bot: str, version: int | None = None, request: str | None = None,
+                    size: int | None = None) -> dict:
         """Queue a session for the account's bot: {session, state, tables}.
         With a request key, the session that key names for this account:
         queued by the first start that gives it, found by any later one.
@@ -142,6 +148,7 @@ class SessionStarter:
             raise QueueError("name one of your bots (bot), and a version number if not its newest")
         if request is not None and not (isinstance(request, str) and REQUEST.fullmatch(request)):
             raise QueueError("a request key is 16 to 100 of A-Z a-z 0-9 _ - (a random one, made once per start: a UUID will do)")
+        size = credits.DEFAULT_SIZE if size is None else size  # SessionQueue.add refuses one that is not a size
         entry = await self.bots.version(account, bot, version)
         if entry is None:
             raise QueueError(f"you have no bot {bot!r}" + (f" at version {version}" if version is not None else "")
@@ -173,9 +180,10 @@ class SessionStarter:
                           f"gs://{self.bucket}/{native}" if made else "")
         challenger, *pool = [await self._peaked(s) for s in [challenger, *self.pool]]
         if request is None:
-            index = await self.queue.add(account, challenger, pool)
+            index = await self.queue.add(account, challenger, pool, size=size)
         else:
-            index = await self.queue.add(account, challenger, pool, session_id=session_id(account, request), repeat=True)
+            index = await self.queue.add(account, challenger, pool, session_id=session_id(account, request), repeat=True,
+                                         size=size)
         return {"session": index["plan"]["session"], "state": index["state"], "tables": index["plan"]["tables"]}
 
 

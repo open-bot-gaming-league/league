@@ -7,8 +7,8 @@ or to stop, and spends a budget of compute dollars to get there. This
 module is only the decision: a pure function of a snapshot. The session
 worker calls it, files what it decides and starts the job executions.
 
-The target: at least HANDS_MIN hands and WALL_MIN seconds from the
-session's first hand. The caps: HANDS_MAX hands, WALL_MAX seconds, or the
+The target: at least `target` hands (the session's size; HANDS_MIN unless
+it says otherwise) and WALL_MIN seconds from the session's first hand. The caps: HANDS_MAX hands, WALL_MAX seconds, or the
 budget spent, whichever comes first; the budget wins over the target. The
 scheduler aims to reach the target AIM seconds after the first hand: a
 first wave sized from the field's predicted rate, then, once the real rate
@@ -190,16 +190,16 @@ def place(n: int, f: Field) -> tuple[SizeClass, int] | None:
     return None if best is None else (best[1], best[2])
 
 
-def first_wave(f: Field, now: float, budget: float = BUDGET_USD) -> Launch | None:
+def first_wave(f: Field, now: float, budget: float = BUDGET_USD, target: int = HANDS_MIN) -> Launch | None:
     """The tables to start when the session is queued: enough, at f's
     predicted rate, to reach the target AIM seconds after the first hand,
     as many as the budget pays for. None if not even one table fits a
     class or the budget."""
-    n = min(need(HANDS_MIN, f.rate, AIM), TABLES_MAX)
+    n = min(need(target, f.rate, AIM), TABLES_MAX)
     return _launch(n, f, 0, now, now + START_S + AIM + STOP_AFTER, budget)
 
 
-def step(s: Snapshot, f: Field, next_table: int, budget: float = BUDGET_USD) -> Decision:
+def step(s: Snapshot, f: Field, next_table: int, budget: float = BUDGET_USD, target: int = HANDS_MIN) -> Decision:
     """What to do now: stop, start more tables (numbered from next_table),
     or nothing. f is the field as it is now (a table that outgrew its
     reservation raised it)."""
@@ -221,7 +221,7 @@ def step(s: Snapshot, f: Field, next_table: int, budget: float = BUDGET_USD) -> 
         return stop("wall_max")
     # The target before the budget: a session that met its target on the
     # step its budget ran out got what it aimed for, and says so.
-    if hands >= HANDS_MIN and played >= WALL_MIN:
+    if hands >= target and played >= WALL_MIN:
         return stop("target")
     if stopping >= budget:
         return stop("budget")
@@ -248,7 +248,7 @@ def step(s: Snapshot, f: Field, next_table: int, budget: float = BUDGET_USD) -> 
     end = min(max(AIM, played + START_S + BILLED_MIN), WALL_MAX)
     by_end = hands + rate * (len(playing) * (end - played) + sum(max(0.0, end - played - left) for left in starting))
     seen.update(rate=rate, measured=is_measured, by_end=by_end)
-    if by_end >= HANDS_MIN:
+    if by_end >= target:
         return Decision(why="on_course", **seen)
     play = end - played - START_S  # what a table started now plays by the end
     if play < BILLED_MIN:
@@ -260,9 +260,9 @@ def step(s: Snapshot, f: Field, next_table: int, budget: float = BUDGET_USD) -> 
         # shortfall at the predicted rate is the first wave's own, and
         # the measurement decides whether it was right.
         lost = sum(l.tables for l in s.launches) - len(alive)
-        n, why = min(lost, need(HANDS_MIN - by_end, rate, play), room), "replacing"
+        n, why = min(lost, need(target - by_end, rate, play), room), "replacing"
     else:
-        n = min(need(HANDS_MIN - by_end, rate, play), room)
+        n = min(need(target - by_end, rate, play), room)
     if n < 1:
         return Decision(why=why, **seen)
     left = budget - sum(l.cost(_until(s, l, s.now + (end - played) + STOP_AFTER)) for l in s.launches)

@@ -58,10 +58,10 @@ PLAN = {"session": SID, "tables": 0, "limits": {"memory_bytes": SEAT},
         "pool": [{"name": f"F{i}", "module_sha": f"{i}" * 64, "memory_bytes": 64 << 20} for i in range(5)]}
 
 
-def world(rate=50.0, budget=ss.BUDGET_USD):
+def world(rate=50.0, budget=ss.BUDGET_USD, size=ss.HANDS_MIN):
     store, bucket, waves, clock = MemoryStore(), MemoryBlobs(), FakeWaves(), Clock()
     r = sr.Runner(store, bucket, waves, clock=clock, budget=budget)
-    p = r.first(PLAN, 0, clock())
+    p = r.first(PLAN, 0, clock(), size)
     p["field"]["rate"] = rate
     asyncio.run(store.put(so.PROGRESS, SID, p))
     return r, store, bucket, waves, clock
@@ -662,3 +662,63 @@ def test_a_rate_waits_for_RATE_AFTER_of_the_tables_play():
     assert sr.rate_of(rec) == 0.0  # too soon to count
     assert sr.rate_of({**rec, "wall": {"elapsed_ms": 10_000}}) == 3.9  # hands since hand 1: 39 in 10 s
     assert sr.rate_of({"hands": 7}) == 0.0  # a record with no play time yet
+
+
+def test_a_100k_session_steps_to_100k_hands_on_its_own_budget():
+    """Its progress carries its size: 10,000 hands is no stop for it, its
+    waves are sized for 100,000 and held to 9 times a 10K session's budget;
+    it stops when its hands are in (the cap, which its target is)."""
+    r, store, bucket, waves, clock = world(rate=45.0, size=100_000)
+    p = progress(store)
+    assert p["size"] == {"hands": 100_000, "budget": pytest.approx(9 * ss.BUDGET_USD)}
+    first = p["launches"][0]
+    assert first["tables"] == ss.need(100_000, 45.0, ss.AIM) and sr.launch_of(first).cost(first["deadline"]) > ss.BUDGET_USD
+    asyncio.run(r.launch(SID, first))
+    n = p["next_table"]
+    clock.t += ss.START_S + 70
+    report(store, clock, range(n), hands=45 * 70, hz=45.0, first_hand=clock.t - 70)  # past 10,000 hands, 70 s in
+    asyncio.run(r.step(SID))
+    p = progress(store)
+    assert n * 45 * 70 > ss.HANDS_MIN and not p.get("stop") and p["trace"][-1]["why"] == "on_course"
+    clock.t += 60
+    report(store, clock, range(n), hands=100_000 // n + 1, hz=45.0, first_hand=clock.t - 130)
+    asyncio.run(r.step(SID))
+    assert progress(store)["stop"] == "hands_max"
+
+
+def test_a_session_begun_before_sizes_steps_as_a_10k_one():
+    r, store, bucket, waves, clock = world()
+    p = progress(store)
+    del p["size"]
+    asyncio.run(store.put(so.PROGRESS, SID, p))
+    assert r.size_of(p) == {"hands": ss.HANDS_MIN, "budget": ss.BUDGET_USD}
+    asyncio.run(r.launch(SID, p["launches"][0]))
+    n = p["next_table"]
+    clock.t += 200
+    report(store, clock, range(n), hands=ss.HANDS_MIN // n + 1, hz=100.0, first_hand=clock.t - 70)
+    asyncio.run(r.step(SID))
+    assert progress(store)["stop"] == "target"
+
+
+def test_a_100k_session_on_a_slow_field_spends_past_a_10k_budget_without_stopping():
+    """Its steps go by its own budget: at 10 hands a second it gets a
+    second wave and plays on past what a 10K session may spend, until the
+    wall, never stopping for the budget."""
+    r, store, bucket, waves, clock = world(rate=45.0, size=100_000)
+    p = progress(store)
+    asyncio.run(r.launch(SID, p["launches"][0]))
+    clock.t += ss.START_S + 40
+    first_hand = clock.t - 40
+    report(store, clock, range(p["next_table"]), hands=400, hz=10.0, first_hand=first_hand)
+    asyncio.run(r.step(SID))
+    p = progress(store)
+    assert len(p["launches"]) == 2 and not p.get("stop")
+    asyncio.run(r.launch(SID, p["launches"][1]))
+    clock.t += 200
+    report(store, clock, range(p["next_table"]), hands=2400, hz=10.0, first_hand=first_hand)
+    asyncio.run(r.step(SID))
+    p = progress(store)
+    assert p["spent"] > ss.BUDGET_USD and not p.get("stop")
+    clock.t += ss.WALL_MAX
+    asyncio.run(r.step(SID))
+    assert progress(store)["stop"] == "wall_max"

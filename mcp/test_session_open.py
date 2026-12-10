@@ -455,6 +455,19 @@ def test_a_session_stopped_with_no_table_played_is_failed_and_its_price_given_ba
     assert any(f"session {SID} run " in r.getMessage() and '"stop":"start_failed"' in r.getMessage() for r in caplog.records)
 
 
+def test_a_100k_session_stopped_with_no_table_played_gets_its_900_back():
+    w = Open(stop="start_failed")
+    store = w.open()
+    run(store.put("credits", "github:1001", {"balance": 100, "day": "2026-12-08"}))
+    run(store.transact([("sessions", SID)], lambda got: {("sessions", SID): {**got[("sessions", SID)], "size": 100_000, "price": 900}}))
+    run(store.transact([(so.PROGRESS, SID)], lambda got: {(so.PROGRESS, SID): {
+        **got[(so.PROGRESS, SID)], "launches": [{"first": 0, "tables": TABLES, "ended": 1000.0 - so.DELIVERY_GRACE}]}}))
+    run(w.v.close(SID))
+    ix = w.index()
+    assert ix["state"] == "failed" and ix["refunded"] == 900
+    assert run(w.open().get("credits", "github:1001"))["balance"] == 1000
+
+
 def test_the_sweep_steps_an_open_session_and_gives_it_up_only_long_after(caplog):
     caplog.set_level("INFO", logger="obgl.session_worker")
     import session_sweep

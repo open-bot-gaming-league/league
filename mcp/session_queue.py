@@ -108,13 +108,16 @@ class Conflict(QueueError):
     status = 409
 
 
-def _repeated(filed: dict, owner: str, challenger: Seat) -> dict:
+def _repeated(filed: dict, owner: str, challenger: Seat, size: int) -> dict:
     """The index of a session a repeated request finds filed: refused
     unless it is the owner's, for the same challenger: its name (the bot's
-    name and version, "mybot v2"), module and data. So another version is
-    refused even when its files are the same as the first's."""
+    name and version, "mybot v2"), module and data; and of the same size
+    (one filed before sessions had sizes is of the default). So another
+    version is refused even when its files are the same as the first's,
+    and a retry never changes what was bought."""
     was, now = filed["plan"].get("challenger", {}), challenger.entrant()
-    if filed.get("owner") != owner or any(was.get(k, "") != now.get(k, "") for k in ("name", "module_sha", "data_sha")):
+    if (filed.get("owner") != owner or any(was.get(k, "") != now.get(k, "") for k in ("name", "module_sha", "data_sha"))
+            or filed.get("size", credits.DEFAULT_SIZE) != size):
         raise Conflict("that request already started a different session: start this one as a new request")
     return filed
 
@@ -275,12 +278,15 @@ class SessionQueue:
         self.memory, self.clock, self.secret, self.runner = memory, clock, secret, runner
 
     async def add(self, owner: str, challenger: Seat, pool: Sequence[Seat], tables: int = MAX_TABLES,
-                  session_id: str | None = None, hands: int = 0, seed: int = 0, repeat: bool = False) -> dict:
+                  session_id: str | None = None, hands: int = 0, seed: int = 0, repeat: bool = False,
+                  size: int = credits.DEFAULT_SIZE) -> dict:
         """Queue a session for `owner`'s `challenger` against defenders
         drawn from `pool`, at up to `tables` tables at once (as many as the
         job's memory holds, with each seat's memory reserved): its index
         record as filed.
-        The owner pays credits.PRICE for it, in the transaction that files it.
+        size: the hands it aims for, one of credits.SIZES (more than the
+        default only in waves, with a runner). The owner pays the size's
+        price for it, in the transaction that files it.
         Raises QueueError for a request it refuses (the id is taken, a seat
         cannot be fetched, the plan refuses it; NotEnoughCredits, the
         owner's balance is short of the price), RuntimeError if Pub/Sub
@@ -292,16 +298,21 @@ class SessionQueue:
         challenger, that session's index is returned as it is now: nothing
         is filed, published or charged. Two such requests at once file one
         session, in the transaction; the other finds it there. Filed for
-        another owner or another challenger, it is refused (409)."""
+        another owner, another challenger or another size, it is refused (409)."""
         sid = session_id or f"s-{secrets.token_hex(8)}"
         if not SESSION_ID.fullmatch(sid):
             raise QueueError(f"a session id is 1 to 100 of A-Z a-z 0-9 . _ -, starting with a letter or digit: {sid!r}")
         if not owner:
             raise QueueError("a session needs its owner's account")
+        if type(size) is not int or size not in credits.SIZES:  # not True, not 100000.0
+            raise QueueError("a session's size is " + " or ".join(f"{n:,}" for n in credits.SIZES) + " hands")
+        if size != credits.DEFAULT_SIZE and self.runner is None:
+            raise QueueError(f"only sessions run in waves can be of {size:,} hands")
+        price = credits.SIZES[size]
         if repeat:  # a plain retry: answered before any planning
             filed = await self.store.get(SESSIONS, sid)
             if filed is not None:
-                return _repeated(filed, owner, challenger)
+                return _repeated(filed, owner, challenger, size)
         modules, data = _locations([*pool, challenger])  # a sha the house has: fetched from the house's copy
         if any(s.native_url for s in pool) or (challenger.native_url and not GS.fullmatch(challenger.native_url)):
             raise QueueError("only the challenger's module has an artifact of the league's, at a gs:// path")
@@ -316,13 +327,14 @@ class SessionQueue:
         if plan.get("session") != sid or plan.get("owner") != owner:
             raise RuntimeError(f"sessionplan answered for session {plan.get('session')!r}, owner {plan.get('owner')!r}")
         secret = self.secret()
-        index = {"owner": owner, "state": "queued", "plan": plan, "plan_sha": plan_sha, "queued_at": self.clock()}
+        index = {"owner": owner, "state": "queued", "plan": plan, "plan_sha": plan_sha, "queued_at": self.clock(),
+                 "size": size, "price": price}
         keys = [(SECRETS, sid), (SESSIONS, sid), (ACCOUNTS, owner), (session_sweep.KIND, session_sweep.OPEN),
                 (credits.KIND, owner)]
         progress = None
         if self.runner is not None:
             sizes = {s.data_sha: s.data_bytes for s in [*pool, challenger] if s.data_sha}
-            progress = self.runner.first(plan, sum(sizes.values()), index["queued_at"])
+            progress = self.runner.first(plan, sum(sizes.values()), index["queued_at"], size)
             if progress is None:
                 raise QueueError("not one table of this session fits a machine within its budget")
             keys.append((session_open.PROGRESS, sid))
@@ -332,13 +344,13 @@ class SessionQueue:
         def file(got):
             found.clear()  # the transaction may run this again
             if repeat and got[(SESSIONS, sid)] is not None:
-                found.append(_repeated(got[(SESSIONS, sid)], owner, challenger))
+                found.append(_repeated(got[(SESSIONS, sid)], owner, challenger, size))
                 return None
             if got[(SESSIONS, sid)] is not None or got[(SECRETS, sid)] is not None:
                 raise QueueError(f"session {sid} is already queued")
-            paid = credits.charged(got[(credits.KIND, owner)], index["queued_at"])
+            paid = credits.charged(got[(credits.KIND, owner)], index["queued_at"], price)
             if paid is None:
-                raise NotEnoughCredits(credits.short(got[(credits.KIND, owner)], index["queued_at"]))
+                raise NotEnoughCredits(credits.short(got[(credits.KIND, owner)], index["queued_at"], price))
             mine = got[(ACCOUNTS, owner)] or {}
             out = {(credits.KIND, owner): paid,
                    (SECRETS, sid): {"secret": secret, "plan_sha": plan_sha, "owner": owner} | ({"open": True} if progress else {}),
@@ -389,10 +401,10 @@ class SessionQueue:
             ix = got[(SESSIONS, sid)]
             if ix is None or ix.get("state") != "queued" or "attempt" in ix:
                 return None
-            back = credits.refunded(got[(credits.KIND, owner)])
+            back = credits.refunded(got[(credits.KIND, owner)], credits.paid(ix))
             if back is None:  # the balance was deleted (the account is going): no refund
                 return {(SESSIONS, sid): {**ix, "state": "failed", "updated": at}}
-            return {(SESSIONS, sid): {**ix, "state": "failed", "updated": at, "refunded": credits.PRICE},
+            return {(SESSIONS, sid): {**ix, "state": "failed", "updated": at, "refunded": credits.paid(ix)},
                     (credits.KIND, owner): back}
 
         await self.store.transact([(SESSIONS, sid), (credits.KIND, owner)], unqueue)
