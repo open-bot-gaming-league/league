@@ -226,6 +226,49 @@ def test_once_told_to_stop_and_complete_the_result_is_the_merge_with_its_boards(
     assert ix["stats"] == fixed.index()["stats"]
 
 
+def test_a_closed_session_logs_its_run_and_each_tables_times(caplog):
+    """Once closed, the session's run is in the logs (its documents are
+    not needed to measure it): one line with its queued time, stop and
+    waves, and a line a table as timeline() has it; logged once."""
+    w = Open(stop="target")
+    with caplog.at_level("INFO", logger="obgl.session_worker"):
+        for m in tables_messages():
+            w.send(m)
+        run(w.v.close(SID))  # closed already: nothing more
+    said = [r.getMessage() for r in caplog.records if r.getMessage().startswith(f"session {SID} ")]
+    runs = [json.loads(m.split(" run ", 1)[1]) for m in said if " run " in m]
+    rows = [json.loads(m.split(" table ", 1)[1]) for m in said if " table " in m]
+    p = run(w.open().get(so.PROGRESS, SID))
+    assert len(runs) == 1 and runs[0]["stop"] == "target" and runs[0]["closed"] == p["closed"]
+    assert [(x["first"], x["ended"]) for x in runs[0]["waves"]] == [(x["first"], x.get("ended")) for x in p["launches"]]
+    assert rows == json.loads(json.dumps(so.timeline(p, run(so.tables(w.open(), SID, p)))))
+    assert len(rows) == TABLES
+
+
+def test_the_run_line_is_the_progress_the_close_filed(caplog, monkeypatch):
+    """A wave's end filed between the close's reads and its write is in
+    the run line: it logs what the closing write filed, not what was read
+    before it."""
+    w = Open(stop="target")
+    ms = tables_messages()
+    for m in ms[:-1]:
+        w.send(m)
+    p_key, cls = (so.PROGRESS, SID), type(w.open())
+    plain, late = cls.transact, []
+
+    async def transact(self, keys, change):
+        if ("sessions", SID) in keys and p_key in keys and not late:  # the close: a wave's end lands first
+            late.append(1)
+            await plain(self, [p_key], lambda got: {p_key: {**got[p_key], "launches": [{**x, "ended": 999.0} for x in got[p_key]["launches"]]}})
+        return await plain(self, keys, change)
+
+    monkeypatch.setattr(cls, "transact", transact)
+    with caplog.at_level("INFO", logger="obgl.session_worker"):
+        w.send(ms[-1])
+    runs = [json.loads(r.getMessage().split(" run ", 1)[1]) for r in caplog.records if f"session {SID} run " in r.getMessage()]
+    assert late and len(runs) == 1 and [x["ended"] for x in runs[0]["waves"]] == [999.0] * len(runs[0]["waves"])
+
+
 def test_order_and_redelivery_file_the_same():
     want = Open(stop="target")
     for m in tables_messages():
@@ -394,7 +437,8 @@ def test_a_tables_message_takes_the_sessions_step_and_the_sweep_takes_one_too():
     assert run(w.open().get(so.PROGRESS, SID))["step"] == 3
 
 
-def test_a_session_stopped_with_no_table_played_is_failed_and_its_price_given_back():
+def test_a_session_stopped_with_no_table_played_is_failed_and_its_price_given_back(caplog):
+    caplog.set_level("INFO", logger="obgl.session_worker")
     import credits
     w = Open(stop="start_failed")
     store = w.open()
@@ -408,9 +452,11 @@ def test_a_session_stopped_with_no_table_played_is_failed_and_its_price_given_ba
     assert run(w.open().get("session-secrets", SID)) is None and run(w.open().get(so.PROGRESS, SID))["closed"]
     run(w.v.close(SID))  # once
     assert run(w.open().get("credits", "github:1001"))["balance"] == 900 + credits.PRICE
+    assert any(f"session {SID} run " in r.getMessage() and '"stop":"start_failed"' in r.getMessage() for r in caplog.records)
 
 
-def test_the_sweep_steps_an_open_session_and_gives_it_up_only_long_after():
+def test_the_sweep_steps_an_open_session_and_gives_it_up_only_long_after(caplog):
+    caplog.set_level("INFO", logger="obgl.session_worker")
     import session_sweep
     w = Open()
     store = w.open()
@@ -431,6 +477,12 @@ def test_the_sweep_steps_an_open_session_and_gives_it_up_only_long_after():
     assert ix["state"] == "failed" and ix["stats"]["partial"] and ix.get("result") is None
     assert run(w.open().get("session-secrets", SID)) is None
     assert run(store.get("session-sweep", "open")) == {}  # dropped as it was given up
+    runs = [json.loads(r.getMessage().split(" run ", 1)[1]) for r in caplog.records if f"session {SID} run " in r.getMessage()]
+    assert len(runs) == 1 and runs[0]["closed"] == run(store.get(so.PROGRESS, SID))["closed"]  # a given-up session logs its run too
+    closed, lines = run(store.get(so.PROGRESS, SID))["closed"], len(caplog.records)
+    assert run(w.v.fail(SID)) is True  # given up again (a second caller, a redelivered dead letter)
+    assert [r.getMessage() for r in caplog.records[lines:] if f"session {SID} " in r.getMessage()] == []  # logged nothing
+    assert run(store.get(so.PROGRESS, SID))["closed"] == closed and w.index()["state"] == "failed"
 
 
 def test_a_stopped_sessions_tables_send_their_last_records_and_it_closes():

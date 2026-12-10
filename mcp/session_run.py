@@ -237,20 +237,22 @@ def _seen(d: ss.Decision) -> dict:
     return out
 
 
-def trace(p: dict, entry: dict) -> None:
+def trace(p: dict, entry: dict) -> dict | None:
     """Add a step's decision to the session's trace (progress "trace"), in
     place: every step until the stop, so the trace says when each wave was
     launched and why, the rate the scheduler went by and why it stopped.
     At most TRACE_MAX entries: past them a step that only waited, or held
     a wave back (which a session out of budget does every step), is
-    counted in trace_dropped, not kept; a launch or a stop always is."""
+    counted in trace_dropped, not kept; a launch or a stop always is.
+    Returns the entry kept (None: dropped), which the step also logs."""
     entry = {**entry, "at": round(entry["at"], 3)}
     p.setdefault("trace", [])
     p.setdefault("trace_dropped", 0)  # a session filed before the trace was kept has neither
     if len(p["trace"]) >= TRACE_MAX and entry["do"] in ("wait", "held"):
         p["trace_dropped"] += 1
-        return
+        return None
     p["trace"].append(entry)
+    return entry
 
 
 def snapshot(progress: Mapping[str, Any], docs: Mapping[int, Mapping[str, Any]], now: float) -> ss.Snapshot:
@@ -367,9 +369,11 @@ class Runner:
         grown = {t: es for t, es in outgrown(docs).items() if t not in progress.get("outgrown", [])}
         peaks = sorted({(PEAKS, peak_key(e)) for es in grown.values() for e in es})
         decided: list[tuple[str, Any]] = []
+        traced: list[dict] = []  # the trace entries this step kept, logged once its write is in
 
         def change(got):
             decided.clear()
+            traced.clear()
             p = got[key]
             if p is None or (not force and now < p.get("last_step_at", 0) + STEP_EVERY):
                 return None
@@ -385,7 +389,7 @@ class Runner:
                 if p["memory"]["challenger"] in full and not p.get("stop"):
                     p["stop"], p["stop_at"] = "outgrown", now
                     decided.append(("stop", "outgrown"))
-                    trace(p, {"step": p["step"] + 1, "at": now, "do": "stop", "why": "outgrown", "stop": "outgrown"})
+                    traced.append(trace(p, {"step": p["step"] + 1, "at": now, "do": "stop", "why": "outgrown", "stop": "outgrown"}))
             snap = snapshot(p, docs, now)
             p["first_hand"] = snap.first_hand
             if not p.get("stop"):
@@ -405,12 +409,15 @@ class Runner:
                     p["stop"], p["stop_at"] = d.stop, now
                     decided.append(("stop", d.stop))
                     entry.update(do="stop", stop=d.stop)
-                trace(p, entry)
+                traced.append(trace(p, entry))
             p["step"] += 1
             p["last_step_at"] = now
             return out
 
         await self.store.transact([key, *peaks], change)
+        for e in traced:
+            if e is not None:
+                log.info("session %s trace %s", sid, json.dumps(e, separators=(",", ":"), sort_keys=True))
         for what, x in decided:
             if what == "launch":
                 await self.launch(sid, x)

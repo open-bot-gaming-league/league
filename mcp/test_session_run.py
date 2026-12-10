@@ -565,6 +565,9 @@ def test_the_trace_says_each_steps_decision_and_numbers_the_waves(caplog):
     assert len(progress(store)["trace"]) == 6  # stopped: no more decisions
     said = [m.getMessage() for m in caplog.records if ": wave " in m.getMessage()]
     assert any(f": wave 2, {second['tables']} tables" in m for m in said) and not any(": wave 5" in m for m in said)
+    # Each step's kept entry is logged as it is kept (the first wave's, made before the session had an id, is in its run line).
+    logged = [json.loads(m.getMessage().split(" trace ", 1)[1]) for m in caplog.records if f"session {SID} trace " in m.getMessage()]
+    assert logged == tr[1:]
 
 
 def test_the_trace_is_bounded_and_keeps_every_launch_and_stop():
@@ -575,8 +578,9 @@ def test_the_trace_is_bounded_and_keeps_every_launch_and_stop():
     p = progress(store)
     full = {"step": 9, "at": 1_000_000.123, "do": "wait", "why": "on_course", "hands": 123456, "spent": 0.123456,
             "played": 123.4, "rate": 123.45, "measured": True, "by_end": 123456}
-    for i in range(sr.TRACE_MAX + 50):
-        sr.trace(p, {**full, "step": i + 2})
+    room = sr.TRACE_MAX - len(p["trace"])  # the first wave's entry is in already
+    kept = [sr.trace(p, {**full, "step": i + 2}) for i in range(sr.TRACE_MAX + 50)]
+    assert all(kept[:room]) and not any(kept[room:])  # a dropped entry is not given back, so not logged
     sr.trace(p, {**full, "do": "held", "why": "short", "tables": 4, "size": "c2m4"})
     sr.trace(p, {**full, "do": "launch", "why": "short", "wave": 9, "tables": 32, "size": "c8m32", "first": 999})
     sr.trace(p, {**full, "do": "stop", "why": "budget", "stop": "budget"})

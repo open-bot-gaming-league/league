@@ -74,6 +74,26 @@ STATS_POINTS = 120  # the chips lines' length, as the session pages read them (S
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")  # session_dir's
 
 
+
+def _log_run(sid: str, index: Mapping[str, Any], progress: Mapping[str, Any], docs: Mapping[int, Mapping[str, Any]],
+             closed: float) -> None:
+    """Log how a session played in waves ran, once it is closed (done,
+    stopped with no table played, or given up), from its documents as the
+    closing write filed them: a line
+    with its queued time, stop, waves and first decision, then a line a table with its
+    times (session_open.timeline). With the step's trace lines (session_run)
+    that is its whole timeline in the logs, read without its documents.
+    Times are seconds since the epoch."""
+    waves = [{k: w.get(k) for k in ("wave", "step", "execution", "size", "first", "tables", "per_task", "at", "ended", "deadline")}
+             for w in progress.get("launches", [])]
+    run = {"queued_at": index.get("queued_at"), "stop": progress.get("stop"), "stop_at": progress.get("stop_at"),
+           "closed": closed, "trace_dropped": progress.get("trace_dropped", 0), "waves": waves,
+           "first": (progress.get("trace") or [None])[0]}  # the first wave's decision, made before the session had an id
+    dump = lambda x: json.dumps(x, separators=(",", ":"), sort_keys=True)  # noqa: E731
+    log.info("session %s run %s", sid, dump(run))
+    for row in session_open.timeline(progress, docs):
+        log.info("session %s table %s", sid, dump(row))
+
 class Outcome(NamedTuple):
     status: str  # "filed" | "again" (a redelivery: nothing to do) | "refused" | "later"
     note: str = ""
@@ -374,6 +394,7 @@ class Validator:
 
         filed = await self.store.transact(keys, change)
         if filed:
+            _log_run(sid, filed[ix_key], filed[p_key], docs, now)  # as committed, not as read before
             await self.store.delete(SECRETS, sid)  # nothing more of it is taken
 
     async def _close_unplayed(self, sid: str, progress: dict, docs: Mapping[int, Mapping[str, Any]]) -> None:
@@ -402,8 +423,10 @@ class Validator:
                 out[c_key] = back
             return out
 
-        if await self.store.transact([ix_key, p_key, c_key] + t_keys, change):
-            log.warning("session %s stopped with no table played (%s); its price given back", sid, progress.get("stop"))
+        filed = await self.store.transact([ix_key, p_key, c_key] + t_keys, change)
+        if filed:
+            log.warning("session %s stopped with no table played (%s); its price given back", sid, filed[p_key].get("stop"))
+            _log_run(sid, filed[ix_key], filed[p_key], docs, now)
             await self.store.delete(SECRETS, sid)
 
     async def fail(self, sid: str, quiet_since: float | None = None) -> bool | Literal["finished"] | None:
@@ -480,6 +503,9 @@ class Validator:
             if ix.get("result") is not None:
                 outcome.append("finished")
                 return None
+            if ix.get("state") == "failed":
+                outcome.append(True)  # given up already, by another call: nothing to file or log again
+                return None
             if moved(got):
                 return None
             outcome.append(True)
@@ -488,8 +514,10 @@ class Validator:
                 out[p_key] = {**got[p_key], "closed": now}
             return out
 
-        await self.store.transact(keys, change)
+        filed = await self.store.transact(keys, change)
         if outcome == [True]:
+            if filed.get(p_key) is not None:
+                _log_run(sid, filed[ix_key], filed[p_key], docs, now)
             await self.store.delete(SECRETS, sid)
         return outcome[0] if outcome else None
 
