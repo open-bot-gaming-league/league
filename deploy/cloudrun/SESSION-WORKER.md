@@ -145,7 +145,10 @@ says what each is).
 
 Coaches start sessions with `POST /table/sessions/api/new` from the
 signed-in browser, or with the `start_session` tool from their agent
-(mcp/session_start.py). A bot must be built for six seats.
+(mcp/session_start.py). A bot must be built for six seats. A start
+that gives a request key can be sent again safely: the same key from the
+same account answers the session it started and charges nothing more,
+and a start that failed keeps its key, so trying again takes a new one.
 
 ## Answers it gives Pub/Sub
 

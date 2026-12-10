@@ -5,6 +5,7 @@ sessionplan. The route's Pub/Sub case runs against an emulator
 (PUBSUB_EMULATOR_HOST) and skips without one.
 """
 
+import asyncio
 import base64
 import dataclasses
 import json
@@ -22,10 +23,11 @@ from bot_files import LocalFiles, native_key
 from bots import Bots, Limits
 from conftest import USER_A, USER_B, Wiring, _site
 from oauth.store import MemoryStore
-from session_queue import GoPlanner, PubSubTopic, QueueError, SessionQueue, data_sha
+from session_queue import Conflict, GoPlanner, PubSubTopic, QueueError, Seat, SessionQueue, data_sha
 import session_run
+import session_start
 from session_start import SessionStarter, load_pool, staging, session_starter_from_env
-from test_bots import submit
+from test_bots import WASM, submit
 from test_session_queue import Published, sessionplan  # noqa: F401  (the fixture)
 
 ME = f"github:{USER_A['id']}"
@@ -341,7 +343,7 @@ async def test_a_start_that_fails_unexpectedly_does_not_say_try_again(start_site
     start would spend a second session's credits)."""
     import session_start
 
-    async def fails(self, account, bot, version):
+    async def fails(self, account, bot, version, request):
         raise RuntimeError("after the queue")
 
     monkeypatch.setattr(session_start.SessionStarter, "start", fails)
@@ -411,3 +413,105 @@ async def test_the_session_pages_see_a_signed_in_coach(start_site):
         async with httpx2.AsyncClient(base_url=site.base, timeout=10) as anon:
             r = await anon.get("/table/sessions/")
             assert r.status_code == 303 and r.headers["location"].startswith("/table/signin?")
+
+
+
+async def _balance(store):
+    return (await store.get("credits", ME) or {"balance": 1000})["balance"]
+
+
+REQ = "3f2b8c1e-9a47-4d0b-8e2f-6c1a5b7d9e03"
+
+
+@pytest.mark.asyncio
+async def test_a_request_key_starts_one_session_however_often_it_is_sent(sessionplan, pool_file, tmp_path):
+    """The same key again (a retry, a second click) answers the session it
+    started: one session, one plan published, one price paid. Another key
+    is another session; no key is a new session every time, as before."""
+    store, pub = MemoryStore(), Published()
+    bots = _bots(store, tmp_path, 2)
+    await submit(bots, ME, data=DATA)
+    starter = _starter(sessionplan, store, bots, pool_file(), pub)
+    planned, plan = [], starter.queue.planner
+    starter.queue.planner = lambda req: planned.append(req["session"]) or plan(req)
+    first = await starter.start(ME, "mybot", request=REQ)
+    again = await starter.start(ME, "mybot", request=REQ)
+    assert again == first and first["session"] == session_start.session_id(ME, REQ)
+    assert len(planned) == 1  # a plain retry is answered before any planning
+    assert len(pub.messages) == 1 and await _balance(store) == 900
+    other = await starter.start(ME, "mybot", request=REQ[::-1])
+    plain = [await starter.start(ME, "mybot") for _ in range(2)]
+    assert len({first["session"], other["session"], *(p["session"] for p in plain)}) == 4
+    assert len(pub.messages) == 4 and await _balance(store) == 600
+    assert (await store.get("account-sessions", ME))["ids"].count(first["session"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_two_starts_with_one_key_at_once_file_one_session(sessionplan, pool_file, tmp_path):
+    """Both get past the look before planning; the transaction files one,
+    and the other finds it there: no 'already queued', no second charge."""
+    store, pub = MemoryStore(), Published()
+    bots = _bots(store, tmp_path, 2)
+    await submit(bots, ME, data=DATA)
+    starter = _starter(sessionplan, store, bots, pool_file(), pub)
+    planned, plan = [], starter.queue.planner
+    starter.queue.planner = lambda req: planned.append(req["session"]) or plan(req)
+    a, b = await asyncio.gather(starter.start(ME, "mybot", request=REQ), starter.start(ME, "mybot", request=REQ))
+    assert len(planned) == 2  # both raced past the look before planning
+    assert a["session"] == b["session"] and len(pub.messages) == 1 and await _balance(store) == 900
+
+
+@pytest.mark.asyncio
+async def test_a_key_names_only_its_own_accounts_session_and_only_its_start(sessionplan, pool_file, tmp_path):
+    """Bob's start with Alice's key is Bob's own session. A repeat naming a
+    session filed for another account, or the same key sent for another
+    version, is refused (409) and charges nothing."""
+    bob = f"github:{USER_B['id']}"
+    store, pub = MemoryStore(), Published()
+    bots = _bots(store, tmp_path, 2)
+    await submit(bots, ME, data=DATA)
+    await submit(bots, bob, data=DATA)
+    starter = _starter(sessionplan, store, bots, pool_file(), pub)
+    mine = await starter.start(ME, "mybot", request=REQ)
+    his = await starter.start(bob, "mybot", request=REQ)
+    assert his["session"] != mine["session"] and (await store.get("sessions", his["session"]))["owner"] == bob
+    ch = (await store.get("sessions", mine["session"]))["plan"]["challenger"]  # the same challenger: only the owner differs
+    seat = Seat(ch["name"], ch["module_sha"], "gs://tmg-bots/x", ch["data_sha"], {}, 1, 0, "")
+    with pytest.raises(Conflict):  # Alice's id, as if Bob's key had hashed to it
+        await starter.queue.add(bob, seat, starter.pool, session_id=mine["session"], repeat=True)
+    await submit(bots, ME, data=DATA)  # v2 with v1's very files: another version, still not what the key started
+    await submit(bots, ME, wasm=WASM + b"v3", data=DATA)
+    for version in (2, 3):
+        with pytest.raises(Conflict) as e:
+            await starter.start(ME, "mybot", version, request=REQ)
+        assert e.value.status == 409 and "different session" in str(e.value)
+    assert len(pub.messages) == 2 and await _balance(store) == 900
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", ["short", "x" * 101, "has space in it 1234", 1234567890123456789, ""])
+async def test_a_request_key_that_is_not_one_is_refused(sessionplan, pool_file, tmp_path, key):
+    store, pub = MemoryStore(), Published()
+    bots = _bots(store, tmp_path, 2)
+    await submit(bots, ME, data=DATA)
+    with pytest.raises(QueueError) as e:
+        await _starter(sessionplan, store, bots, pool_file(), pub).start(ME, "mybot", request=key)
+    assert "request key" in str(e.value) and not pub.messages
+
+
+@pytest.mark.asyncio
+async def test_the_browser_and_the_agent_send_a_request_key(start_site):
+    pub = Published()
+    with start_site(pub) as site:
+        await submit(site.wiring.bots, ME, data=DATA)
+        async with site.browser(USER_A) as alice:
+            got = [await alice.post("/table/sessions/api/new", json={"bot": "mybot", "request": REQ}) for _ in range(2)]
+            assert [r.status_code for r in got] == [200, 200] and got[0].json() == got[1].json(), got[1].text
+            r = await alice.post("/table/sessions/api/new", json={"bot": "mybot", "request": "short"})
+            assert r.status_code == 400 and "request key" in r.json()["error"]
+        token = await site.agent_token(USER_A)
+        async with ot.mcp_client(f"{site.base}/mcp", token) as mcp:
+            agent = [json.loads((await mcp.call_tool("start_session", {"bot": "mybot", "request": REQ[::-1]})).content[0].text)
+                     for _ in range(2)]
+            assert agent[0] == agent[1] and agent[0]["state"] == "queued"
+    assert len(pub.messages) == 2

@@ -101,6 +101,23 @@ class QueueError(ValueError):
     """A session add() refuses: the id is taken, or a seat is not one the job could fetch."""
 
 
+class Conflict(QueueError):
+    """A repeated request that names a session filed for something else."""
+
+    status = 409
+
+
+def _repeated(filed: dict, owner: str, challenger: Seat) -> dict:
+    """The index of a session a repeated request finds filed: refused
+    unless it is the owner's, for the same challenger: its name (the bot's
+    name and version, "mybot v2"), module and data. So another version is
+    refused even when its files are the same as the first's."""
+    was, now = filed["plan"].get("challenger", {}), challenger.entrant()
+    if filed.get("owner") != owner or any(was.get(k, "") != now.get(k, "") for k in ("name", "module_sha", "data_sha")):
+        raise Conflict("that request already started a different session: start this one as a new request")
+    return filed
+
+
 class NotEnoughCredits(QueueError):
     """The owner's balance is short of a session's price: its text says so, for them."""
 
@@ -257,7 +274,7 @@ class SessionQueue:
         self.memory, self.clock, self.secret, self.runner = memory, clock, secret, runner
 
     async def add(self, owner: str, challenger: Seat, pool: Sequence[Seat], tables: int = MAX_TABLES,
-                  session_id: str | None = None, hands: int = 0, seed: int = 0) -> dict:
+                  session_id: str | None = None, hands: int = 0, seed: int = 0, repeat: bool = False) -> dict:
         """Queue a session for `owner`'s `challenger` against defenders
         drawn from `pool`, at up to `tables` tables at once (as many as the
         job's memory holds, with each seat's memory reserved): its index
@@ -268,12 +285,22 @@ class SessionQueue:
         owner's balance is short of the price), RuntimeError if Pub/Sub
         refused the plan message (the session is then marked failed and its
         price given back, unless a run has filed into it). A publish whose outcome is unknown leaves
-        the session queued, and add() returns."""
+        the session queued, and add() returns.
+        repeat: a request that may come more than once (a retry, a second
+        click). If session_id is already filed, for this owner and this
+        challenger, that session's index is returned as it is now: nothing
+        is filed, published or charged. Two such requests at once file one
+        session, in the transaction; the other finds it there. Filed for
+        another owner or another challenger, it is refused (409)."""
         sid = session_id or f"s-{secrets.token_hex(8)}"
         if not SESSION_ID.fullmatch(sid):
             raise QueueError(f"a session id is 1 to 100 of A-Z a-z 0-9 . _ -, starting with a letter or digit: {sid!r}")
         if not owner:
             raise QueueError("a session needs its owner's account")
+        if repeat:  # a plain retry: answered before any planning
+            filed = await self.store.get(SESSIONS, sid)
+            if filed is not None:
+                return _repeated(filed, owner, challenger)
         modules, data = _locations([*pool, challenger])  # a sha the house has: fetched from the house's copy
         if any(s.native_url for s in pool) or (challenger.native_url and not GS.fullmatch(challenger.native_url)):
             raise QueueError("only the challenger's module has an artifact of the league's, at a gs:// path")
@@ -299,7 +326,13 @@ class SessionQueue:
                 raise QueueError("not one table of this session fits a machine within its budget")
             keys.append((session_open.PROGRESS, sid))
 
+        found: list[dict] = []  # set when a repeat finds the session filed meanwhile
+
         def file(got):
+            found.clear()  # the transaction may run this again
+            if repeat and got[(SESSIONS, sid)] is not None:
+                found.append(_repeated(got[(SESSIONS, sid)], owner, challenger))
+                return None
             if got[(SESSIONS, sid)] is not None or got[(SECRETS, sid)] is not None:
                 raise QueueError(f"session {sid} is already queued")
             paid = credits.charged(got[(credits.KIND, owner)], index["queued_at"])
@@ -318,6 +351,8 @@ class SessionQueue:
             return out
 
         await self.store.transact(keys, file)
+        if found:
+            return found[0]
         if self.runner is not None:
             await self._begin(sid, owner, plan, plan_sha, secret, modules, data, native, progress)
             return index

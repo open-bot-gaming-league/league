@@ -6,9 +6,18 @@ house pool, and queues the session (session_queue.SessionQueue.add), which
 starts the session job. The browser and the coach's agent start one the
 same way:
 
-    POST /table/sessions/api/new   {"bot": name, "version": n (optional)}
+    POST /table/sessions/api/new   {"bot": name, "version": n (optional), "request": key (optional)}
                                    -> {session, state, tables, url}
-    MCP tool start_session(bot, version=None)
+    MCP tool start_session(bot, version=None, request=None)
+
+A request key makes a start safe to send again (a retry after a timeout,
+a second click): the session's id is derived from the account and the key
+(session_id), so the same key from the same account always names the same
+session, and a start that finds it filed answers it, charging nothing
+(SessionQueue.add, repeat). A key names one start of one bot version:
+sent for another version it is refused (409), and a start that failed
+keeps its key (the key answers the failed session), so trying again takes
+a new key. Without one, every start is a new session.
 
 A bot must be one that plays at a six-seat table (ABI version 2): a
 heads-up bot is refused, with why, and so is one whose ABI the league
@@ -43,6 +52,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -55,6 +65,17 @@ import session_run
 from session_queue import QueueError, Seat, SessionQueue, data_sha
 
 HOUSE = "house/"  # the house bots' files in the bots' bucket, by sha256
+REQUEST = re.compile(r"[A-Za-z0-9_-]{16,100}")  # a start's request key
+
+
+def session_id(account: str, request: str) -> str:
+    """The session a request key names for an account. The account is in
+    the hash, so one account's key never names another's session; 64 bits,
+    as a random id has. No secret is needed: the id is no credential (each
+    session page checks its owner), and an account can only ever reach the
+    ids of its own keys."""
+    h = hashlib.sha256(b"obgl session request\0" + account.encode() + b"\0" + request.encode())
+    return "s-" + h.hexdigest()[:16]
 
 log = logging.getLogger("obgl.session_start")
 
@@ -111,12 +132,16 @@ class SessionStarter:
     def __init__(self, queue: SessionQueue, bots: Bots, bucket: str, pool: Sequence[Seat]) -> None:
         self.queue, self.bots, self.bucket, self.pool = queue, bots, bucket, list(pool)
 
-    async def start(self, account: str, bot: str, version: int | None = None) -> dict:
+    async def start(self, account: str, bot: str, version: int | None = None, request: str | None = None) -> dict:
         """Queue a session for the account's bot: {session, state, tables}.
+        With a request key, the session that key names for this account:
+        queued by the first start that gives it, found by any later one.
         Raises QueueError for one it refuses (no such bot, a heads-up bot,
         anything SessionQueue.add refuses), with a sentence the coach can act on."""
         if not isinstance(bot, str) or not bot or (version is not None and (not isinstance(version, int) or isinstance(version, bool))):
             raise QueueError("name one of your bots (bot), and a version number if not its newest")
+        if request is not None and not (isinstance(request, str) and REQUEST.fullmatch(request)):
+            raise QueueError("a request key is 16 to 100 of A-Z a-z 0-9 _ - (a random one, made once per start: a UUID will do)")
         entry = await self.bots.version(account, bot, version)
         if entry is None:
             raise QueueError(f"you have no bot {bot!r}" + (f" at version {version}" if version is not None else "")
@@ -147,7 +172,10 @@ class SessionStarter:
                           sum(f["size"] for f in files), int(entry.get("memory_bytes", 0)),
                           f"gs://{self.bucket}/{native}" if made else "")
         challenger, *pool = [await self._peaked(s) for s in [challenger, *self.pool]]
-        index = await self.queue.add(account, challenger, pool)
+        if request is None:
+            index = await self.queue.add(account, challenger, pool)
+        else:
+            index = await self.queue.add(account, challenger, pool, session_id=session_id(account, request), repeat=True)
         return {"session": index["plan"]["session"], "state": index["state"], "tables": index["plan"]["tables"]}
 
 

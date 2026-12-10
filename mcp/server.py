@@ -350,15 +350,21 @@ def _register_docs_routes(server: MCPServer, oauth: OAuthConfig | None, ring: bo
 
 def _register_session_tools(server: MCPServer, starter: SessionStarter, account: Callable[[], str | None], pages: str) -> None:
     @server.tool()
-    async def start_session(bot: str, version: int | None = None) -> dict:
+    async def start_session(bot: str, version: int | None = None, request: str | None = None) -> dict:
         """Start a session for one of your user's submitted bots: it plays
         about a minute against five house bots at each of several six-seat
         tables at once, in the cloud, and its report is at url. bot is the
         bot's name as submitted; version, its version number (default: the
         newest). The bot must be built for six seats (a Go bot: with -tags
-        obgl_ring); a heads-up bot is refused, with why."""
+        obgl_ring); a heads-up bot is refused, with why. request: a key
+        you make once for this start (16-100 letters, digits, _ or -; a
+        UUID will do) and send again on any retry: the same key answers
+        the session it started, charging nothing more. A start that
+        failed keeps its key too: the same key answers that failed
+        session, so make a new key to try again. Without a key, every
+        call starts (and pays for) a new session."""
         try:
-            started = await starter.start(account(), bot, version)
+            started = await starter.start(account(), bot, version, request)
         except QueueError as e:
             return {"error": str(e)}
         return {**started, "url": pages + started["session"]}
