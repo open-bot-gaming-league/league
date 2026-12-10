@@ -16,6 +16,35 @@ import sys
 NAV = ["Sessions", "Six-seat table", "Heads-up table", "Your bots"]  # signed in
 
 
+# The page's width, the outermost elements past the screen's right edge (not inside a box that scrolls),
+# and each visual line of the summary lines: its parts grouped by their top, with each separator that shows.
+PHONE_PAGE = """() => {
+  const W = document.documentElement.clientWidth, wide = [];
+  const scrolls = e => { for (let p = e.parentElement; p; p = p.parentElement) { const o = getComputedStyle(p).overflowX; if (o === 'auto' || o === 'scroll' || o === 'hidden') return true; } return false; };
+  for (const e of document.querySelectorAll('body *')) {
+    const r = e.getBoundingClientRect();
+    if (r.width && r.right > W + 0.5 && !scrolls(e) && !(e.parentElement && e.parentElement.getBoundingClientRect().right > W + 0.5 && !scrolls(e.parentElement)))
+      wide.push((e.tagName + '.' + e.className + '#' + e.id).slice(0, 80) + ' ' + Math.round(r.right));
+  }
+  const lines = [], dangling = [];
+  for (const l of document.querySelectorAll('.summary .l1, .summary .l2')) {
+    const rows = {};
+    for (const c of l.children) {  // a part, and its separator if it is drawn (.lines clips one starting a line)
+      const r = c.getBoundingClientRect(), sep = c.querySelector('.sep'), s = sep && sep.getBoundingClientRect();
+      const shown = s && document.elementFromPoint((s.left + s.right) / 2, (s.top + s.bottom) / 2) === sep;  // drawn, not clipped
+      const text = (shown ? '\u00B7 ' : '') + [...c.childNodes].filter(n => n !== sep).map(n => n.textContent).join('').trim();
+      (rows[Math.round(r.top)] = rows[Math.round(r.top)] || []).push(text);
+    }
+    for (const t of Object.keys(rows).sort((a, b) => a - b)) {
+      const text = rows[t].join(' ').trim();
+      lines.push(text);
+      if (text.startsWith('\u00B7') || text.endsWith('\u00B7')) dangling.push(text);
+    }
+  }
+  return {width: document.documentElement.scrollWidth, wide, lines, dangling};
+}"""
+
+
 def said(locator):
     """A summary line's text as read: its parts (each a box of its own) one space apart."""
     return " ".join(locator.inner_text().split())
@@ -397,6 +426,58 @@ def main():
                 page.screenshot(path=os.path.join(shots, "sessions-open-1280.png"))
             page.locator('tr.row[data-id="alices"] button.tw').click()
             page.wait_for_selector('tr.row[data-id="alices"] + tr.detail', state="detached")
+
+        @step("PHONEPAGE: at 390 wide a finished session's page and the list with a row opened scroll no wider than the screen (a wide board scrolls inside its panel), and no summary line starts or ends with its separator")
+        def _():
+            # Every panel present: the boards (opponents, positions, endings, by hand, tables) and a drawn Cloud Compute.
+            one = "**/table/sessions/api/s/alices"
+            compute, _ = measured_run()
+
+            def waves(route):
+                body = route.fetch().json()
+                body["session"]["compute"] = compute
+                body["row"].update(tables=3, hz=127, compute={k: compute[k] for k in ("jobs", "waves", "runtime", "total", "total_bound")})
+                route.fulfill(json=body)
+
+            listed, polls = "**/table/sessions/api/list", [0]
+
+            def more(route):  # once polls[0] is set, each answer has one hand more: a list that changed
+                body = route.fetch().json()
+                for s in body["sessions"]:
+                    s["hands"] += polls[0]
+                route.fulfill(json=body)
+
+            page.route(one, waves)
+            page.route(listed, more)
+            page.set_viewport_size({"width": 390, "height": 800})
+            try:
+                for url, ready in ((base + "/table/sessions/alices", "table.board tr.you"), (base + "/table/sessions/", "tr.row")):
+                    page.goto(url)
+                    page.wait_for_selector(ready, timeout=10000)
+                    if url.endswith("/alices"):
+                        heads = page.evaluate("() => [...document.querySelectorAll('.panel h2')].map(h => h.textContent)")
+                        assert all(h in heads for h in ("Cloud Compute", "Opponents", "Your positions", "Where your hands ended",
+                                                         "Your results by hand", "Tables", "Your chips over hands")), heads
+                        assert page.locator("#compute svg").count() == 1
+                    if url.endswith("/sessions/"):
+                        page.locator('tr.row[data-id="alices"] button.tw').click()
+                        page.wait_for_selector("tr.detail .summary")
+                        # A poll that changes the list redraws it: the list's box keeps where it was scrolled to,
+                        # its focused chevron (the one just pressed) given the focus back without scrolling to it.
+                        set_to = page.evaluate("() => { const b = document.querySelector('.listwrap'); b.scrollLeft = 180; return [b.scrollLeft, b.scrollWidth, b.clientWidth, b.dataset.scroll]; }")
+                        polls[0] = 1
+                        page.wait_for_function("() => document.querySelector('tr.row[data-id=alices] td:nth-child(5)').textContent.startsWith('81')", timeout=8000)
+                        kept = page.evaluate("() => document.querySelector('.listwrap').scrollLeft")
+                        assert kept == 180, (kept, set_to)
+                    got = page.evaluate(PHONE_PAGE)
+                    assert got["width"] <= 390 and not got["wide"], (url, got)
+                    assert got["lines"] and not got["dangling"], (url, got)
+                    if shots:
+                        page.screenshot(path=os.path.join(shots, ("session" if "alices" in url else "sessions-open") + "-page-390.png"), full_page=True)
+            finally:
+                page.unroute(one, waves)
+                page.unroute(listed, more)
+                page.set_viewport_size({"width": 1280, "height": 800})
 
         @step("LATEST: only sessions with a result count, even when newer rows show a partial score")
         def _():

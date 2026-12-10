@@ -32,7 +32,14 @@
   // challenger did (hands, bb/100 and its range of one standard error, net, its place at its tables), then
   // how the cloud ran it (tables at their hands a second, jobs and waves, play's runtime, queued to done).
   // What a session still playing can't say yet (the error, the place, the total) is left out.
-  var SEP = '<span class="sep">\u00B7</span>';
+  // Each part after the first carries its separator just before it, in the gap; a part that starts a
+  // line has its separator in the gap past the line's left edge, which .lines clips: no line starts or
+  // ends with one, however the parts wrap.
+  function joined(parts) {
+    return parts.map(function (p, i) {
+      return '<span class="part">' + (i ? '<span class="sep" aria-hidden="true">\u00B7</span>' : "") + p + "</span>";
+    }).join("");
+  }
   function lines(r, small) {
     var l1 = ["<span>" + plural(r.hands, "hand", "hands") + "</span>"], c = r.compute;
     if (r.bb_per_100 != null) {
@@ -46,7 +53,7 @@
     if (c.jobs != null) l2.push("<span>" + plural(c.jobs, "job", "jobs") + " in " + plural(c.waves, "wave", "waves") + "</span>");
     if (c.runtime != null) l2.push("<span>" + dur(c.runtime) + " runtime</span>");
     if (c.total != null) l2.push("<span>" + (c.total_bound ? "\u2265 " : "") + dur(c.total) + " total</span>");
-    return '<div class="summary' + (small ? " small" : "") + '"><div class="l1">' + l1.join(SEP) + '</div><div class="l2">' + l2.join(SEP) + "</div>" +
+    return '<div class="summary' + (small ? " small" : "") + '"><div class="lines"><div class="l1">' + joined(l1) + '</div><div class="l2">' + joined(l2) + "</div></div>" +
       (small && r.opponents.length ? '<div class="l3">vs ' + esc(r.opponents.join(", ")) + "</div>" : "") + "</div>";
   }
 
@@ -83,19 +90,25 @@
       svg += '<text x="' + x(waves[w]) + '" y="' + foot + '" fill="var(--dim)" font-size="11">wave ' + w + " launched +" + dur(waves[w] - t0) + "</text>";
     });
     if (c.total != null) svg += '<text x="' + (W - 4) + '" y="' + foot + '" fill="var(--dim)" font-size="11" text-anchor="end">queue to done ' + (c.total_bound ? "\u2265 " : "") + dur(c.total) + "</text>";
-    return head + '<div class="scroll">' + svg + '</svg></div><p class="note">One row per table: faint while its machine and bots start, copper while it plays, ' +
+    return head + '<div class="scroll" data-scroll="compute">' + svg + '</svg></div><p class="note">One row per table: faint while its machine and bots start, copper while it plays, ' +
       "labelled with its hands a second over its whole play. The Hz above is the session\u2019s rate as its tables measured it.</p></div>";
   }
 
   // Put html in el unless it is already there, keeping the focus on the
-  // element with the same data-key (a redraw each poll must not lose it).
+  // element with the same data-key, and where each box that scrolls
+  // (data-scroll) was scrolled to: a redraw each poll must lose neither.
   function redraw(el, html) {
     if (el.dataset.drawn === html) return false;
-    var f = document.activeElement, key = f && el.contains(f) ? f.dataset.key : null;
+    var f = document.activeElement, key = f && el.contains(f) ? f.dataset.key : null, at = {};
+    el.querySelectorAll("[data-scroll]").forEach(function (b) { at[b.dataset.scroll] = [b.scrollLeft, b.scrollTop]; });
     el.innerHTML = html;
     el.dataset.drawn = html;
+    el.querySelectorAll("[data-scroll]").forEach(function (b) {
+      var was = at[b.dataset.scroll];
+      if (was) { b.scrollLeft = was[0]; b.scrollTop = was[1]; }
+    });
     var back = key && el.querySelector('[data-key="' + key.replace(/["\\]/g, "\\$&") + '"]');
-    if (back) back.focus();
+    if (back) back.focus({ preventScroll: true });  // where the boxes were scrolled to stands
     return true;
   }
 
@@ -202,9 +215,9 @@
       redraw(main, "<h1>Sessions</h1>" +
         '<p class="sub">Your bot\u2019s sessions at the six-seat tables, the newest first.</p>' +
         (rows.length
-          ? '<table class="list"><thead><tr><th></th><th>Started</th><th>Bot</th><th class="num">Tables</th><th class="num">Hands</th>' +
+          ? '<div class="listwrap" data-scroll="list"><table class="list"><thead><tr><th></th><th>Started</th><th>Bot</th><th class="num">Tables</th><th class="num">Hands</th>' +
             '<th class="num">bb/100</th><th class="num">Net bb</th><th></th><th>Chips</th></tr></thead><tbody>' +
-            rows.map(row).join("") + "</tbody></table>"
+            rows.map(row).join("") + "</tbody></table></div>"
           : '<p class="empty">No sessions yet.</p>'));
       return rows.some(function (s) { return playing(s); });
     }
@@ -278,7 +291,7 @@
         " s</td><td>" + esc(STOPS[r.stop_reason] || r.stop_reason) + (r.error ? ': <span class="error">' + esc(r.error) + "</span>" : "") + "</td></tr>";
     }).join("");
     return '<div class="boards">' +
-      '<div class="panel wide"><h2>Opponents</h2><table class="board"><thead><tr><th>Bot</th><th>Hands</th><th>VPIP</th><th>PFR</th>' +
+      '<div class="panel wide" data-scroll="opponents"><h2>Opponents</h2><table class="board"><thead><tr><th>Bot</th><th>Hands</th><th>VPIP</th><th>PFR</th>' +
       (cb ? "<th>C-bet</th><th>Folds to c-bet</th>" : "") + "<th>Pots with you</th><th>Your net against it</th>" + (rate ? "<th>Your bb/100 in those hands</th>" : "") + "<th>Its net</th></tr></thead><tbody>" + you + opp + "</tbody></table>" +
       '<p class="note">\u00D7N: up to N copies of it at your table at once; hands count once however many sat in. VPIP and PFR: how often a copy put chips in, and raised, before the flop by choice.' +
       (cb ? " C-bet: how often it bet the flop when it made the last raise before it and no one had bet the flop yet. Folds to c-bet: how often it folded when such a bet came to it before any raise. /N: the chances it had." : "") +
@@ -290,7 +303,7 @@
       (made ? '<div class="panel"><h2>Your results by hand</h2><table class="board"><thead><tr><th>Best hand</th><th>Hands</th><th>Net bb</th><th>bb/100</th></tr></thead><tbody>' +
         made + '</tbody></table><p class="note">By the best hand your two cards made with the board as dealt when the hand ended for you (a fold on the flop sees the flop only); the board\u2019s own cards count as yours, a pair on it included. Two pair or better takes in three of a kind, straights, flushes and up. Hands you folded before the flop are not counted here.</p></div>' : "") +
       "</div>" +
-      '<div class="panel"><h2>Tables</h2><table class="board"><thead><tr><th>Table</th><th>Hands</th><th>Net bb</th><th>Hz</th><th>Load</th>' +
+      '<div class="panel" data-scroll="tables"><h2>Tables</h2><table class="board"><thead><tr><th>Table</th><th>Hands</th><th>Net bb</th><th>Hz</th><th>Load</th>' +
       "<th>Replacements</th><th>Stopped by</th></tr></thead><tbody>" + tabs + "</tbody></table></div>";
   }
 

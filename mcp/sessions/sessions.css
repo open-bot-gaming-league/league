@@ -25,7 +25,7 @@ svg.spark { display: block; }
 
 /* One session: its tables while it plays, its report once done. */
 .back { display: inline-block; margin-bottom: 12px; }
-.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px; margin-bottom: 18px; }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px; margin-bottom: 18px; overflow-x: auto; }  /* a board wider than a phone scrolls inside its panel */
 .panel h2 { font-size: 14px; margin: 0 0 10px; color: var(--dim); font-weight: 500; text-transform: uppercase; letter-spacing: .06em; }
 svg.chart { width: 100%; height: 340px; display: block; }
 
@@ -53,7 +53,7 @@ table.board { width: 100%; border-collapse: collapse; font-variant-numeric: tabu
 table.board th { text-align: right; font-weight: 500; color: var(--dim); font-size: 12px; padding: 6px 10px; border-bottom: 1px solid var(--line); }
 table.board td { text-align: right; padding: 6px 10px; border-bottom: 1px solid var(--line); }
 table.board th:first-child, table.board td:first-child { text-align: left; }
-.boards { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 18px; }
+.boards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr)); gap: 18px; }  /* one column on a phone */
 .note { color: var(--dim); font-size: 12px; margin: 8px 0 0; }
 details.panel summary { cursor: pointer; color: var(--dim); text-transform: uppercase; letter-spacing: .06em; font-size: 14px; }
 .chip.failed { color: var(--loss); border-color: #5a2c2c; }
@@ -66,12 +66,15 @@ details.panel summary { cursor: pointer; color: var(--dim); text-transform: uppe
 .summary .l1 { font-size: 28px; font-weight: 700; }
 .summary .l2 { font-size: 18px; font-weight: 600; color: var(--dim); margin-top: 8px; }
 .summary .l3 { font-size: 13px; color: var(--dim); margin-top: 6px; }
-.summary .sep { color: var(--line); margin: 0 12px; font-weight: 400; }
+.summary .lines { overflow: hidden; }  /* clips the separator of a part that starts a line (joined() in sessions.js) */
+.summary .l1, .summary .l2 { --gap: 28px; margin-left: calc(-1 * var(--gap)); }
+.summary .part { margin-left: var(--gap); position: relative; }
+.summary .sep { position: absolute; left: calc(-1 * var(--gap)); width: var(--gap); text-align: center; color: var(--line); font-weight: 400; }
 .summary .se, .summary .range { font-weight: 500; opacity: .85; }
 .summary .place { color: var(--copper); border: 1px solid var(--copper); border-radius: 8px; padding: 0 10px; }
 .summary.small { padding: 8px 12px; margin: 2px 0 4px; }
-.summary.small .l1 { font-size: 17px; } .summary.small .l2 { font-size: 13px; margin-top: 3px; } .summary.small .sep { margin: 0 8px; }
-@media (max-width: 640px) { .summary .l1 { font-size: 20px; } .summary .l2 { font-size: 14px; } .summary .sep { margin: 0 7px; } }
+.summary.small .l1 { font-size: 17px; } .summary.small .l2 { font-size: 13px; margin-top: 3px; } .summary.small .l1, .summary.small .l2 { --gap: 18px; }
+@media (max-width: 640px) { .summary .l1 { font-size: 20px; } .summary .l2 { font-size: 14px; } .summary .l1, .summary .l2 { --gap: 16px; } }
 table.list td.tw { width: 28px; padding-right: 0; }
 button.tw { background: none; border: 1px solid var(--line); border-radius: 5px; color: var(--dim); cursor: pointer; width: 24px; height: 22px; padding: 0; line-height: 1; }
 button.tw svg { display: block; margin: auto; transition: transform .15s; } button.tw[aria-expanded=true] svg { transform: rotate(90deg); }
@@ -80,3 +83,4 @@ table.list tr.row.open td { border-bottom: none; }
 /* Cloud Compute: a row a table, its task starting faint, its bots loading in the rim, its play in copper. */
 svg.compute { width: 100%; min-width: 640px; display: block; }
 #compute .scroll { overflow-x: auto; }  /* narrower than 640 px it scrolls: its labels stay readable */
+.listwrap { overflow-x: auto; }  /* the list's columns scroll inside it on a phone */
