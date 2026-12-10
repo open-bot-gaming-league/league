@@ -108,7 +108,7 @@ def header_keeps_focus(page):
     returns the data-key focused after each redraw."""
     return page.evaluate("""() => {
   const h = document.querySelector('header.league-header');
-  const list = net => ({sessions: [{id: 'focus-check', state: 'done', started: new Date().toISOString(), hands: 100, net_bb: net, hz: 0, progress: 1}]});
+  const list = net => ({sessions: [], recent: {hands: 100, net_bb: net, latest: {id: 'focus-check', net_bb: net}, partial: false}});
   const send = net => dispatchEvent(new CustomEvent('obgl:sessions', {detail: list(net)}));
   const got = [];
   send(5);
@@ -532,19 +532,69 @@ def main():
                 page.unroute(listed, more)
                 page.set_viewport_size({"width": 1280, "height": 800})
 
-        @step("LATEST: only sessions with a result count, even when newer rows show a partial score")
+        @step("LOADMORE: the list comes 25 rows at a time; Load more adds the next page below without moving the page or the focus, and a session started meanwhile is added at the top without dropping a row")
+        def _():
+            listed, state = "**/table/sessions/api/list*", {"new": False}
+
+            def pages(route):
+                body = route.fetch(url=route.request.url.split("?")[0]).json()  # the real first page: its one row
+                real = body["sessions"][0]
+                every = ([{**real, "id": "brand-new", "started": "2099-01-01T00:00:00+00:00"}] if state["new"] else []) + \
+                    [{**real, "id": f"s{k:02d}", "started": f"2026-11-{30 - k // 24:02d}T{23 - k % 24:02d}:00:00+00:00"} for k in range(55)]
+                after = route.request.url.partition("after=")[2]
+                at = 0 if not after else next(i for i, r in enumerate(every) if r["id"] == after) + 1
+                page_rows = every[at:at + 25]
+                body.update(sessions=page_rows, next=page_rows[-1]["id"] if at + 25 < len(every) else None)
+                if after:
+                    body.pop("recent", None)
+                route.fulfill(json=body)
+
+            page.route(listed, pages)
+            try:
+                page.goto(base + "/table/sessions/")
+                page.wait_for_selector("button.more")
+                count = lambda: page.locator("tr.row").count()  # noqa: E731
+                assert count() == 25
+                page.evaluate("() => window.scrollTo(0, document.documentElement.scrollHeight)")
+                more = page.locator("button.more")
+                more.focus()
+                at = page.evaluate("() => window.scrollY")
+                more.press("Enter")
+                page.wait_for_function("() => document.querySelectorAll('tr.row').length === 50")
+                kept = page.evaluate("() => [window.scrollY, document.activeElement.dataset.key]")
+                assert kept == [at, "more"], (kept, at)
+                state["new"] = True  # the next poll's first page starts with a new session
+                page.wait_for_function("() => document.querySelectorAll('tr.row').length === 51", timeout=8000)
+                ids = page.evaluate("() => [...document.querySelectorAll('tr.row')].map(r => r.dataset.id)")
+                assert ids[0] == "brand-new" and ids[1:] == [f"s{k:02d}" for k in range(50)], ids
+                page.locator("button.more").click()
+                page.wait_for_function("() => document.querySelectorAll('tr.row').length === 56")
+                assert page.locator("button.more").count() == 0  # the last page: no Load more
+                page.set_viewport_size({"width": 390, "height": 800})
+                width = page.evaluate("() => document.documentElement.scrollWidth")
+                assert width <= 390, width
+                if shots:
+                    page.screenshot(path=os.path.join(shots, "sessions-more-390.png"))
+                page.set_viewport_size({"width": 1280, "height": 800})
+            finally:
+                page.unroute(listed, pages)
+
+        @step("LATEST: the header's 7-day bb/100 and latest session are the list's recent (the server's), not its rows'")
         def _():
             got = page.evaluate("""() => {
-  const row = (id, state) => ({id, state, started: new Date().toISOString(), hands: 80, net_bb: 6, hz: 1, progress: 0});
-  const send = sessions => dispatchEvent(new CustomEvent('obgl:sessions', {detail: {sessions}}));
-  const latest = () => document.querySelector('#league-latest');
-  const noResult = [row('still-playing', 'running'), row('gave-up', 'failed'), row('not-published', 'unpublished')];
-  send([...noResult, row('with-result', 'done')]);
-  const href = latest().querySelector('a')?.getAttribute('href');
-  send(noResult);
-  return [href, latest().textContent];
+  const send = detail => dispatchEvent(new CustomEvent('obgl:sessions', {detail}));
+  const latest = () => document.querySelector('#league-latest'), week = () => document.querySelector('.lg-stat .lg-v').textContent;
+  const row = {id: 'on-the-page', state: 'done', started: new Date().toISOString(), hands: 80, net_bb: 6};
+  send({sessions: [row], recent: {hands: 400, net_bb: -20, latest: {id: 'with-result', net_bb: 3}, partial: false}});
+  const one = [latest().querySelector('a')?.getAttribute('href'), week()];
+  send({sessions: [row], recent: {hands: 0, net_bb: 0, latest: null, partial: false}});
+  const two = [latest().textContent, week()];
+  send({sessions: [row], recent: {hands: 400, net_bb: -20, latest: null, partial: true}});
+  const mark = document.querySelector('.lg-partial');
+  return [...one, ...two, week(), mark && mark.title];
 }""")
-            assert got == ["/table/sessions/with-result", "\u2014"], got
+            assert got == ["/table/sessions/with-result", "\u22125.0", "\u2014", "\u2014", "\u22125.0*", "from your newest 200 sessions only"], got
+            assert "\u22125.0" == got[1] and not got[1].endswith("*")  # no mark when every session was read
 
         def opponents_board(change):
             """The opponents board drawn from the session's stats as change() leaves them."""

@@ -12,7 +12,11 @@ An account's sessions are those whose plan names it as owner.
     GET /table/sessions/                    the list (sign-in first if needed)
     GET /table/sessions/<id>                one session: live while it plays, then its report
     GET /table/sessions/static/<file>       the pages' files
-    GET /table/sessions/api/list            {sessions: [row, ...] newest first}
+    GET /table/sessions/api/list[?after=C]  {sessions: [row, ...], next, recent?}: a page of PAGE rows, newest
+                                            first; next: the cursor for the page after it (null: none),
+                                            C an opaque cursor a page gave; a session started meanwhile
+                                            moves no row between pages. The first page (no after) also has
+                                            recent, the league header's numbers (recent())
     POST /table/sessions/api/new            {bot, version?} -> {session, state, tables, url}: start a
                                             session for one of the account's bots (session_start.py),
                                             where sessions are queued here; 400 for one refused,
@@ -26,8 +30,12 @@ An account's sessions are those whose plan names it as owner.
 
 from __future__ import annotations
 
+import base64
+import binascii
+import datetime
 import inspect
 import logging
+import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
@@ -44,15 +52,19 @@ from account_web import _PAGE_HEADERS, BROWSER, TABLE_PATH, AccountWeb, ApiError
 SESSIONS_PATH = TABLE_PATH + "/sessions"
 STATIC = Path(__file__).parent / "sessions"
 FILES = ("sessions.js", "sessions.css")
+PAGE = 25  # rows a page of the list
+RECENT_S = 7 * 86400  # the header's numbers cover the sessions started this long ago or since
+RECENT_READ = 200  # the most rows read for them: past it they say so (partial)
 
 log = logging.getLogger("obgl.session_web")
 
 
 class SessionWeb:
-    def __init__(self, web: AccountWeb, sessions: SessionStore, starter: SessionStarter | None = None) -> None:
+    def __init__(self, web: AccountWeb, sessions: SessionStore, starter: SessionStarter | None = None,
+                 clock: Callable[[], float] = time.time) -> None:
         """starter: where a session is started (session_start.py); None:
         sessions are only read here, and api/new is not served."""
-        self.web, self.dir, self.starter = web, sessions, starter
+        self.web, self.dir, self.starter, self.clock = web, sessions, starter, clock
 
     def _page(self, name: str) -> Callable[[Request], Awaitable[Response]]:
         async def page(request: Request) -> Response:
@@ -75,9 +87,58 @@ class SessionWeb:
         s = self.dir.session(session_id)
         return s is not None and s["plan"].get("owner") == account
 
-    def list(self, account: str, _request: Request) -> dict:
-        rows = [self.dir.summary(i) for i in self.dir.owned(account) if self._mine(account, i)]
-        return {"sessions": [r for r in rows if r is not None]}
+    def _row(self, account: str, session_id: str) -> dict | None:
+        """The session's row in the list, if it is the account's: one read."""
+        got = self.dir.read(session_id)
+        return got[1] if got is not None and got[0]["plan"].get("owner") == account else None
+
+    def list(self, account: str, request: Request) -> dict:
+        """A page of the account's sessions, newest first: PAGE rows after
+        the cursor given (after), or the newest. The cursor names the last
+        session a page read, so sessions started since come before it and
+        move nothing after it. Only the page's rows are read."""
+        ids = self.dir.owned(account)
+        at = 0
+        if "after" in request.query_params:
+            # No signature: a cursor is valid if it is canonical and names a session of this account's
+            # whose record is still there; the account's own list and each row's owner check (_row) are
+            # what keep another account's sessions out, as they are for every page.
+            last = _uncursor(request.query_params["after"])
+            if last not in ids or self._row(account, last) is None:
+                raise ApiError(400, "that page of your sessions is gone: load the list again")
+            at = ids.index(last) + 1
+        rows = []
+        while at < len(ids) and len(rows) < PAGE:
+            row = self._row(account, ids[at])
+            at += 1
+            if row is not None:
+                rows.append(row)
+        out = {"sessions": rows, "next": _cursor(ids[at - 1]) if at < len(ids) else None}
+        if "after" not in request.query_params:
+            out["recent"] = self.recent(account, ids, rows)
+        return out
+
+    def recent(self, account: str, ids: list[str], read: list[dict]) -> dict:
+        """The league header's numbers: the hands and net of the sessions
+        done that started in the last RECENT_S seconds, and the latest done
+        session (id, net_bb; None if none), over the newest RECENT_READ
+        sessions (those the page read, read is, not read again). Each is
+        judged by its own start, with no stop at the first older one: the
+        list's order is the order sessions were queued in, which near the
+        week's edge need not be their start times' order. partial: there
+        are more sessions than were read, so the numbers may be short of
+        the whole, and a latest not found among them is None."""
+        since, kept = self.clock() - RECENT_S, {r["id"]: r for r in read}
+        hands, net, latest = 0, 0.0, None
+        for sid in ids[:RECENT_READ]:
+            row = kept[sid] if sid in kept else self._row(account, sid)
+            if row is None or row["state"] != "done":
+                continue
+            if datetime.datetime.fromisoformat(row["started"]).timestamp() >= since:
+                hands, net = hands + row["hands"], net + row["net_bb"]
+            if latest is None:
+                latest = {"id": row["id"], "net_bb": row["net_bb"]}
+        return {"hands": hands, "net_bb": net, "latest": latest, "partial": len(ids) > RECENT_READ}
 
     def one(self, account: str, request: Request) -> dict:
         sid = request.path_params["id"]
@@ -167,3 +228,20 @@ def register_session_routes(server, sessions: SessionWeb) -> None:
     for path in (SESSIONS_PATH, SESSIONS_PATH + "/"):
         server.custom_route(path, methods=["GET"])(sessions._page("index.html"))
     server.custom_route(SESSIONS_PATH + "/{id}", methods=["GET"])(sessions._page("session.html"))
+
+
+def _cursor(session_id: str) -> str:
+    """A page's cursor: the last session it read, opaque to the page."""
+    return base64.urlsafe_b64encode(session_id.encode()).decode().rstrip("=")
+
+
+def _uncursor(cursor: str) -> str:
+    """The session a cursor names; 400 for one _cursor would not have made
+    (any other character, padding, or a spelling that decodes the same)."""
+    try:
+        sid = base64.b64decode(cursor + "=" * (-len(cursor) % 4), altchars=b"-_", validate=True).decode()
+    except (binascii.Error, UnicodeDecodeError, ValueError):
+        sid = None
+    if sid is None or _cursor(sid) != cursor:
+        raise ApiError(400, "that is not a cursor a page of your sessions gave")
+    return sid

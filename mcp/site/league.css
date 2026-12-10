@@ -75,3 +75,4 @@ body.lg-page table { border-collapse: collapse; }
 body.lg-page th, body.lg-page td { border: 1px solid #2a333e; padding: .3rem .6rem; }
 body.lg-page hr { border: 0; border-top: 1px solid #2a333e; }
 body.lg-page .small { font-size: .875rem; color: #8b96a3; }
+.lg-partial { color: var(--dim, #8b949e); margin-left: 1px; cursor: help; }  /* the 7-day figure is from the newest sessions only (recent.partial) */

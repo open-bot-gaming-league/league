@@ -406,7 +406,8 @@ async def test_the_session_pages_see_a_signed_in_coach(start_site):
             for path in ("/table/sessions/", "/table/sessions/some-session"):
                 r = await alice.get(path)
                 assert r.status_code == 200 and r.headers["content-type"].startswith("text/html"), (path, r.status_code)
-            assert (await alice.get("/table/sessions/api/list")).json() == {"sessions": []}
+            assert (await alice.get("/table/sessions/api/list")).json() == \
+                {"sessions": [], "next": None, "recent": {"hands": 0, "net_bb": 0.0, "latest": None, "partial": False}}
         async with httpx2.AsyncClient(base_url=site.base, timeout=10) as anon:
             r = await anon.get("/table/sessions/")
             assert r.status_code == 303 and r.headers["location"].startswith("/table/signin?")

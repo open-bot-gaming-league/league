@@ -7,6 +7,7 @@ sign-in.
 
 import asyncio
 import gzip
+import datetime
 import json
 import os
 import shutil
@@ -88,6 +89,7 @@ async def test_an_account_sees_its_own_sessions(sessions_site):
         assert page.status_code == 200 and 'data-page="session"' in page.text
         listed = (await alice.get("/table/sessions/api/list")).json()
         assert [s["id"] for s in listed["sessions"]] == ["alices"]
+        assert listed["next"] is None and listed["recent"]["latest"] == {"id": "alices", "net_bb": listed["sessions"][0]["net_bb"]}
         assert "league" not in listed  # who is signed in is the league header's (/table/site/api/header)
         assert (await alice.get("/table/site/api/header")).json()["nav"]["sessions"] is True
         result = json.loads((FIXTURE / "result.json").read_text())
@@ -244,3 +246,162 @@ def test_a_sessions_page_reads_it_once_for_its_view_and_its_row():
     with pytest.raises(Exception) as e:
         web.one("github:2", SimpleNamespace(path_params={"id": "x"}))
     assert getattr(e.value, "status", None) == 404
+
+
+class _Sessions:
+    """A store of n sessions, newest first, an hour apart from now (the
+    newest at now), each read counted: id s<k>, k from n-1 (the newest) to 0;
+    every third is Bob's, every fifth not done."""
+
+    def __init__(self, n, now):
+        self.now, self.reads, self.ids = now, [], [f"s{k}" for k in reversed(range(n))]
+
+    def started(self, sid):
+        return self.now - 3600 * self.ids.index(sid)
+
+    def owned(self, account):
+        return list(self.ids)  # as a store's list may hold ids whose read says another owner
+
+    def read(self, sid):
+        self.reads.append(sid)
+        k = int(sid[1:])
+        iso = datetime.datetime.fromtimestamp(self.started(sid), datetime.UTC).isoformat()
+        row = {"id": sid, "started": iso, "state": "running" if k % 5 == 0 else "done", "hands": 100, "net_bb": float(k)}
+        return {"plan": {"owner": "bob" if k % 3 == 0 else "alice"}}, row
+
+
+def _page(web, after=None):
+    from types import SimpleNamespace
+    return web.list("alice", SimpleNamespace(query_params={} if after is None else {"after": after}))
+
+
+def test_the_list_comes_a_page_at_a_time_and_a_new_session_moves_no_row_between_pages():
+    """PAGE rows a page, newest first, the account's only; next is the
+    cursor for the rest (None on the last page); a page reads only its own
+    rows (and the first, the week's); a session started after a page was
+    read comes before it and leaves the next page as it was."""
+    import session_web
+    from session_web import PAGE, SessionWeb
+    now = 1_800_000_000.0
+    store = _Sessions(200, now)
+    web = SessionWeb(None, store, clock=lambda: now)
+    first = _page(web)
+    mine = [i for i in store.ids if int(i[1:]) % 3]
+    assert [r["id"] for r in first["sessions"]] == mine[:PAGE] and first["next"]
+    store.reads.clear()
+    second = _page(web, first["next"])
+    assert [r["id"] for r in second["sessions"]] == mine[PAGE:2 * PAGE] and "recent" not in second
+    assert len(store.reads) == 1 + store.ids.index(mine[2 * PAGE - 1]) - store.ids.index(mine[PAGE - 1])  # the cursor's, its rows
+    store.ids.insert(0, "s1000")  # started meanwhile: Alice's
+    again = _page(web, first["next"])
+    assert [r["id"] for r in again["sessions"]] == [r["id"] for r in second["sessions"]] and again["next"] == second["next"]
+    rows, after = [], None
+    while True:
+        p = _page(web, after)
+        rows += [r["id"] for r in p["sessions"]]
+        if p["next"] is None:
+            break
+        after = p["next"]
+    assert rows == [i for i in store.ids if int(i[1:]) % 3] and len(rows) == len(set(rows))
+    good = first["next"]
+    for bad in ("!!", good[:-2] + "zz", good + "=", good + "==", " " + good, good.replace("-", "+").replace("_", "/") + "+",
+                good + "\n", good[:-1] + chr(ord(good[-1]) + 1)):
+        with pytest.raises(Exception) as e:
+            _page(web, bad)
+        assert getattr(e.value, "status", None) == 400, bad
+    real = store.read
+    store.read = lambda sid: None if sid == mine[PAGE - 1] else real(sid)  # its record gone, its id still listed
+    with pytest.raises(Exception) as e:
+        _page(web, first["next"])
+    assert getattr(e.value, "status", None) == 400
+    store.read = real
+    store.ids.remove(mine[PAGE - 1])  # its id gone too
+    with pytest.raises(Exception) as e:
+        _page(web, first["next"])
+    assert getattr(e.value, "status", None) == 400
+    bob = next(i for i in store.ids if int(i[1:]) % 3 == 0)  # a canonical cursor naming another owner's session
+    with pytest.raises(Exception) as e:
+        _page(web, session_web._cursor(bob))
+    assert getattr(e.value, "status", None) == 400
+
+
+def test_the_first_page_has_the_headers_numbers_over_the_whole_week():
+    """recent: the done sessions started in the last 7 days, all of them
+    (more than a page's), and the latest done session; read no further
+    back than the week once a done one is seen, at most RECENT_READ."""
+    import session_web
+    from session_web import SessionWeb
+    now = 1_800_000_000.0
+    store = _Sessions(400, now)  # an hour apart: 168 in the week
+    web = SessionWeb(None, store, clock=lambda: now)
+    week = [i for i in store.ids if store.started(i) >= now - 7 * 86400]
+    want = [i for i in week if int(i[1:]) % 3 and int(i[1:]) % 5]
+    got = _page(web)["recent"]
+    assert got["hands"] == 100 * len(want) and got["net_bb"] == sum(float(i[1:]) for i in want)
+    assert got["latest"] == {"id": want[0], "net_bb": float(want[0][1:])}
+    assert len(set(store.reads)) == session_web.RECENT_READ and got["partial"]  # 400 sessions: the newest 200 read
+    small = _Sessions(150, now)
+    assert _page(SessionWeb(None, small, clock=lambda: now))["recent"]["partial"] is False  # all of them read
+    # Nothing done yet in the week: the latest is the newest done one before it.
+    old = _Sessions(30, now)
+    web = SessionWeb(None, old, clock=lambda: now + 30 * 86400)
+    got = _page(web)["recent"]
+    assert got["hands"] == 0 and got["latest"]["id"] == next(i for i in old.ids if int(i[1:]) % 3 and int(i[1:]) % 5)
+
+
+def test_recent_is_what_the_whole_list_gave_the_header_and_the_cap_shows_no_wrong_latest():
+    """recent matches what the header computed from the whole list before
+    pages (done sessions started in the last 7 days; the first done one),
+    with far more than a page in the week. When RECENT_READ stops the walk
+    before any done session, latest is None (the header shows a dash), not
+    an older one, and partial says so."""
+    import session_web
+    from session_web import PAGE, SessionWeb
+    now = 1_800_000_000.0
+    store = _Sessions(session_web.RECENT_READ, now)  # every one read: the old client's whole list
+    web = SessionWeb(None, store, clock=lambda: now)
+    rows = [r for r in (store.read(i)[1] for i in store.ids) if int(r["id"][1:]) % 3]  # the whole list, Alice's
+    week = [r for r in rows if r["state"] == "done" and datetime.datetime.fromisoformat(r["started"]).timestamp() >= now - 7 * 86400]
+    assert len(week) > PAGE
+    old = {"hands": sum(r["hands"] for r in week), "net_bb": sum(r["net_bb"] for r in week),
+           "latest": next(({"id": r["id"], "net_bb": r["net_bb"]} for r in rows if r["state"] == "done"), None)}
+    got = _page(web)["recent"]
+    assert {k: got[k] for k in old} == old and got["partial"] is False
+
+    class NotDoneFirst(_Sessions):  # the newest sessions all still playing
+        def read(self, sid):
+            owner, row = super().read(sid)
+            return owner, {**row, "state": "running"} if self.ids.index(sid) < 10 else row
+
+    store = NotDoneFirst(40, now)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(session_web, "RECENT_READ", 10)
+        got = SessionWeb(None, store, clock=lambda: now).list("alice", __import__("types").SimpleNamespace(query_params={}))["recent"]
+    assert got == {"hands": 0, "net_bb": 0, "latest": None, "partial": True}
+
+
+def test_recent_counts_a_session_of_the_week_listed_after_an_older_one():
+    """The list is in the order sessions were queued, which near the week's
+    edge need not be their start times': one started inside the week but
+    listed after one started just outside it still counts."""
+    from session_web import SessionWeb
+    now = 1_800_000_000.0
+    edge = now - 7 * 86400
+
+    class Inverted(_Sessions):
+        def started(self, sid):
+            return {"s4": edge + 5, "s2": edge - 5, "s1": edge + 1}.get(sid, super().started(sid))
+
+    store = Inverted(5, now)  # newest first: s4 (playing? no: 4 % 5), s3 (Bob's), s2 (just before), s1 (just inside), s0
+    got = _page(SessionWeb(None, store, clock=lambda: now))["recent"]
+    assert got["hands"] == 200 and got["net_bb"] == 4.0 + 1.0 and got["partial"] is False
+
+
+def test_the_headers_mark_names_the_servers_cap():
+    """The header's mark for partial numbers says how many sessions they
+    are from: the same number as RECENT_READ."""
+    import re
+
+    import session_web
+    js = (Path(__file__).parent / "site" / "league.js").read_text()
+    assert int(re.search(r"var READ = (\d+);", js).group(1)) == session_web.RECENT_READ

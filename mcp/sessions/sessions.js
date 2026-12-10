@@ -209,24 +209,44 @@
       (open ? '<tr class="detail"><td colspan="9">' + lines(s, true) + "</td></tr>" : "");
   }
 
+  // The list: every row its polled first page or Load more has brought, each once, the latest read of it
+  // kept. A poll's first page can start with sessions started since and so end higher up the list; the rows
+  // it no longer holds stay, so no row drops out between the first page and those Load more brought.
   function listPage() {
     var main = document.getElementById("content");
-    function draw(list) {
-      header(list);
-      var rows = list.sessions.slice().sort(function (a, b) { return playing(b) - playing(a); });
+    var known = {}, first = null, more = false, next = null, loading = false, failed = "";
+    function keep(rows) { rows.forEach(function (s) { known[s.id] = s; }); }
+    function draw() {
+      var rows = Object.keys(known).map(function (k) { return known[k]; });
+      rows.sort(function (a, b) { return playing(b) - playing(a) || (a.started < b.started) - (a.started > b.started); });
       redraw(main, "<h1>Sessions</h1>" +
         '<p class="sub">Your bot\u2019s sessions at the six-seat tables, the newest first.</p>' +
         (rows.length
           ? '<div class="listwrap" data-scroll="list"><table class="list"><thead><tr><th></th><th>Started</th><th>Bot</th><th class="num">Tables</th><th class="num">Hands</th>' +
             '<th class="num">bb/100</th><th class="num">Net bb</th><th></th><th>Chips</th></tr></thead><tbody>' +
-            rows.map(row).join("") + "</tbody></table></div>"
+            rows.map(row).join("") + "</tbody></table></div>" +
+            (next ? '<p class="more"><button type="button" class="more" data-key="more"' + (loading ? ' aria-disabled="true"' : "") + ">" +
+              (loading ? "Loading\u2026" : "Load more") + "</button></p>" : "") +
+            (failed ? '<p class="error">' + esc(failed) + "</p>" : "")
           : '<p class="empty">No sessions yet.</p>'));
       return rows.some(function (s) { return playing(s); });
     }
-    var last = null;
-    relist = function () { if (last) draw(last); };
+    relist = function () { if (first) draw(); };
+    main.addEventListener("click", function (e) {
+      if (!e.target.closest("button.more") || loading) return;
+      loading = true; failed = ""; draw();
+      get("/list?after=" + encodeURIComponent(next)).then(function (page) {
+        keep(page.sessions); more = true; next = page.next;
+      }, function (err) { failed = err.message; }).then(function () { loading = false; draw(); });
+    });
     function tick() {
-      get("/list").then(function (list) { last = list; return draw(list); }).then(function (live) { setTimeout(tick, live ? POLL_MS : IDLE_MS); },
+      get("/list").then(function (page) {
+        header(page);
+        first = page;
+        keep(page.sessions);
+        if (!more) next = page.next;  // past the first page, Load more goes on from the last row it brought
+        return draw();
+      }).then(function (live) { setTimeout(tick, live ? POLL_MS : IDLE_MS); },
         function (e) { redraw(main, '<p class="error">' + esc(e.message) + "</p>"); });
     }
     tick();

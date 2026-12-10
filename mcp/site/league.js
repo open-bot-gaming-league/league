@@ -10,7 +10,7 @@
 // shows: the league's mark, the nav (Sessions when the league has session
 // pages, the six-seat table when it has one, the heads-up table, and Your
 // bots when signed in, but not at a phone's width), the
-// account's last 7 days and latest session (from the session list), who is
+// account's last 7 days and latest session (the session list's recent), who is
 // signed in, Feedback, and Sign out; signed out, the nav, Feedback and Sign
 // in. The script tag's data-here names the page it is on.
 // Feedback opens a box under the header: what is typed there is sent, with
@@ -23,6 +23,7 @@
   "use strict";
   var SITE = "/table/site/api/header";
   var LIST = "/table/sessions/api/list";
+  var READ = 200;  // the sessions the list reads for the stats (session_web.RECENT_READ): past it, recent.partial
   var SESSIONS = "/table/sessions";
   var REFRESH_MS = 60000;  // the stats, while the page is open (a session page sends its own list as it polls)
   var here = (document.currentScript && document.currentScript.dataset.here) || "";
@@ -44,17 +45,15 @@
       ">" + label + "</a>";
   }
 
-  // The 7-day bb/100 and the latest session, from the account's session list.
-  function stats(rows) {
-    var week = Date.now() - 7 * 86400e3;
-    var recent = rows.filter(function (s) { return s.state === "done" && Date.parse(s.started) >= week; });
-    var hands = recent.reduce(function (a, s) { return a + s.hands; }, 0);
-    var net = recent.reduce(function (a, s) { return a + s.net_bb; }, 0);
-    var last = rows.find(function (s) { return s.state === "done"; });
+  // The 7-day bb/100 and the latest session: the session list's first page's recent (the server's sums
+  // over every session of the week, not only the page's rows).
+  function stats(recent) {
+    var last = recent.latest;
     var latest = last ? '<a data-key="latest" class="' + cls(last.net_bb) + '" href="' + SESSIONS + "/" + encodeURIComponent(last.id) + '">' +
       signed(last.net_bb) + " bb</a>" : "\u2014";
     return '<div class="lg-stat"><span class="lg-k">7-day bb/100</span><span class="lg-v">' +
-      (hands ? '<span class="' + cls(net) + '">' + signed(net / hands * 100, 1) + "</span>" : "\u2014") + "</span></div>" +
+      (recent.hands ? '<span class="' + cls(recent.net_bb) + '">' + signed(recent.net_bb / recent.hands * 100, 1) + "</span>" : "\u2014") +
+      (recent.partial ? '<span class="lg-partial" title="from your newest ' + READ + ' sessions only">*</span>' : "") + "</span></div>" +
       '<div class="lg-stat"><span class="lg-k">Latest session</span><span class="lg-v" id="league-latest">' + latest + "</span></div>";
   }
 
@@ -94,7 +93,7 @@
       (nav.ring ? link("ring", "/table/ring/", 'Six-seat<span class="lg-long"> table</span>') : "") +
       link("hu", "/table/", 'Heads-up<span class="lg-long"> table</span>') +
       (site ? link("bots", "/table/bots/", "Your bots", true) : "") + "</nav>");
-    put("stats", list ? stats(list.sessions) : "");
+    put("stats", list && list.recent ? stats(list.recent) : "");
     // The account's compute credits, where sessions are queued here: what a session costs comes out of it.
     put("credits", site && site.credits != null ? '<div class="lg-stat lg-credits" title="Your compute credits"><span class="lg-k">Credits</span>' +
       '<span class="lg-v" id="league-credits">' + num(site.credits) + "</span></div>" : "");
