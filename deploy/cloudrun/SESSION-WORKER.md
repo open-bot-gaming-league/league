@@ -38,7 +38,7 @@ restarts.
    - a dead-letter topic with max delivery attempts ~20. A result held for its tables' logs is answered 503 and redelivered until they are complete.
    - **A second push subscription** `sessions-plan-dead` on the plans' dead-letter topic (the session runner's plan subscription dead-letters a plan it gave up on): push endpoint `https://<worker url>/dead`, same push account. The worker marks that session failed and files what it played as partial boards.
 
-4. **The sweep** is called by hand, not on a schedule: `POST https://<worker url>/sweep`, no body, with an OIDC token for an account holding `roles/run.invoker` on this service. It answers 200 with `{"restarted": n, "given_up": n, "closed": n, "finished": n}`; a 500 may leave partial progress (sessions handled before the failure stay handled), and the next call sweeps the current state.
+4. **The sweep** is run by hand only, not on a schedule. Call `POST https://<worker url>/sweep` with no body and an OIDC token for an account holding `roles/run.invoker` on this service. It answers 200 with `{"restarted": n, "given_up": n, "closed": n, "finished": n}`; a 500 may leave partial progress (sessions handled before the failure stay handled), and the next call sweeps the current state.
 
    Look first: `POST https://<worker url>/sweep?dry_run=1` does nothing and answers what a sweep would do now, `{"dry_run": true, "sessions": [{"session", "action", "quiet_s", "restarts"}, ...]}`, action `close` (done, failed or gone), `restart` (nothing filed for 10 minutes) or `give_up` (still nothing after 3 restarts). For example:
 
@@ -132,7 +132,7 @@ They need:
    `roles/storage.objectCreator` on the run bucket, and, on each class's
    job, `run.jobs.runWithOverrides` and `run.executions.get`.
 4. **The sweep** (`POST /sweep`, as above) takes a step for each open
-   session each time it runs, so call it every minute or two: a session
+   session when called by hand. A session
    whose tables never send anything is stopped by it, and one whose last
    wave ended with tables not complete is closed by it once their last
    messages could have arrived (`session_open.DELIVERY_GRACE`).
