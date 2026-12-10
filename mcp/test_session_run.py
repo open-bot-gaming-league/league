@@ -148,7 +148,9 @@ def test_a_stop_writes_the_marker_once_and_cancels_nothing():
     waves.done[waves.runs[0]["name"]] = iso(clock.t - 2)
     clock.t += 6
     asyncio.run(r.step(SID))
-    assert progress(store)["launches"][0]["ended"] == pytest.approx(clock.t - 8)
+    # Times are epoch seconds: pytest.approx compares them absolutely (abs=), as its
+    # relative default allows ~1 s at the fake clock and ~30 min at a real epoch.
+    assert progress(store)["launches"][0]["ended"] == pytest.approx(clock.t - 8, abs=1e-3)
 
 
 def test_a_wave_with_no_word_ends_only_past_its_deadline():
@@ -206,7 +208,7 @@ def test_a_known_wave_ends_on_its_completion_not_its_deadline():
     waves.done[waves.runs[0]["name"]] = iso(clock.t - 1)
     clock.t += 6
     asyncio.run(r.step(SID, force=True))
-    assert progress(store)["launches"][0]["ended"] == pytest.approx(clock.t - 7)
+    assert progress(store)["launches"][0]["ended"] == pytest.approx(clock.t - 7, abs=1e-3)
 
 
 def test_a_known_wave_read_and_not_complete_has_not_ended_however_late():
@@ -526,7 +528,7 @@ def test_the_step_files_the_first_hand_and_the_spend():
     report(store, clock, [0], hands=10, hz=50.0, first_hand=clock.t - 5)
     asyncio.run(r.step(SID))
     p = progress(store)
-    assert p["first_hand"] == pytest.approx(clock.t - 5) and p["spent"] > 0
+    assert p["first_hand"] == pytest.approx(clock.t - 5, abs=1e-3) and p["spent"] > 0
 
 
 def test_the_trace_says_each_steps_decision_and_numbers_the_waves(caplog):
