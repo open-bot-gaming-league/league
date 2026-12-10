@@ -93,7 +93,11 @@ log = logging.getLogger("obgl.sessions")
 STEP_EVERY = 5.0  # seconds between a session's steps
 DEADLINE_MARGIN = 60.0  # a task's timeout past its deadline: a hand in play, a late task's fetch
 RESERVE = 2.0  # budgets the waves' deadlines may hold together, if the worker stops stepping
-PREDICTED_RATE = 50.0  # hands a second a table is predicted to play before one is measured
+# Hands a second a table is predicted to play before one is measured:
+# the beginner five and Perch played 44.7 a table, pooled over 11 tables
+# in 4 measured sessions (each table's whole-run rate 36.5-50.3).
+PREDICTED_RATE = 45.0
+RATE_AFTER = 5.0  # seconds of a table's play before its rate counts
 CLASSES = {c.name: c for c in ss.CLASSES}
 
 
@@ -255,6 +259,24 @@ def trace(p: dict, entry: dict) -> dict | None:
     return entry
 
 
+def played_of(record: Mapping[str, Any]) -> float:
+    """A table's seconds of play since hand 1 (wall.elapsed_ms), with its
+    replacements' pauses left out; 0, no rate yet, before RATE_AFTER. The
+    scheduler projects its rate over wall time: the two differ only by
+    those pauses (replace_ms was 0 on every measured staging table)."""
+    seconds = record.get("wall", {}).get("elapsed_ms", 0) / 1000
+    return seconds if seconds >= RATE_AFTER else 0.0
+
+
+def rate_of(record: Mapping[str, Any]) -> float:
+    """A table's hands a second over its whole play so far: its hands
+    since hand 1 over played_of(); 0 before RATE_AFTER. Not the record's
+    hz: over its 5 s window a table's rate swings by 10-15%, enough to
+    launch tables a session doesn't need."""
+    seconds = played_of(record)
+    return max(record.get("hands", 0) - 1, 0) / seconds if seconds else 0.0
+
+
 def snapshot(progress: Mapping[str, Any], docs: Mapping[int, Mapping[str, Any]], now: float) -> ss.Snapshot:
     """The scheduler's view: each table as its latest record has it, heard
     when its document was last written; the first hand, the earliest any
@@ -267,7 +289,7 @@ def snapshot(progress: Mapping[str, Any], docs: Mapping[int, Mapping[str, Any]],
         clock0 = session_open.epoch(r.get("wall", {}).get("clock0"))
         if clock0 is not None:
             firsts.append(clock0)
-        tables[t] = ss.Table(hands=r.get("hands", 0), rate=float(r.get("wall", {}).get("hz", 0.0)),
+        tables[t] = ss.Table(hands=r.get("hands", 0), rate=rate_of(r), played=played_of(r),
                              playing=clock0 is not None or r.get("state") == "running",
                              ended=r.get("state") in session_open.TERMINAL, heard=d.get("updated"))
     first = progress.get("first_hand")

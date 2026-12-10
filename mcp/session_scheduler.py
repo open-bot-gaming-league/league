@@ -1,11 +1,11 @@
 """session_scheduler.py: how many tables a session plays, and when it stops.
 
 A session's tables run until they are told to stop. The scheduler decides
-from what the tables report every second (their records: hands so far, a
-recent rate) whether to start more tables or to stop, and spends a budget
-of compute dollars to get there. This module is only the decision: a pure
-function of a snapshot. The session worker calls it, files what it
-decides and starts the job executions.
+from what the tables report every second (their records: hands so far,
+and each table's rate over its play so far) whether to start more tables
+or to stop, and spends a budget of compute dollars to get there. This
+module is only the decision: a pure function of a snapshot. The session
+worker calls it, files what it decides and starts the job executions.
 
 The target: at least HANDS_MIN hands and WALL_MIN seconds from the
 session's first hand. The caps: HANDS_MAX hands, WALL_MAX seconds, or the
@@ -131,7 +131,8 @@ class Table:
     """A table as its latest record has it. playing: its first hand dealt;
     ended: its last record written (done, stopped, failed, outgrown)."""
     hands: int = 0
-    rate: float = 0.0  # its recent hands a second
+    rate: float = 0.0  # its hands a second over its play so far
+    played: float = 0.0  # the seconds of play its rate is over (0: no rate yet)
     playing: bool = False
     ended: bool = False
     heard: float | None = None  # when its latest record came
@@ -235,9 +236,13 @@ def step(s: Snapshot, f: Field, next_table: int, budget: float = BUDGET_USD) -> 
 
     playing = [t for left, t in alive if left is None]
     starting = [left for left, _ in alive if left is not None]
-    measured = [t.rate for t in playing if t.rate > 0]
+    # Pooled over the tables with a rate, each weighted by its seconds of
+    # play: a table only seconds old weighs little against one a minute in.
+    measured = [t for t in playing if t.played > 0]
     is_measured = played >= MEASURE_AFTER and bool(measured)
-    rate = sum(measured) / len(measured) if is_measured else f.rate
+    rate = f.rate
+    if is_measured:
+        rate = sum(t.rate * t.played for t in measured) / sum(t.played for t in measured)
     # The latest the target can be reached: AIM, or later if a table
     # started now could not play its billed minute by then.
     end = min(max(AIM, played + START_S + BILLED_MIN), WALL_MAX)

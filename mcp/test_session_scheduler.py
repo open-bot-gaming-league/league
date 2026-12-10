@@ -34,7 +34,8 @@ def play(f: Field, true_rate: float, budget: float = ss.BUDGET_USD, lost: frozen
                 if n in lost or now < up:
                     continue
                 first_hand = up if first_hand is None else min(first_hand, up)
-                tables[n] = Table(hands=math.floor(true_rate * (now - up)), rate=true_rate, playing=True, heard=now)
+                tables[n] = Table(hands=math.floor(true_rate * (now - up)), rate=true_rate, played=now - up,
+                                  playing=True, heard=now)
         d = ss.step(Snapshot(now, first_hand, tuple(launches), tables), f, next_table, budget)
         decisions.append(d)
         if d.launch is not None:
@@ -119,7 +120,7 @@ def test_a_lost_table_is_replaced_under_a_new_number():
 def test_no_table_is_started_too_late_to_play_its_billed_minute():
     l = Launch(ss.CLASSES[0], 0, 1, 1, 0.0)
     # 250 s after the first hand, far short of the target: a new table could play only 25 s.
-    s = Snapshot(275.0, 25.0, (l,), {0: Table(hands=100, rate=1, playing=True, heard=275.0)})
+    s = Snapshot(275.0, 25.0, (l,), {0: Table(hands=100, rate=1, played=250.0, playing=True, heard=275.0)})
     d = ss.step(s, SMALL, 1)
     assert d.launch is None and d.stop is None
 
@@ -154,7 +155,7 @@ def test_nothing_is_decided_before_the_first_hand():
 
 def test_ended_waves_stop_costing_at_their_last_record():
     l = Launch(ss.CLASSES[0], 0, 1, 1, 0.0)
-    ended = {0: Table(hands=5000, rate=50, playing=True, ended=True, heard=100.0)}
+    ended = {0: Table(hands=5000, rate=50, played=75.0, playing=True, ended=True, heard=100.0)}
     d = ss.step(Snapshot(500.0, 25.0, (l,), ended), SMALL, 1)
     assert d.spent == pytest.approx(l.cost(100.0))
 
@@ -162,19 +163,19 @@ def test_ended_waves_stop_costing_at_their_last_record():
 def test_a_healthy_first_wave_is_not_topped_up_before_the_rate_is_measured():
     f = Field(ss.GIB // 2, 0, 25)
     first = ss.first_wave(f, 0.0)
-    tables = {n: Table(hands=100, rate=4, playing=True, heard=54.0) for n in first.numbers()}
+    tables = {n: Table(hands=100, rate=4, played=29.0, playing=True, heard=54.0) for n in first.numbers()}
     d = ss.step(Snapshot(54.0, 25.0, (first,), tables), f, first.tables)
     assert d.launch is None and d.stop is None
     # once measured, the shortfall is made up
-    tables = {n: Table(hands=4 * 35, rate=4, playing=True, heard=60.0) for n in first.numbers()}
+    tables = {n: Table(hands=4 * 35, rate=4, played=35.0, playing=True, heard=60.0) for n in first.numbers()}
     assert ss.step(Snapshot(60.0, 25.0, (first,), tables), f, first.tables).launch is not None
 
 
 def test_a_lost_table_is_replaced_before_the_rate_is_measured():
     f = Field(ss.GIB // 2, 0, 25)
     first = ss.first_wave(f, 0.0)
-    tables = {n: Table(hands=100, rate=25, playing=True, heard=40.0) for n in list(first.numbers())[1:]}
-    tables[0] = Table(hands=50, rate=25, playing=True, ended=True, heard=30.0)
+    tables = {n: Table(hands=100, rate=25, played=15.0, playing=True, heard=40.0) for n in list(first.numbers())[1:]}
+    tables[0] = Table(hands=50, rate=25, played=5.0, playing=True, ended=True, heard=30.0)
     d = ss.step(Snapshot(40.0, 25.0, (first,), tables), f, first.tables)
     assert d.launch is not None and d.launch.tables == 1
     assert d.why == "replacing" and not d.measured and d.rate == f.rate
@@ -182,7 +183,7 @@ def test_a_lost_table_is_replaced_before_the_rate_is_measured():
 
 def test_ended_tables_leave_budget_for_their_replacement():
     l = Launch(ss.CLASSES[0], 0, 3, 1, 0.0)
-    ended = {n: Table(hands=5, rate=10, playing=True, ended=True, heard=35.0) for n in range(3)}
+    ended = {n: Table(hands=5, rate=10, played=10.0, playing=True, ended=True, heard=35.0) for n in range(3)}
     d = ss.step(Snapshot(55.0, 25.0, (l,), ended), Field(ss.GIB // 2, 0, 10), 3, budget=0.01)
     assert d.launch is not None and d.launch.first == 3
 
@@ -194,7 +195,7 @@ def test_the_first_wave_keeps_to_the_table_cap():
 
 def test_a_session_that_meets_its_target_as_the_budget_runs_out_says_target():
     l = Launch(ss.CLASSES[0], 0, 1, 1, 0.0)
-    s = Snapshot(85.0, 25.0, (l,), {0: Table(hands=10_000, rate=170, playing=True, heard=85.0)})
+    s = Snapshot(85.0, 25.0, (l,), {0: Table(hands=10_000, rate=170, played=60.0, playing=True, heard=85.0)})
     d = ss.step(s, SMALL, 1, budget=l.cost(85.0) / 2)
     assert d.stop == "target" and d.spent > l.cost(85.0) / 2
 
@@ -202,7 +203,7 @@ def test_a_session_that_meets_its_target_as_the_budget_runs_out_says_target():
 def test_a_wave_that_never_reported_keeps_its_cost_until_its_execution_ended():
     dead = Launch(ss.CLASSES[0], 0, 2, 1, 0.0)
     live = Launch(ss.CLASSES[0], 2, 1, 1, 60.0)
-    tables = {2: Table(hands=1000, rate=18, playing=True, heard=200.0)}
+    tables = {2: Table(hands=1000, rate=18, played=175.0, playing=True, heard=200.0)}
     held = ss.step(Snapshot(200.0, 85.0, (dead, live), tables), SMALL, 3, budget=0.012)
     assert held.spent == pytest.approx(dead.cost(200.0) + live.cost(200.0))
     assert held.launch is None  # its reserve is still held: no room for a replacement
@@ -231,5 +232,15 @@ def test_a_wave_whose_execution_ended_counts_none_of_its_tables():
     first = dataclasses.replace(ss.first_wave(f, 0.0), ended=0.0)
     d = ss.step(Snapshot(5.0, None, (first,), {}), f, first.tables)
     assert d.stop == "start_failed"
-    playing = {n: Table(hands=100, rate=10.0, playing=True, heard=19.0) for n in first.numbers()}
+    playing = {n: Table(hands=100, rate=10.0, played=10.0, playing=True, heard=19.0) for n in first.numbers()}
     assert ss._alive(Snapshot(20.0, 1.0, (first,), playing)) == []
+
+
+def test_the_rate_is_pooled_by_each_tables_play_not_averaged():
+    """A table seconds old weighs by its seconds: 10 Hz over 60 s and
+    40 Hz over 6 s pool to (600 + 240) / 66, not (10 + 40) / 2."""
+    l = ss.Launch(ss.CLASSES[0], 0, 2, 1, 0.0)
+    tables = {0: Table(hands=601, rate=10.0, played=60.0, playing=True, heard=90.0),
+              1: Table(hands=241, rate=40.0, played=6.0, playing=True, heard=90.0)}
+    d = ss.step(Snapshot(90.0, 30.0, (l,), tables), ss.Field(table_bytes=1 << 28, data_bytes=0, rate=45.0), 2)
+    assert d.measured and d.rate == pytest.approx(840 / 66, abs=1e-9)

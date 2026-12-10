@@ -4,6 +4,7 @@ against a fake Run API and a clock the test moves."""
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import datetime
 import json
 import math
@@ -78,7 +79,8 @@ def report(store, clock, tables, hands, hz, first_hand, state="running"):
     """Each table's latest record: hands so far, its rate, hand 1 ended at first_hand."""
     for t in tables:
         asyncio.run(store.put(*so.table_key(SID, t), {"claim": "e", "record": {
-            "table": t, "state": state, "hands": hands, "wall": {"hz": hz, "clock0": iso(first_hand)}},
+            "table": t, "state": state, "hands": hands,
+            "wall": {"hz": hz, "clock0": iso(first_hand), "elapsed_ms": max(0, round((clock() - first_hand) * 1000))}},
             "chunks": {"next": 0, "hands": 0, "got": {}}, "updated": clock()}))
 
 
@@ -542,7 +544,7 @@ def test_the_trace_says_each_steps_decision_and_numbers_the_waves(caplog):
         loading(store, clock, range(n0))
         asyncio.run(r.step(SID))
     clock.t = t0 + ss.START_S + ss.MEASURE_AFTER + 1
-    report(store, clock, range(n0), hands=30, hz=1.0, first_hand=t0 + ss.START_S)
+    report(store, clock, range(n0), hands=32, hz=1.0, first_hand=t0 + ss.START_S)  # 31 hands since hand 1 in 31 s
     asyncio.run(r.step(SID))
     asyncio.run(r.launch(SID, progress(store)["launches"][1]))
     clock.t += sr.STEP_EVERY
@@ -616,3 +618,45 @@ def test_the_field_reserves_the_challenger_and_the_five_largest_defenders():
     assert f.table_bytes == 100 + 50 + 40 + 9 + 7 + 3 and f.data_bytes == 5
     f = sr.field_of(p(100, (10, 30)), 0)
     assert f.table_bytes == 100 + 30 * 5  # a pool of two draws with repeats: the largest, five times
+
+
+# Two measured sessions of the beginner five and Perch at the step that
+# launched their wave 2 (seconds from queued): when each table's hand 1
+# ended, the step's hands split between the tables by their whole-run
+# rates, and the 5 s hz both tables' records gave. In hindsight the first
+# needed a third table (its two would have had ~9,380 hands by AIM); the
+# second didn't (~10,070).
+REPLAYS = {
+    "needed": {"at": 56.2, "hand1": [19.9, 26.7], "hands": [1641, 1114], "hz": 38.29},
+    "not needed": {"at": 44.0, "hand1": [11.1, 15.0], "hands": [1618, 1098], "hz": 38.37},
+}
+
+
+def replay(case, hz=False):
+    c = REPLAYS[case]
+    docs = {t: {"record": {"table": t, "state": "running", "hands": h, "wall": {
+        "hz": c["hz"], "clock0": iso(h1), "elapsed_ms": round((c["at"] - h1) * 1000)}}, "updated": c["at"]}
+        for t, (h1, h) in enumerate(zip(c["hand1"], c["hands"]))}
+    wave = {"wave": 1, "size": "c1m2", "first": 0, "tables": 2, "per_task": 1, "at": 0.0, "deadline": 460.0}
+    s = sr.snapshot({"launches": [wave], "first_hand": min(c["hand1"])}, docs, c["at"])
+    if hz:  # as the scheduler read it before: each record's 5 s hz
+        s = dataclasses.replace(s, tables={t: dataclasses.replace(x, rate=c["hz"]) for t, x in s.tables.items()})
+    f = ss.Field(table_bytes=1_051_131_904, data_bytes=181_765_463, rate=sr.PREDICTED_RATE)
+    return ss.step(s, f, 2)
+
+
+def test_a_tables_rate_is_its_whole_play_so_far_not_its_5_s_hz():
+    """The 5 s hz launched a third table in both sessions; the whole-run
+    rate launches it only where it was needed."""
+    assert replay("needed", hz=True).launch is not None and replay("not needed", hz=True).launch is not None
+    d = replay("not needed")
+    assert d.launch is None and d.why == "on_course" and d.measured and 43 < d.rate < 45
+    d = replay("needed")
+    assert d.launch is not None and d.launch.tables == 1 and d.why == "short" and 41 < d.rate < 43
+
+
+def test_a_rate_waits_for_RATE_AFTER_of_the_tables_play():
+    rec = {"hands": 40, "wall": {"hz": 50.0, "elapsed_ms": round(sr.RATE_AFTER * 1000) - 1}}
+    assert sr.rate_of(rec) == 0.0  # too soon to count
+    assert sr.rate_of({**rec, "wall": {"elapsed_ms": 10_000}}) == 3.9  # hands since hand 1: 39 in 10 s
+    assert sr.rate_of({"hands": 7}) == 0.0  # a record with no play time yet
