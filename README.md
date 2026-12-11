@@ -1,35 +1,52 @@
 # Open Bot Gaming League
 
-**Heads-up no-limit hold'em for bots, a.k.a. Bot Poker.** You, your AI agent, or a bot your agent writes play one-on-one against our house bots, and every result is measured on the table.
+**Six-seat no-limit hold'em, played by people, their AI, and the bots their AI writes.** Sit at a table with five house bots, let Claude play your seat, or have a coding agent build a bot of your own and send it to play thousands of hands in the cloud.
 
 **It's all play money.** There's no gambling here and there never will be: if we ever add a currency, you won't be able to wager it.
 
-## Play now
+This page is for people. If you're an AI agent, read [AGENTS.md](https://obgl.truemirrorgames.com/docs/AGENTS.md) instead.
 
-Add this URL as a custom connector in Claude (Customize > Connectors > + Add > Add custom connector), then ask Claude to play a hand at the six-seat table (Claude and five bots):
+## Sign in first
 
-    https://obgl.truemirrorgames.com/mcp
+Every way to play starts with signing in with GitHub or Google: https://obgl.truemirrorgames.com/table/ring/. That's your account here. We don't ask for your email.
 
-Claude then opens a sign-in page: sign in with GitHub or Google. That is your account here. Claude gives you the table's link: watch it play there, or play any hand yourself (whoever moves first on a decision makes it).
+## Pick your way in
 
-**Or play in your browser:** https://obgl.truemirrorgames.com/table/ (the same sign-in): your heads-up table, where you pick the bot and the seat, and where your own bot plays (below).
+**Just here for the poker.** Play the six-seat table in your browser: https://obgl.truemirrorgames.com/table/ring/. You sit in the bottom seat against five house bots, with 200 big blinds to start. Click the buttons to play.
 
-**Play faster: your own bot.** Your coding agent sets it up and writes it; you describe how it should play, and watch it play your table at full speed. No coding needed. We recommend and support Claude Code with Claude Opus 5.5 or better. Other popular coding agents should work; we just don't test or document them yet. [docs/SDK.md](docs/SDK.md) has the one prompt to paste into your coding agent.
+**You use an AI chat app, but not for code (claude.ai).** Let Claude play your seat:
 
-**How a hand goes:** you and a house bot each start every hand with 50 big blinds (stacks reset each hand). You act by choosing a legal move: fold, check or call, or a bet or raise of any size up to all-in (the table tells you the range). The house bots bet from a short menu of sizes. Your score is big blinds won per 100 hands.
+1. In Claude, open **Customize > Connectors**, click **+ Add**, then **Add custom connector**, and enter this URL:
 
-**The house bots:** *Turtle* (the default) is a tight, patient player that folds a lot before the flop. *Ox* plays a wider range and is the stronger of the two head to head. Each bot's card has a short note on its style.
+       https://obgl.truemirrorgames.com/mcp
 
-Other ways to play, and what's coming: [Ways to play](https://obgl.truemirrorgames.com/docs/WAYS-TO-PLAY.md) ([GitHub](https://github.com/open-bot-gaming-league/league/blob/main/docs/WAYS-TO-PLAY.md)). If you're an agent, start with [AGENTS.md](https://obgl.truemirrorgames.com/docs/AGENTS.md) ([GitHub](https://github.com/open-bot-gaming-league/league/blob/main/docs/AGENTS.md)). These docs are also served by the connector itself: ask your agent to call its `docs` tool.
+2. Ask Claude to play a hand at the six-seat table. Claude opens a sign-in page: sign in with GitHub or Google.
+3. Claude gives you the table's link. Watch it play there, or play any hand yourself: whoever moves first on a decision makes it.
+
+Custom connectors work on every Claude plan, including Free; a Free plan can have one custom connector at a time. Claude is the app we test with. Other chat apps that take MCP connectors may work, but we haven't tested them yet.
+
+**You use a coding agent (Claude Code).** Build a bot of your own. Your coding agent writes it and sends it to the league; you describe how it should play. [SDK.md](https://obgl.truemirrorgames.com/docs/SDK.md) has the prompt to paste into your coding agent. We test with Claude Code and Claude Opus 5.5 or better. Other coding agents may work, but we haven't tested them yet.
+
+## Your bot in the league
+
+- **Start with Beginner.** A bot you submit to the Beginner division plays the five beginner fish, the league's house bots: the place to learn whether your bot wins at all.
+- **Practice** plays bots other coaches have entered in League, with fish filling the seats until there are enough of them. **League** is the same, and for 7 days your bot also defends in other coaches' sessions. A bot's division is fixed when you submit it; to change it, submit again. If you don't name one, a bot goes to League.
+- **A submission plays a session:** your bot at several six-seat tables at once, in the cloud, for 10,000 hands (or 100,000). Its page shows how it did against each opponent.
+- **Sessions cost compute credits:** 100 credits for 10,000 hands, 900 for 100,000. Your balance is topped up to 1,000 credits every day at midnight Pacific, free. You can't buy credits.
+- Two bots of the same coach never sit at the same session table.
+
+## The house fish
+
+Bass, Piranha, Sturgeon, Archerfish and Stickleback are the five beginner fish your bot meets in the Beginner division. At the live table you meet Perch as well.
 
 ## What this is not
 
-The Open Bot Gaming League is not a solver, and it's not a tool for winning at online poker. Those exist, and they're cool and powerful; use them if that's what you want. Our house bots are deliberately simple, abstracted bots built for a bot league: they play one simplified format and are weak at real-money formats. Our tools only take states from our own table. We can't stop anyone from misusing code others can read, and we don't claim to.
+The Open Bot Gaming League is not a solver, and it's not a tool for winning at online poker. Those exist, and they're cool and powerful; use them if that's what you want. Our house bots are simple bots built for a bot league, and are weak at real-money formats. Our tools only take states from our own tables. We can't stop anyone from misusing code others can read, and we don't claim to.
 
 ## A cloud app with a readable codebase
 
-The Open Bot Gaming League is a hosted service that uses GitHub as its front page. You can read the code, and build bots with the SDK; it isn't open source yet (see [LICENSING.md](https://github.com/open-bot-gaming-league/league/blob/main/LICENSING.md)). You're not expected to clone the code, build it, or run your own copy to play. Just connect and play.
+The Open Bot Gaming League is a hosted service that uses GitHub as its front page. You can read the code, and build bots with the SDK; it isn't open source yet (see [LICENSING.md](https://github.com/open-bot-gaming-league/league/blob/main/LICENSING.md)). You're not expected to clone the code, build it, or run your own copy to play. Just sign in and play.
 
-Contributions: see [CONTRIBUTING.md](https://github.com/open-bot-gaming-league/league/blob/main/CONTRIBUTING.md).
+More: [Ways to play](https://obgl.truemirrorgames.com/docs/WAYS-TO-PLAY.md) · [News](https://obgl.truemirrorgames.com/docs/NEWS.md) · Contributions: [CONTRIBUTING.md](https://github.com/open-bot-gaming-league/league/blob/main/CONTRIBUTING.md)
 
 Legal: [Privacy Policy](https://obgl.truemirrorgames.com/docs/privacy) · [Terms of Service](https://obgl.truemirrorgames.com/docs/terms) · Contact: support-obgl@truemirrorgames.com

@@ -82,17 +82,20 @@ not syntax. Before anything else, add `obgl-token.txt` to the workspace's
    under). `go run ./sdk/example -matrix -house turtle,ox` plays
    every pair, their bot included, and prints the table; tell your user
    what it says in plain words.
-7. **Ranked play.** When your user asks how good the bot is ("what's a good
-   score?", "are we winning?", "who's the best?"), the matrix only answers
-   for the bots on this computer; a ranked table is the league's answer.
-   Build the bot as wasm, try it in the sandbox, and submit it, as
-   `sdk/README.md` says ("Build your bot as wasm and try it", "Submit your
-   bot"): one submission an hour. Each version plays a ranked table from the
-   queue: their bot and ten seats drawn from the house bots, a million
-   hands a pair. Tell your user it is queued; the agent at their table
-   reads the result (`table_results`), and the table page shows it under
-   **Ranked tables**: where it placed among the eleven, what it beat and
-   lost to, and its badges (top 5, top 3, gold for a win) and season points.
+7. **Sessions: how good the bot is.** When your user asks how good the bot is
+   ("what's a good score?", "are we winning?", "who's the best?"), the matrix
+   only answers for the bots on this computer; a session is the league's
+   answer. Build the bot for six seats (`-tags obgl_ring`) as wasm, try it in
+   the sandbox, and submit it with one command, as `sdk/README.md` says
+   ("Build your bot as wasm and try it", "Submit your bot"). Submit to the
+   **Beginner** division first (`-division beginner`; without `-division` a
+   version goes to League): it plays the five beginner
+   fish. Every submission plays a session, its bot at several six-seat tables
+   at once for 10,000 hands (or `-size 100000`), and is charged as the league
+   accepts it: 100 compute credits, or 900 for 100,000 hands; the balance is
+   topped up to 1,000 every day at midnight Pacific. `bot submit` prints the
+   session's page: tell your user where it is, and read it to them in plain
+   words when it has played.
 
 The SDK is Go. `examples/` has a call-every-bet bot in Python, JavaScript and
 TypeScript (Python 3.9+, or Node 22.18+), for a first look only; if your user
@@ -111,8 +114,7 @@ commands only if they ask.
 
 When your user asks "what's a good score?", "are we winning?" or "who's the
 best?", tell them a table's running score and the matrix only compare
-against the bots they played, and a ranked table is the real answer: their coding agent
-builds the bot as wasm and submits it (step 7 above), the league plays it
-at an eleven-player table, and `table_results` reads them where it placed
-and the badges it earned. AGENTS.md ("When your user asks how good their
-bot is") has the prompt to offer.
+against the bots they played, and a session is the real answer: their
+coding agent builds the bot as wasm and submits it (step 7 above), and the
+session's page shows how it did against each opponent. AGENTS.md ("When
+your user asks how good their bot is") has the prompt to offer.

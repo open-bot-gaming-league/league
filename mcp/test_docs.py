@@ -188,19 +188,32 @@ async def test_instructions_say_to_call_docs_agents_first(base):
 
 def test_the_agent_is_told_where_the_real_answer_to_how_good_is():
     """Asked 'what's a good score?' / 'are we winning?' / 'who's the
-    best?', the agent points to ranked play: build as wasm, bot submit,
-    the queue's table, table_results with its badges."""
+    best?', the agent points to sessions: a submission plays one, Beginner
+    first, its page shows how it did; and nothing of ranked tables is left."""
     with open(FILES["/docs/AGENTS.md"], encoding="utf-8") as f:
         agents = f.read()
     section = agents[agents.index("### When your user asks how good their bot is"):]
     section = section[:section.index("\n#", 1)]
-    for phrase in ("what's a good score?", "are we winning?", "who's the", "ranked table", "wasm", "`bot submit`",
-                   "`table_results()`", "badges", "follow \"Ranked play\""):
+    for phrase in ("what's a good score?", "are we winning?", "who's the", "a session is the real answer",
+                   "`bot submit`", "Beginner", "`start_session`", "credits"):
         assert phrase in section, phrase
     with open(os.path.join(REPO, "docs", "SDK.md"), encoding="utf-8") as f:
         sdk = f.read()
-    assert "7. **Ranked play.**" in sdk and "Submit your\n   bot" in sdk and "badges" in sdk
+    assert "7. **Sessions: how good the bot is.**" in sdk and "`-division beginner`" in sdk
     assert "When your user asks \"what's a good score?\"" in sdk
+    for doc in (agents, sdk):
+        for gone in ("ranked table", "table_results", "badges", "eleven"):
+            assert gone not in doc, gone
+
+
+def test_readme_and_agents_describe_no_heads_up_game():
+    """The heads-up table has no public route: README, AGENTS and
+    WAYS-TO-PLAY don't describe it, or the retired house bots."""
+    for path in (FILES["/docs/README.md"], FILES["/docs/AGENTS.md"], os.path.join(REPO, "docs", "WAYS-TO-PLAY.md")):
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        for gone in ("heads-up", "Heads-up", "Bot Poker", "Turtle", " Ox", "50 bb", "50 big blinds"):
+            assert gone not in text, (path, gone)
 
 
 @pytest.mark.asyncio
