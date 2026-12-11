@@ -33,10 +33,10 @@ type BotVersion struct {
 	Wasm       FileHash `json:"wasm"`
 	DataFiles  int      `json:"data_files"`
 	DataBytes  int64    `json:"data_bytes"`
-	Track      string   `json:"track"` // one of Tracks
+	Division   string   `json:"division"` // one of Divisions
 }
 
-// Tracks are the tracks a version can be submitted to, fixed once it is:
+// Divisions are the divisions a version can be submitted to, fixed once it is:
 //
 //   - beginner: it plays the five beginner fish.
 //   - practice: it plays bots other coaches have entered in League, with
@@ -48,12 +48,12 @@ type BotVersion struct {
 //     coach at any session table. A League entry can't be withdrawn.
 //
 // To choose differently, submit again: the same files are not uploaded twice.
-var Tracks = []string{"beginner", "practice", "league"}
+var Divisions = []string{"beginner", "practice", "league"}
 
-// Label is what a version's track is called: "Beginner", "Practice Bot"
-// or "League Bot". A version the league kept before tracks is a Beginner one.
+// Label is what a version's division is called: "Beginner", "Practice Bot"
+// or "League Bot". A version the league kept before divisions is a Beginner one.
 func (v BotVersion) Label() string {
-	switch v.Track {
+	switch v.Division {
 	case "practice":
 		return "Practice Bot"
 	case "league":
@@ -74,12 +74,12 @@ func (v BotVersion) String() string {
 		v.Label())
 }
 
-// submitBody is a submission's request: its files, and its track if one
+// submitBody is a submission's request: its files, and its division if one
 // is given (the league's default otherwise).
 func submitBody(opt SubmitOptions, wasm FileHash, data []dataFile) map[string]any {
 	body := map[string]any{"name": opt.Name, "wasm": wasm, "data": data}
-	if opt.Track != "" {
-		body["track"] = opt.Track
+	if opt.Division != "" {
+		body["division"] = opt.Division
 	}
 	return body
 }
@@ -95,9 +95,9 @@ type SubmitOptions struct {
 	Name    string // the bot's name: lowercase letters, digits and '-'
 	Wasm    string // the module's file
 	DataDir string // the data directory; "" for none
-	// Track is the track the version is submitted to, and keeps: "" (the
-	// league's default, league), or one of Tracks.
-	Track string
+	// Division is the division the version is submitted to, and keeps: "" (the
+	// league's default, league), or one of Divisions.
+	Division string
 	// Log, if not nil, is told each step in one plain line.
 	Log func(string)
 	// Upload is the client the files go through (to the upload URLs the
@@ -177,9 +177,9 @@ func (t *Table) SubmitBot(ctx context.Context, opt SubmitOptions) (BotVersion, e
 	if say == nil {
 		say = func(string) {}
 	}
-	if opt.Track != "" && !slices.Contains(Tracks, opt.Track) {
+	if opt.Division != "" && !slices.Contains(Divisions, opt.Division) {
 		// Before hashing what may be gigabytes: the league would refuse it.
-		return BotVersion{}, fmt.Errorf("sdk: track %q: beginner, practice or league", opt.Track)
+		return BotVersion{}, fmt.Errorf("sdk: division %q: beginner, practice or league", opt.Division)
 	}
 	wasm, err := os.Stat(opt.Wasm)
 	if err != nil {

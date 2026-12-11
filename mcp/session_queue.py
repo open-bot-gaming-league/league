@@ -15,7 +15,8 @@ It then files, in one store transaction,
     store "session-secrets"   {secret, plan_sha, owner}: read only by the
                               session worker, to check the session's messages
     store "sessions"          the session's index, {owner, state "queued",
-                              plan, plan_sha, queued_at, size, price, division,
+                              plan, plan_sha, queued_at, size, price, pool (the pool's
+                              name, division_pool.POOLS; plan.pool is its seats),
                               left_out (if any: coaches' versions drawn, left out)}
     store "account-sessions"  the owner's session ids, newest first, and
                               each one's queued_at (queued: by id); a
@@ -118,9 +119,9 @@ def _repeated(filed: dict, owner: str, challenger: Seat, size: int) -> dict:
     name and version, "mybot v2"), module and data; and of the same size
     (one filed before sessions had sizes is of the default). So another
     version is refused even when its files are the same as the first's,
-    and a retry never changes what was bought. (A version's track, and so
-    the session's division, is fixed when it is filed: the same version is
-    the same division.)"""
+    and a retry never changes what was bought. (A version's division, and so
+    the session's pool, is fixed when it is filed: the same version is
+    the same pool.)"""
     was, now = filed["plan"].get("challenger", {}), challenger.entrant()
     if (filed.get("owner") != owner or any(was.get(k, "") != now.get(k, "") for k in ("name", "module_sha", "data_sha"))
             or filed.get("size", credits.DEFAULT_SIZE) != size):
@@ -169,9 +170,9 @@ class Seat:
     # version number; a house bot has neither.
     account: str = ""
     version: int = 0
-    # The challenger's track (division_pool.TRACKS), whose division the
-    # session plays in; a defender's is not used.
-    track: str = division_pool.BEGINNER
+    # The challenger's division (division_pool.DIVISIONS), whose pool the
+    # session draws from; a defender's is not used.
+    division: str = division_pool.BEGINNER
 
     def entrant(self) -> dict:
         e = {"name": self.name, "module_sha": self.module_sha, "peak_bytes": self.peak_bytes}
@@ -306,8 +307,8 @@ class SessionQueue:
         drawn from `pool`, at up to `tables` tables at once (as many as the
         job's memory holds, with each seat's memory reserved): its index
         record as filed.
-        The session plays in its challenger's track's division
-        (division_pool.division_of), as the index records. In Lightweight
+        The session draws from its challenger's division's pool
+        (division_pool.pool_of), as the index records. In Lightweight
         the pool's coaches' versions (seats with an account; none of the
         owner's) come first in it, and fill the chairs before the house
         bots after them, one version a coach at a table (the plan's league,
@@ -338,13 +339,13 @@ class SessionQueue:
             raise QueueError("a session's size is " + " or ".join(f"{n:,}" for n in credits.SIZES) + " hands")
         if size != credits.DEFAULT_SIZE and self.runner is None:
             raise QueueError(f"only sessions run in waves can be of {size:,} hands")
-        if challenger.track not in division_pool.TRACKS:
-            raise QueueError("a challenger's track is " + ", ".join(division_pool.TRACKS))
-        division = division_pool.division_of(challenger.track)
+        if challenger.division not in division_pool.DIVISIONS:
+            raise QueueError("a challenger's division is " + ", ".join(division_pool.DIVISIONS))
+        pool_name = division_pool.pool_of(challenger.division)
         league = next((i for i, s in enumerate(pool) if not s.account), len(pool))
         if any(s.account for s in pool[league:]):
             raise QueueError("a pool's coaches' versions come before its house bots")
-        if league and division != division_pool.LIGHTWEIGHT:
+        if league and pool_name != division_pool.LIGHTWEIGHT:
             raise QueueError("only a Lightweight session seats coaches' versions")
         if league and self.runner is None:
             raise QueueError("only sessions run in waves can seat coaches' versions")
@@ -370,7 +371,7 @@ class SessionQueue:
             raise RuntimeError(f"sessionplan answered for session {plan.get('session')!r}, owner {plan.get('owner')!r}")
         secret = self.secret()
         index = {"owner": owner, "state": "queued", "plan": plan, "plan_sha": plan_sha, "queued_at": self.clock(),
-                 "size": size, "price": price, "division": division} | ({"left_out": list(left_out)} if left_out else {})
+                 "size": size, "price": price, "pool": pool_name} | ({"left_out": list(left_out)} if left_out else {})
         defending = sorted({e["account"] for e in plan["pool"] if e.get("account")})  # its coaches' lists get it too
         keys = [(SECRETS, sid), (SESSIONS, sid), (ACCOUNTS, owner), (session_sweep.KIND, session_sweep.OPEN),
                 (credits.KIND, owner), *((ACCOUNTS, a) for a in defending)]

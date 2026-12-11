@@ -147,7 +147,7 @@ class SessionStarter:
         """Queue a session for the account's bot: {session, state, tables}.
         With a request key, the session that key names for this account:
         queued by the first start that gives it, found by any later one.
-        It plays in its version's track's division: its defenders are the
+        It draws from its version's division's pool: its defenders are the
         house fish (a Beginner version), or drawn from the Lightweight pool
         with fish filling the chairs it leaves (a Practice or League one:
         defenders).
@@ -170,10 +170,10 @@ class SessionStarter:
         if abi != RING:
             raise QueueError(f"the league could not confirm that {label} is built for six seats (its module's check "
                              "did not say so): submit it again")
-        track = division_pool.track_of(entry)
-        if division_pool.division_of(track) == division_pool.LIGHTWEIGHT and self.queue.runner is None:
+        division = division_pool.division_of(entry)
+        if division_pool.pool_of(division) == division_pool.LIGHTWEIGHT and self.queue.runner is None:
             # A Lightweight session seats coaches' versions, which only a session run in waves can (SessionQueue.add).
-            raise QueueError(f"{label} is a {track.capitalize()} version, and this league server runs only Beginner sessions "
+            raise QueueError(f"{label} is a {division.capitalize()} version, and this league server runs only Beginner sessions "
                              "(Practice and League sessions are run in waves, which it does not run): submit it again as beginner to play here")
         module = entry["wasm"]["sha256"]
         # The artifact the league compiled of the module when it checked it
@@ -184,9 +184,9 @@ class SessionStarter:
         except Exception:  # only a faster start is lost: the job compiles it
             log.warning("%s: whether its native artifact is there could not be read; queued without it", label, exc_info=True)
             made = False
-        challenger = dataclasses.replace(self._seat(account, entry, label), track=track,
+        challenger = dataclasses.replace(self._seat(account, entry, label), division=division,
                                          native_url=f"gs://{self.bucket}/{native}" if made else "")
-        coaches = await self.defenders(account, label, division_pool.division_of(track))
+        coaches = await self.defenders(account, label, division_pool.pool_of(division))
         challenger, *pool = [await self._peaked(s) for s in [challenger, *coaches, *self.pool]]
         league, left_out = pool[:len(coaches)], []
         while True:
@@ -225,8 +225,8 @@ class SessionStarter:
         return Seat(name, module, url(module), data_sha(files) if files else "", {f["path"]: url(f["sha256"]) for f in files},
                     sum(f["size"] for f in files), int(entry.get("memory_bytes", 0)))
 
-    async def defenders(self, account: str, challenger: str, division: str) -> list[Seat]:
-        """The coaches' versions a session of the account's, in `division`,
+    async def defenders(self, account: str, challenger: str, pool: str) -> list[Seat]:
+        """The coaches' versions a session of the account's, drawing from `pool`,
         seats before the house fish: none in Beginner; in Lightweight up to
         LEAGUE_MAX drawn from the pool (division_pool.eligible: League
         versions filed in its window, none of the account's own), each
@@ -239,7 +239,7 @@ class SessionStarter:
         too) or not six-seat is left out. Each is named by its label, made
         unique in the session (" #2" ...: the plan's names are), and
         carries its account and version."""
-        if division != division_pool.LIGHTWEIGHT:
+        if pool != division_pool.LIGHTWEIGHT:
             return []
         now = self.queue.clock()
         eligible = division_pool.eligible(await self.queue.store.get(*division_pool.KEY), now, account)
@@ -247,7 +247,7 @@ class SessionStarter:
         taken, out = {challenger, *(s.name for s in self.pool)}, []
         for e in picked:
             entry = await self.bots.version(e["account"], e["name"], e["version"])
-            if entry is None or entry.get("abi") != RING or division_pool.track_of(entry) != division_pool.LEAGUE:
+            if entry is None or entry.get("abi") != RING or division_pool.division_of(entry) != division_pool.LEAGUE:
                 continue  # gone since it was pooled (the version decides, not the pool record)
             name, k = f"{e['name']} v{e['version']}", 1
             while name in taken:

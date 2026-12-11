@@ -3,8 +3,8 @@
 // GOOS=wasip1) and, if it reads any, a folder of data files: at most 64 MB
 // of module and 16 GB of data. The league checks the module and keeps it
 // as the next version of the bot by that name; submit waits for that
-// answer. One submission an hour. A version is submitted to a track
-// (-track), and keeps it:
+// answer. One submission an hour. A version is submitted to a division
+// (-division), and keeps it:
 //
 //   - beginner: it plays the five beginner fish.
 //   - practice: it plays bots other coaches have entered in League, with
@@ -19,7 +19,7 @@
 // To choose differently, submit again: files the league has are not sent
 // twice.
 //
-//	go run ./sdk/cmd/bot submit -name mybot -wasm bot.wasm [-data dir] [-track beginner|practice|league]
+//	go run ./sdk/cmd/bot submit -name mybot -wasm bot.wasm [-data dir] [-division beginner|practice|league]
 //	go run ./sdk/cmd/bot list
 //	go run ./sdk/cmd/bot status SUBMISSION   # where a submission stands
 //
@@ -67,8 +67,8 @@ func main() {
 	}
 }
 
-// trackHelp is -track's: what each track is (sdk.Tracks; Your bots' help says the same).
-const trackHelp = `the track the version plays in, fixed once submitted (default league):
+// divisionHelp is -division's: what each division is (sdk.Divisions; Your bots' help says the same).
+const divisionHelp = `the division the version plays in, fixed once submitted (default league):
 beginner: it plays the five beginner fish.
 practice: it plays bots other coaches have entered in League, with beginner
   fish in the seats until enough other coaches have League bots. It never defends.
@@ -79,7 +79,7 @@ league: the same as practice, and for 7 days after the league accepts it, it
 To choose differently, submit again.`
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: bot submit -name NAME -wasm FILE [-data DIR] [-track beginner|practice|league]\n       bot list\n       bot status SUBMISSION")
+	fmt.Fprintln(os.Stderr, "usage: bot submit -name NAME -wasm FILE [-data DIR] [-division beginner|practice|league]\n       bot list\n       bot status SUBMISSION")
 	os.Exit(2)
 }
 
@@ -100,7 +100,7 @@ func submit(ctx context.Context, args []string) error {
 	name := fs.String("name", "", "the bot's name: lowercase letters, digits and '-' (each submission is its next version)")
 	wasm := fs.String("wasm", "", "the bot's WebAssembly module")
 	data := fs.String("data", "", "a folder of data files the bot reads (optional)")
-	track := fs.String("track", "", trackHelp)
+	division := fs.String("division", "", divisionHelp)
 	fs.Parse(args)
 	if *name == "" || *wasm == "" || fs.NArg() > 0 {
 		usage()
@@ -109,7 +109,7 @@ func submit(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	v, err := t.SubmitBot(ctx, sdk.SubmitOptions{Name: *name, Wasm: *wasm, DataDir: *data, Track: *track, Log: func(s string) { fmt.Println(s) }})
+	v, err := t.SubmitBot(ctx, sdk.SubmitOptions{Name: *name, Wasm: *wasm, DataDir: *data, Division: *division, Log: func(s string) { fmt.Println(s) }})
 	if err != nil {
 		return err
 	}

@@ -358,7 +358,7 @@ def _register_session_tools(server: MCPServer, starter: SessionStarter, account:
         """Start a session for one of your user's submitted bots: it plays
         about a minute at each of several six-seat tables at once, in the
         cloud, and its report is at url. Who it plays is its version's
-        track: a Beginner version plays five house fish; a Practice or
+        division: a Beginner version plays five house fish; a Practice or
         League one plays other coaches' League versions, with fish filling
         the seats they leave. bot is the
         bot's name as submitted; version, its version number (default: the

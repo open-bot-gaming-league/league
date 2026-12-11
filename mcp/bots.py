@@ -4,7 +4,7 @@ numbered version of a named bot of the account's. Auth is the account's
 program token (programs.py), on the table's API (bot_web.py has the routes).
 
     bot-submissions  submission id -> {account, name, wasm: {size, sha256},
-                     data: [{path, size, sha256}], track, state, created_at,
+                     data: [{path, size, sha256}], division, state, created_at,
                      sessions: {sha256: upload session} while open,
                      lease_until, attempts while a runner checks it,
                      version, bot, table once finalized, ...}
@@ -12,7 +12,7 @@ program token (programs.py), on the table's API (bot_web.py has the routes).
                             -> finalized (a version) | rejected (problems)
                             | superseded (the account started another)
     account-bots     account id -> {versions: [{name, version, submission,
-                     created_at, wasm, data_files, data_bytes, track}], open: submission id | None,
+                     created_at, wasm, data_files, data_bytes, division}], open: submission id | None,
                      checking: submission id | None, asked: [when finalize was asked, the
                      last hour's]}
     finalize-queue   "queue" -> {submissions: [id, ...], started_at}: the
@@ -34,8 +34,8 @@ being checked at a time. An account has at most one open submission: starting an
 drops the first and its uploads, unless it declares the same files under
 the same name, which picks the first up where it left off.
 
-A submission names its track (division_pool.TRACKS; League if it names
-none), and its version keeps it: a track is never changed after.
+A submission names its division (division_pool.DIVISIONS; League if it names
+none), and its version keeps it: a division is never changed after.
 
 Throttle: Limits.per_hour finalize requests per account in any hour
 (OBGL_BOT_SUBMITS_PER_HOUR, default 1). Checked when a submission is made
@@ -375,14 +375,14 @@ class Bots:
         being checked, if it declares the same files under the same name):
         its status()."""
         name, wasm, data = self._manifest(body)
-        track = _track(body)
+        division = _division(body)
         async with self._lock(account):
             index = await self._index(account)
             for kept, state in ((index.get("checking"), "checking"), (index["open"], "open")):
                 old = await self.store.get("bot-submissions", kept) if kept else None
                 if old is not None and old["state"] == state and (state == "checking" or old["expires_at"] > self.clock()) \
                         and (old["name"], old["wasm"], old["data"]) == (name, wasm, data) \
-                        and division_pool.track_of(old) == track:
+                        and division_pool.division_of(old) == division:
                     return await self._status(kept, old)
             self._throttle(index)
             if index["open"]:
@@ -390,7 +390,7 @@ class Bots:
             sid = secrets.token_hex(16)
             now = int(self.clock())
             sub = {"account": account, "name": name, "wasm": wasm, "data": data, "state": "open",
-                   "created_at": now, "expires_at": now + OPEN_FOR, "track": track}
+                   "created_at": now, "expires_at": now + OPEN_FOR, "division": division}
             await self.store.put("bot-submissions", sid, sub)
             await self.store.update("account-bots", account, lambda i: {**(i or {"versions": []}), "open": sid})
             return await self._status(sid, sub)
@@ -513,7 +513,7 @@ class Bots:
                 entry = {"name": s["name"], "version": version, "submission": sid, "created_at": int(self.clock()),
                          "wasm": s["wasm"], "data_files": len(s["data"]),
                          "data_bytes": sum(f["size"] for f in s["data"]),
-                         "track": division_pool.track_of(s)} \
+                         "division": division_pool.division_of(s)} \
                     | ({"abi": abi} if abi is not None else {}) | memory
                 i = {**i, "versions": [*i["versions"], entry]}
             s = {**_settled(s), "state": "finalized", "version": entry["version"],
@@ -526,7 +526,7 @@ class Bots:
             q = _without(r[FINALIZE_QUEUE], sid)
             if q is not None:
                 writes[FINALIZE_QUEUE] = q
-            if abi == RING and division_pool.track_of(entry) == division_pool.LEAGUE:
+            if abi == RING and division_pool.division_of(entry) == division_pool.LEAGUE:
                 # A League version defends from now on (only a six-seat one can sit at a session's table).
                 writes[division_pool.KEY] = division_pool.entered(r[division_pool.KEY], account, entry, self.clock())
             return writes
@@ -557,10 +557,10 @@ class Bots:
         await self.store.transact([("bot-submissions", sid), ("account-bots", account), FINALIZE_QUEUE], end)
 
     async def list(self, account: str) -> dict:
-        """The account's versions, by name and version, each with its track
-        (one filed before tracks: Beginner), and its open submission."""
+        """The account's versions, by name and version, each with its division
+        (one filed before divisions: Beginner), and its open submission."""
         index = await self._index(account)
-        return {"bots": sorted(({**v, "track": division_pool.track_of(v)} for v in index["versions"]),
+        return {"bots": sorted(({**v, "division": division_pool.division_of(v)} for v in index["versions"]),
                                key=lambda v: (v["name"], v["version"])), "open": index["open"]}
 
     async def version(self, account: str, name: str, version: int | None = None) -> dict | None:
@@ -785,13 +785,13 @@ class Bots:
         await anyio.to_thread.run_sync(remove)
 
 
-def _track(body: Mapping) -> str:
-    """The track a submission asks for (division_pool.TRACKS; League if it
+def _division(body: Mapping) -> str:
+    """The division a submission asks for (division_pool.DIVISIONS; League if it
     names none), or Refused."""
-    track = body.get("track", division_pool.LEAGUE)
-    if track not in division_pool.TRACKS:
-        raise Refused(400, ["track: " + ", ".join(division_pool.TRACKS[:-1]) + " or " + division_pool.TRACKS[-1]])
-    return track
+    division = body.get("division", division_pool.LEAGUE)
+    if division not in division_pool.DIVISIONS:
+        raise Refused(400, ["division: " + ", ".join(division_pool.DIVISIONS[:-1]) + " or " + division_pool.DIVISIONS[-1]])
+    return division
 
 
 def _clean_path(path: str) -> bool:

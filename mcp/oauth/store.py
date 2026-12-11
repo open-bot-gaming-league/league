@@ -43,7 +43,7 @@ with a durable backend, across restarts) is a JSON object filed under a
                       by "<session id>.<table>"
     session-progress  an open session's tables started and the scheduler's decisions, by
                       session id (the last two: mcp/session_open.py)
-    division-pool     a division's pool: the League versions its sessions draw defenders from,
+    division-pool     a pool: the League versions its sessions draw defenders from,
                       the last week's (one record, key "lightweight"; mcp/division_pool.py)
 
 Bearer secrets (codes, tokens) are filed by their sha256, never in the

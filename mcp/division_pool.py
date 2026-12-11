@@ -1,17 +1,17 @@
-"""division_pool.py: the track a bot version is submitted to, the division
-its sessions play in, and the Lightweight pool: the coaches' versions a
+"""division_pool.py: the division a bot version is submitted to, the pool
+its sessions draw from (POOLS), and the Lightweight pool: the coaches' versions a
 Lightweight session draws its defenders from.
 
     store "division-pool"  "lightweight" -> {entries: [{account, name, version, created_at}]}:
                            every League version (six seats) filed in the last
                            WINDOW seconds, oldest first
 
-A version is submitted to a track (TRACKS), fixed once it is: Beginner (its
+A version is submitted to a division (DIVISIONS), fixed once it is: Beginner (its
 sessions' defenders are the house fish), Practice (it plays the Lightweight
 pool, and never defends), or League (it plays the Lightweight pool and is
 in it: it defends in other coaches' Lightweight sessions). One filed before
-tracks is a Beginner one. To move a bot to another track its coach submits
-it again. A session's division is its challenger's (division_of).
+divisions is a Beginner one. To move a bot to another division its coach submits
+it again. A session's pool is its challenger's (pool_of).
 
 The store has no queries across accounts, so the pool is one record kept
 in step with the versions: a League version enters it in the transaction
@@ -30,23 +30,23 @@ from typing import Any
 KEY = ("division-pool", "lightweight")
 WINDOW = 7 * 24 * 60 * 60  # a version is drawn for this long after it was filed
 BEGINNER, PRACTICE, LEAGUE = "beginner", "practice", "league"
-TRACKS = (BEGINNER, PRACTICE, LEAGUE)
+DIVISIONS = (BEGINNER, PRACTICE, LEAGUE)
 LIGHTWEIGHT = "lightweight"
-DIVISIONS = (BEGINNER, LIGHTWEIGHT)
+POOLS = (BEGINNER, LIGHTWEIGHT)
 
 Doc = dict[str, Any]
 
 
-def track_of(version: Mapping[str, Any]) -> str:
-    """A version's (an account-bots entry's, or a submission's) track:
-    Beginner for one from before tracks."""
-    return version.get("track") or BEGINNER
+def division_of(version: Mapping[str, Any]) -> str:
+    """A version's (an account-bots entry's, or a submission's) division:
+    Beginner for one from before divisions."""
+    return version.get("division") or BEGINNER
 
 
-def division_of(track: str) -> str:
-    """The division a track's sessions play in: Beginner's own; Practice
+def pool_of(division: str) -> str:
+    """The pool a division's sessions draw from: Beginner's own; Practice
     and League play the Lightweight pool."""
-    return BEGINNER if track == BEGINNER else LIGHTWEIGHT
+    return BEGINNER if division == BEGINNER else LIGHTWEIGHT
 
 
 def entries(doc: Mapping[str, Any] | None) -> list[dict]:
@@ -61,7 +61,7 @@ def entered(doc: Mapping[str, Any] | None, account: str, version: Mapping[str, A
     """The pool with the account's version in it, if it is a League one
     (else as it was, pruned)."""
     es = [e for e in entries(doc) if (e["account"], e["name"], e["version"]) != (account, version["name"], version["version"])]
-    if track_of(version) == LEAGUE:
+    if division_of(version) == LEAGUE:
         es.append({"account": account, "name": version["name"], "version": version["version"],
                    "created_at": version["created_at"]})
         es.sort(key=lambda e: e["created_at"])

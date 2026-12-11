@@ -1,5 +1,5 @@
 """The Lightweight pool (division_pool.py; bots.Bots filing; session_start's
-defender draw; the session's division in session_queue): which coaches'
+defender draw; the session's pool in session_queue): which coaches'
 versions defend in a Lightweight session, how the fish fill the chairs they
 leave, and that a Beginner session is as it was. The plan is drawn by the
 real sessionplan, and each table by Go's Plan.Draw (sessionplan -table)."""
@@ -83,16 +83,16 @@ def draw(sessionplan, plan, tables=40):
 
 # ---- division_pool -----------------------------------------------------------
 
-def v(name="b", version=1, created_at=NOW, track="league"):
-    return {"name": name, "version": version, "created_at": created_at, "track": track}
+def v(name="b", version=1, created_at=NOW, division="league"):
+    return {"name": name, "version": version, "created_at": created_at, "division": division}
 
 
 def test_only_a_league_version_enters_and_a_week_old_one_leaves():
     doc = dp.entered(None, "a", v(), NOW)
     assert doc == {"entries": [{"account": "a", "name": "b", "version": 1, "created_at": NOW}]}
     assert dp.entered(doc, "a", v(), NOW) == doc  # once
-    for other in (v("c", track="beginner"), v("c", track="practice"), {"name": "c", "version": 1, "created_at": NOW}):
-        assert dp.entered(doc, "a", other, NOW) == doc  # Beginner, Practice, or from before tracks: not in it
+    for other in (v("c", division="beginner"), v("c", division="practice"), {"name": "c", "version": 1, "created_at": NOW}):
+        assert dp.entered(doc, "a", other, NOW) == doc  # Beginner, Practice, or from before divisions: not in it
     doc = dp.entered(doc, "z", v("old", created_at=NOW - dp.WINDOW), NOW)
     assert len(doc["entries"]) == 2  # exactly a week old: still in
     assert len(dp.entered(doc, "q", v("new"), NOW + 1)["entries"]) == 2  # a second later every write drops it
@@ -100,23 +100,23 @@ def test_only_a_league_version_enters_and_a_week_old_one_leaves():
     assert [e["account"] for e in dp.eligible(doc, NOW, "a")] == ["z"] and dp.eligible(doc, NOW + 1, "q") == [doc["entries"][1]]
 
 
-def test_tracks_and_their_divisions():
-    assert dp.track_of({}) == "beginner"  # a version from before tracks
-    assert [dp.division_of(t) for t in dp.TRACKS] == ["beginner", "lightweight", "lightweight"]
+def test_divisions_and_their_pools():
+    assert dp.division_of({}) == "beginner"  # a version from before divisions
+    assert [dp.pool_of(t) for t in dp.DIVISIONS] == ["beginner", "lightweight", "lightweight"]
 
 
 # ---- submitting --------------------------------------------------------------
 
-def test_a_submission_names_its_track_league_if_none_and_only_league_is_pooled(sessionplan, fish_file, tmp_path):
+def test_a_submission_names_its_division_league_if_none_and_only_league_is_pooled(sessionplan, fish_file, tmp_path):
     w = World(sessionplan, fish_file, tmp_path)
-    w.submit("github:3", "p0", track="practice")
+    w.submit("github:3", "p0", division="practice")
     assert w.pool() is None  # a Practice filing leaves the pool record alone (every filing would contend for it)
-    assert w.submit("github:2")["bot"]["track"] == "league"
+    assert w.submit("github:2")["bot"]["division"] == "league"
     assert w.pool() == {"entries": [{"account": "github:2", "name": "mybot", "version": 1, "created_at": int(NOW)}]}
-    assert w.submit("github:3", "p", track="practice")["bot"]["track"] == "practice"
-    assert w.submit("github:3", "b", track="beginner")["bot"]["track"] == "beginner"
+    assert w.submit("github:3", "p", division="practice")["bot"]["division"] == "practice"
+    assert w.submit("github:3", "b", division="beginner")["bot"]["division"] == "beginner"
     assert len(w.pool()["entries"]) == 1  # Practice and Beginner: filed, not pooled
-    for bad in ({"track": "lightweight"}, {"track": None}, {"track": ["league"]}, {"track": 1}):
+    for bad in ({"division": "lightweight"}, {"division": None}, {"division": ["league"]}, {"division": 1}):
         with pytest.raises(Refused) as e:
             w.submit("github:2", "bad", **bad)
         assert e.value.status == 400
@@ -136,15 +136,15 @@ def _league(w, n, start=10):
         w.submit(f"github:{start + i}")
 
 
-@pytest.mark.parametrize("track", ["league", "practice"])
+@pytest.mark.parametrize("division", ["league", "practice"])
 @pytest.mark.parametrize("n", [0, 2, 7])
-def test_a_lightweight_session_seats_five_defenders_the_pool_first_and_fish_fill_never_perch(sessionplan, fish_file, tmp_path, n, track):
+def test_a_lightweight_session_seats_five_defenders_the_pool_first_and_fish_fill_never_perch(sessionplan, fish_file, tmp_path, n, division):
     w = World(sessionplan, fish_file, tmp_path)
     _league(w, n)
-    w.submit(ME, track=track)
+    w.submit(ME, division=division)
     _, ix = w.start()
     plan = ix["plan"]
-    assert ix["division"] == "lightweight" and plan.get("league", 0) == n
+    assert ix["pool"] == "lightweight" and plan.get("league", 0) == n
     coaches = [e for e in plan["pool"] if e.get("account")]
     assert len(coaches) == n and all(e["version"] == 1 and e["account"] != ME for e in coaches)
     assert [e["name"] for e in plan["pool"][n:]] == list(FISH) and "Perch" not in json.dumps(plan)
@@ -182,33 +182,33 @@ def test_a_beginner_session_is_as_it_was(sessionplan, fish_file, tmp_path):
     DrawTable's: the plan request is today's, key for key."""
     w = World(sessionplan, fish_file, tmp_path)
     _league(w, 3)
-    w.submit(ME, track="beginner")
+    w.submit(ME, division="beginner")
     _, ix = w.start()
     req = w.planned[0]
-    assert ix["division"] == "beginner" and "league" not in req and "league" not in ix["plan"]
+    assert ix["pool"] == "beginner" and "league" not in req and "league" not in ix["plan"]
     assert [e["name"] for e in req["pool"]] == list(FISH) and not any("account" in e for e in req["pool"])
     assert set(req) == {"session", "owner", "tables", "memory_bytes", "hands", "seed", "challenger", "pool", "open"}
 
 
-def test_a_version_from_before_tracks_plays_beginner(sessionplan, fish_file, tmp_path):
+def test_a_version_from_before_divisions_plays_beginner(sessionplan, fish_file, tmp_path):
     w = World(sessionplan, fish_file, tmp_path)
     _league(w, 2)
     w.submit(ME)
     i = asyncio.run(w.store.get("account-bots", ME))
-    del i["versions"][0]["track"]
+    del i["versions"][0]["division"]
     asyncio.run(w.store.put("account-bots", ME, i))
     _, ix = w.start()
-    assert ix["division"] == "beginner" and "league" not in ix["plan"]
+    assert ix["pool"] == "beginner" and "league" not in ix["plan"]
 
 
 def test_practice_old_and_own_versions_are_never_drawn(sessionplan, fish_file, tmp_path):
     w = World(sessionplan, fish_file, tmp_path)
     w.submit("github:2", "league")
-    w.submit("github:3", "practice", track="practice")
+    w.submit("github:3", "practice", division="practice")
     w.submit(ME, "mine")
     w.now[0] = NOW + dp.WINDOW + 1
     w.submit("github:4", "fresh")  # NOW + a week + 1: github:2's is past the window
-    w.submit(ME, track="practice")
+    w.submit(ME, division="practice")
     _, ix = w.start()
     assert [e["name"] for e in ix["plan"]["pool"] if e.get("account")] == ["fresh v1"]
 
@@ -220,7 +220,7 @@ def test_a_version_gone_since_it_was_pooled_is_left_out(sessionplan, fish_file, 
     w.submit("github:2", "a")
     w.submit("github:3", "b")
     i = asyncio.run(w.store.get("account-bots", "github:2"))
-    i["versions"][0]["track"] = "practice"
+    i["versions"][0]["division"] = "practice"
     asyncio.run(w.store.put("account-bots", "github:2", i))
     asyncio.run(w.store.delete("account-bots", "github:3"))
     w.submit(ME)
@@ -261,7 +261,7 @@ def test_a_repeated_start_is_the_same_session(sessionplan, fish_file, tmp_path):
     w.submit(ME)
     key = "k" * 20
     first, ix = w.start(request=key, size=100_000)
-    assert w.start(request=key, size=100_000)[0] == first and ix["division"] == "lightweight"
+    assert w.start(request=key, size=100_000)[0] == first and ix["pool"] == "lightweight"
     with pytest.raises(Conflict):
         w.start(request=key)  # another size
 
@@ -276,9 +276,9 @@ def test_the_queue_refuses_coaches_where_they_can_not_sit(sessionplan, fish_file
     seat = w.starter._seat(ME, challenger, "mybot v1")
     coaches = asyncio.run(w.starter.defenders(ME, "mybot v1", "lightweight"))
     import dataclasses
-    for ch, pool, why in ((dataclasses.replace(seat, track="beginner"), coaches, "Lightweight"),
-                          (dataclasses.replace(seat, track="league"), [dataclasses.replace(coaches[0], account=ME)], "one coach"),
-                          (dataclasses.replace(seat, track="heavy"), [], "track")):
+    for ch, pool, why in ((dataclasses.replace(seat, division="beginner"), coaches, "Lightweight"),
+                          (dataclasses.replace(seat, division="league"), [dataclasses.replace(coaches[0], account=ME)], "one coach"),
+                          (dataclasses.replace(seat, division="heavy"), [], "division")):
         with pytest.raises(QueueError, match=why):
             asyncio.run(w.queue.add(ME, ch, [*pool, *w.starter.pool]))
     w.queue.runner = None
@@ -363,7 +363,7 @@ def test_a_lightweight_session_starts_whatever_data_other_coaches_filed(sessionp
         asyncio.run(w.store.put("bot-submissions", sid, sub))
     w.submit(ME)
     _, ix = w.start()
-    assert 1 <= ix["plan"]["league"] < 5 and ix["division"] == "lightweight"
+    assert 1 <= ix["plan"]["league"] < 5 and ix["pool"] == "lightweight"
 
 
 def test_the_draw_leaves_out_the_largest_data_first(sessionplan, fish_file, tmp_path):
@@ -401,7 +401,7 @@ def test_only_the_challengers_own_data_refuses_a_start(sessionplan, fish_file, t
     _big(w, "github:10", "big")
     _big(w, ME)
     _, ix = w.start()
-    assert ix["division"] == "lightweight" and ix["plan"].get("league", 0) == 0 and ix["left_out"] == ["big v1"]
+    assert ix["pool"] == "lightweight" and ix["plan"].get("league", 0) == 0 and ix["left_out"] == ["big v1"]
     assert all(not e.get("account") for e in ix["plan"]["pool"])
 
 
@@ -423,7 +423,7 @@ def test_a_defense_session_is_in_each_defending_coachs_list(sessionplan, fish_fi
     week), and in no one else's; only the owner is charged."""
     w = World(sessionplan, fish_file, tmp_path)
     _league(w, 2)
-    w.submit("github:30", track="practice")  # plays the pool, never defends
+    w.submit("github:30", division="practice")  # plays the pool, never defends
     w.submit(ME)
     started, ix = w.start()
     sid = started["session"]

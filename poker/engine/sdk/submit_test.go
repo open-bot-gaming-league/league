@@ -359,7 +359,7 @@ func TestSubmitBotAsksForItsTrack(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, "bot.wasm"), []byte("\x00asm\x01\x00\x00\x00"))
 	wasm := filepath.Join(dir, "bot.wasm")
-	for _, opt := range []SubmitOptions{{Name: "mybot", Wasm: wasm}, {Name: "mybot", Wasm: wasm, Track: "practice"}} {
+	for _, opt := range []SubmitOptions{{Name: "mybot", Wasm: wasm}, {Name: "mybot", Wasm: wasm, Division: "practice"}} {
 		f.mu.Lock()
 		f.state, f.looks = "open", 0
 		f.mu.Unlock()
@@ -367,12 +367,12 @@ func TestSubmitBotAsksForItsTrack(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// No track given: none asked, so the league's default (league).
-	if _, ok := f.asked[0]["track"]; ok || f.asked[1]["track"] != "practice" {
+	// No division given: none asked, so the league's default (league).
+	if _, ok := f.asked[0]["division"]; ok || f.asked[1]["division"] != "practice" {
 		t.Errorf("asked %v", f.asked)
 	}
-	// A track the league has not: refused here, before anything is sent.
-	if _, err := table.SubmitBot(context.Background(), SubmitOptions{Name: "mybot", Wasm: wasm, Track: "lightweight"}); err == nil ||
+	// A division the league has not: refused here, before anything is sent.
+	if _, err := table.SubmitBot(context.Background(), SubmitOptions{Name: "mybot", Wasm: wasm, Division: "lightweight"}); err == nil ||
 		!strings.Contains(err.Error(), "beginner, practice or league") || len(f.asked) != 2 {
 		t.Errorf("%v after %d asks", err, len(f.asked))
 	}
@@ -380,10 +380,10 @@ func TestSubmitBotAsksForItsTrack(t *testing.T) {
 
 func TestABotVersionSaysItsTrack(t *testing.T) {
 	v := BotVersion{Name: "mybot", Version: 2, CreatedAt: 1800000000, Wasm: FileHash{Size: 1 << 20, SHA256: "54917f724b73aa"}}
-	for track, want := range map[string]string{"": "Beginner", "beginner": "Beginner", "practice": "Practice Bot", "league": "League Bot"} {
-		v.Track = track
+	for division, want := range map[string]string{"": "Beginner", "beginner": "Beginner", "practice": "Practice Bot", "league": "League Bot"} {
+		v.Division = division
 		if got := v.String(); !strings.HasSuffix(got, "  "+want) {
-			t.Errorf("track %q: %q", track, got)
+			t.Errorf("division %q: %q", division, got)
 		}
 	}
 }

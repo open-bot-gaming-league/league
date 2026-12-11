@@ -36,7 +36,7 @@ type Entrant struct {
 	// (Reserve). A seat that grows past it has a memory fault.
 	Memory uint64 `json:"memory_bytes,omitempty"`
 	// Account and Version name a coach's version that defends (a
-	// division's pool, Plan.League): the account it is of and its version
+	// pool of coaches' versions, Plan.League): the account it is of and its version
 	// number. A house bot has neither.
 	Account string `json:"account,omitempty"`
 	Version int    `json:"version,omitempty"`
@@ -58,7 +58,7 @@ type Plan struct {
 	Challenger Entrant    `json:"challenger"`
 	Pool       []Entrant  `json:"pool"`
 	// League is how many of the pool, from its start, are coaches'
-	// versions (a division's pool); the rest fill the chairs they leave
+	// versions (the pool of coaches' versions); the rest fill the chairs they leave
 	// (Draw). 0: the pool is all house bots, drawn as DrawTable draws.
 	League int         `json:"league,omitempty"`
 	Table  []TablePlan `json:"table"`

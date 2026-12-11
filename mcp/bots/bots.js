@@ -90,19 +90,19 @@
   fetch("/table/site/api/header", { credentials: "same-origin" }).then(function (r) { return r.json(); })
     .then(function (h) { $("token-ring-help").hidden = !(h.nav && h.nav.ring); }).catch(function () {});
 
-  // The submitted versions, by bot and version, each with its track (bots.py; the help bubble in the column's head
+  // The submitted versions, by bot and version, each with its division (bots.py; the help bubble in the column's head
   // says what each is); where submissions are not set up here (503), the error says so. Submitted and Plays at are
   // left out at a phone's width (bots.css).
   var PLAYS = { 1: "Heads-up tables", 2: "Six-seat and heads-up tables" };
-  var TRACKS = { beginner: "Beginner", practice: "Practice Bot", league: "League Bot" };
+  var DIVISIONS = { beginner: "Beginner", practice: "Practice Bot", league: "League Bot" };
   function showVersions() {
     return call("GET", "bots").then(function (b) {
       var rows = b.bots.map(function (v) {
         var tr = document.createElement("tr");
-        [v.name, "v" + v.version, when(v.created_at), PLAYS[v.abi] || "\u2014", TRACKS[v.track] || TRACKS.beginner].forEach(function (text, i) {
+        [v.name, "v" + v.version, when(v.created_at), PLAYS[v.abi] || "\u2014", DIVISIONS[v.division] || DIVISIONS.beginner].forEach(function (text, i) {
           var td = document.createElement("td");
           td.textContent = text;
-          td.className = ["", "num", "wide", "wide", "track " + (v.track in TRACKS ? v.track : "beginner")][i];
+          td.className = ["", "num", "wide", "wide", "division " + (v.division in DIVISIONS ? v.division : "beginner")][i];
           tr.appendChild(td);
         });
         return tr;

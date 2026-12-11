@@ -114,7 +114,7 @@ COPY mcp/session_dir.py mcp/session_web.py mcp/session_store.py mcp/session_open
 # OBGL_SESSION_PLANS_TOPIC is set; the server imports it either way. It
 # imports session_sweep.py for the open-sessions record the sweep reads,
 # credits.py for the balance a session is paid from, and division_pool.py
-# for the divisions (bots.py files versions into a division's pool too).
+# for the divisions and pools (bots.py files versions into a pool too).
 COPY mcp/session_queue.py mcp/session_sweep.py mcp/credits.py mcp/division_pool.py ./mcp/
 # Open sessions run in waves (OBGL_SESSION_RUN_BUCKET): the scheduler and
 # its steps (session_run.py), and the wave jobs' names (session_jobs.py).

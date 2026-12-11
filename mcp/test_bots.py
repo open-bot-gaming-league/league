@@ -164,17 +164,17 @@ async def test_a_submission_becomes_a_version_and_its_files_are_kept_by_sha256(e
 
 
 @pytest.mark.asyncio
-async def test_the_list_gives_each_version_its_track_and_one_from_before_tracks_is_beginner(env):
+async def test_the_list_gives_each_version_its_division_and_one_from_before_divisions_is_beginner(env):
     bots, _ = env
-    sub = await bots.create(ALICE, {**manifest(), "track": "practice"})
+    sub = await bots.create(ALICE, {**manifest(), "division": "practice"})
     upload_all(bots, sub, by_sha(WASM))
     bot = (await checked(bots, ALICE, sub["id"]))["bot"]
-    assert bot["track"] == "practice"
-    old = {k: v for k, v in bot.items() if k != "track"} | {"name": "older"}  # as a version filed before tracks is kept
+    assert bot["division"] == "practice"
+    old = {k: v for k, v in bot.items() if k != "division"} | {"name": "older"}  # as a version filed before divisions is kept
     await bots.store.update("account-bots", ALICE, lambda i: {**i, "versions": [*i["versions"], old]})
-    assert [(v["name"], v["track"]) for v in (await bots.list(ALICE))["bots"]] == [("mybot", "practice"), ("older", "beginner")]
+    assert [(v["name"], v["division"]) for v in (await bots.list(ALICE))["bots"]] == [("mybot", "practice"), ("older", "beginner")]
     kept = (await bots.store.get("account-bots", ALICE))["versions"]
-    assert "track" not in kept[-1]  # read as Beginner, not written
+    assert "division" not in kept[-1]  # read as Beginner, not written
 
 
 @pytest.mark.asyncio

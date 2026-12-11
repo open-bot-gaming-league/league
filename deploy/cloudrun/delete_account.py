@@ -12,7 +12,7 @@ deletes them only with --delete. Exit 1 if it finds no account record.
 
 It reads whole collections (the store keeps `record` as one unindexed JSON
 string, so there is no query): fine at this scale, not a thing to run in a loop.
-It takes the account's versions out of each division's pool (one record
+It takes the account's versions out of each pool (one record
 every coach's versions share: rewritten, not deleted) before anything is
 deleted. It does not touch the game server's hands file (CLOUDRUN.md, "Session state"),
 nor the account's submitted bots' files, ranked tables' records and
@@ -62,12 +62,12 @@ def find(db, account):
     return refs
 
 
-POOLS = ("lightweight",)  # mcp/division_pool.py: each division's pool, one record each
+POOLS = ("lightweight",)  # mcp/division_pool.py: each pool, one record each
 
 
 def pooled(db, account):
     """[(pool key, how many of its entries are the account's versions)]: the
-    division pools that draw the account's versions as defenders."""
+    pools that draw the account's versions as defenders."""
     out = []
     for key in POOLS:
         doc = db.collection("oauth_division-pool").document(key).get()

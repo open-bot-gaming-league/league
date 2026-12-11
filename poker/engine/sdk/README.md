@@ -393,7 +393,7 @@ data as your last version) is not sent again, and a stopped upload resumes:
 run the same submit again. In code: `Table.SubmitBot`, `Table.Bots` and
 `Table.Submission`.
 
-A version is submitted to a track, `-track`, and keeps it (`list` and
+A version is submitted to a division, `-division`, and keeps it (`list` and
 Your bots say which):
 
 - `beginner`: it plays the five beginner fish.
