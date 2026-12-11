@@ -69,7 +69,7 @@ import division_pool
 from bot_files import bot_key, native_key
 from bots import HEADS_UP, HEADS_UP_NOTE, RING, Bots
 import session_run
-from session_queue import NoTableFits, QueueError, Seat, SessionQueue, data_sha
+from session_queue import Filing, NoTableFits, QueueError, Seat, SessionQueue, data_sha
 
 HOUSE = "house/"  # the house bots' files in the bots' bucket, by sha256
 REQUEST = re.compile(r"[A-Za-z0-9_-]{16,100}")  # a start's request key
@@ -170,6 +170,22 @@ class SessionStarter:
         if abi != RING:
             raise QueueError(f"the league could not confirm that {label} is built for six seats (its module's check "
                              "did not say so): submit it again")
+        filing = await self.prepare(account, entry, size, session_id(account, request) if request is not None else None,
+                                    repeat=request is not None)
+        index = await self.queue.commit(filing)
+        return {"session": index["plan"]["session"], "state": index["state"], "tables": index["plan"]["tables"]}
+
+    async def prepare(self, account: str, entry: Mapping, size: int, sid: str | None = None,
+                      repeat: bool = False) -> Filing:
+        """A session for a six-seat version of the account's (Bots.version's
+        entry, with its files), drawn and ready to file (session_queue.Filing):
+        its challenger the version, named "<name> v<version>"; its defenders
+        as start() says. sid: its id (None: a new one); repeat: a request
+        that may come more than once, which answers the session filed
+        under sid if there is one (SessionQueue.add). Without repeat a
+        session filed under sid is refused (QueueError), in the transaction.
+        Raises QueueError for one it refuses."""
+        label = f"{entry['name']} v{entry['version']}"
         division = division_pool.division_of(entry)
         if division_pool.pool_of(division) == division_pool.LIGHTWEIGHT and self.queue.runner is None:
             # A Lightweight session seats coaches' versions, which only a session run in waves can (SessionQueue.add).
@@ -191,14 +207,8 @@ class SessionStarter:
         league, left_out = pool[:len(coaches)], []
         while True:
             try:
-                if request is None:
-                    index = await self.queue.add(account, challenger, [*league, *pool[len(coaches):]], size=size,
-                                                 left_out=left_out)
-                else:
-                    index = await self.queue.add(account, challenger, [*league, *pool[len(coaches):]],
-                                                 session_id=session_id(account, request), repeat=True, size=size,
-                                                 left_out=left_out)
-                break
+                return await self.queue.prepare(account, challenger, [*league, *pool[len(coaches):]], session_id=sid,
+                                                repeat=repeat, size=size, left_out=left_out)
             except NoTableFits:
                 # Other coaches' data must never keep a session from starting: the version with the most
                 # leaves the draw, until a table fits (with none left, fish fill every chair); if none is
@@ -210,8 +220,14 @@ class SessionStarter:
                             label, drop.name, drop.data_bytes)
                 league = [s for s in league if s is not drop]
                 left_out.append(drop.name)
-        return {"session": index["plan"]["session"], "state": index["state"], "tables": index["plan"]["tables"]}
 
+
+
+    def submitted(self, account: str, submission: str) -> str:
+        """The id of the session a submission's version plays (bots.Bots.check
+        files it with the version): from the submission's id, under a name
+        no request key can take (a key has no ':')."""
+        return session_id(account, "submission:" + submission)
 
     def _seat(self, account: str, entry: Mapping, name: str) -> Seat:
         """A version of the account's (Bots.version: with its files) as a

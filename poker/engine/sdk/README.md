@@ -393,6 +393,17 @@ data as your last version) is not sent again, and a stopped upload resumes:
 run the same submit again. In code: `Table.SubmitBot`, `Table.Bots` and
 `Table.Submission`.
 
+Every submission of a six-seat bot plays a session, and is paid for as
+the league accepts it: `-size 10000` (the default, 100 credits) or
+`-size 100000` (900 credits), the hands the session aims for. With too
+few credits the league refuses it before it checks anything, and keeps
+nothing; `submit` prints the session's report page. To play a version the
+league already has in another session, run submit without `-wasm`: its
+newest version, or `-version N`, nothing uploaded, paid for the same way
+(in code: `Table.StartSession`).
+
+    go run ./sdk/cmd/bot submit -name mybot -size 100000
+
 A version is submitted to a division, `-division`, and keeps it (`list` and
 Your bots say which):
 
@@ -402,21 +413,15 @@ Your bots say which):
   League bots. It never defends.
 - `league` (a League Bot, the default): the same as practice, and for 7
   days after the league accepts it, it also defends in other coaches'
-  sessions if it is a six-seat build (a heads-up build can't start a session
-  or defend in one). One bot per coach at any session table. A League entry can't
+  sessions. One bot per coach at any session table. A League entry can't
   be withdrawn.
 
 To choose differently, submit again: the files are not sent twice.
 
-Which build to submit: the league site currently plays heads-up bots,
-built without `-tags obgl_ring`. A six-seat bot (the build above, and the
-beginner fish) plays there once the next league release is out; submitted
-before then, it is accepted but its moves are not played. For today, build
-the heads-up module:
-
-    GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared -o mybot.wasm ./sdk/example
-
-and try it with `-seats 2` (above).
+Which build to submit: a six-seat bot, built with `-tags obgl_ring` (the
+build above). The league takes nothing else: a heads-up module, or one
+whose check does not say it is six-seat, is refused, since no session
+could seat it.
 
 Each version plays a ranked table from the league's queue: your bot and
 ten seats drawn from the house bots, every pair heads-up on a million

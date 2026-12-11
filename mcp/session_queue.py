@@ -78,7 +78,7 @@ import re
 import secrets
 import subprocess
 import time
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -292,6 +292,26 @@ def _inside(path: str) -> bool:
     return path != "" and all(p not in ("", ".", "..") for p in path.split("/")) and "\\" not in path
 
 
+@dataclass(frozen=True)
+class Filing:
+    """A session drawn and ready to file (SessionQueue.prepare): the
+    records its transaction reads and writes (keys), the writes that file
+    it given those records as read (write: it raises NotEnoughCredits if
+    the owner's balance is short of its price, QueueError if the id is
+    taken; None: a repeated request found it filed), and what is done
+    once that transaction has committed (finish: its plan published, or
+    its run request filed and first wave started), which answers its
+    index. A transaction that files more with it calls write inside its
+    own and merges the writes; nothing outside the store is touched
+    before finish. No keys: a repeated request answered from the store,
+    with nothing to file."""
+
+    sid: str
+    keys: list
+    write: Callable[[Mapping], dict | None]
+    finish: Callable[[], Awaitable[dict]]
+
+
 class SessionQueue:
     def __init__(self, store: AuthStore, planner: Planner, publisher: Publisher | None, starter: jobs.JobStarter | None = None,
                  memory: int = JOB_MEMORY, clock: Callable[[], float] = time.time,
@@ -303,7 +323,26 @@ class SessionQueue:
     async def add(self, owner: str, challenger: Seat, pool: Sequence[Seat], tables: int = MAX_TABLES,
                   session_id: str | None = None, hands: int = 0, seed: int = 0, repeat: bool = False,
                   size: int = credits.DEFAULT_SIZE, left_out: Sequence[str] = ()) -> dict:
-        """Queue a session for `owner`'s `challenger` against defenders
+        """Queue a session: prepare() it, then commit() it, on its own."""
+        return await self.commit(await self.prepare(owner, challenger, pool, tables, session_id, hands, seed, repeat,
+                                                    size, left_out))
+
+    async def commit(self, filing: Filing) -> dict:
+        """File a prepared session in a transaction of its own, then
+        finish it (Filing): its index record."""
+        if filing.keys:
+            await self.store.transact(filing.keys, filing.write)
+        return await filing.finish()
+
+    async def prepare(self, owner: str, challenger: Seat, pool: Sequence[Seat], tables: int = MAX_TABLES,
+                      session_id: str | None = None, hands: int = 0, seed: int = 0, repeat: bool = False,
+                      size: int = credits.DEFAULT_SIZE, left_out: Sequence[str] = ()) -> Filing:
+        """A session drawn and ready to file (Filing): a transaction files
+        it (commit(), or one that files more with it: bots.Bots.check
+        files a submitted version and its session in one), then it is
+        finished. What follows is what commit() does with it.
+
+        Queue a session for `owner`'s `challenger` against defenders
         drawn from `pool`, at up to `tables` tables at once (as many as the
         job's memory holds, with each seat's memory reserved): its index
         record as filed.
@@ -353,7 +392,8 @@ class SessionQueue:
         if repeat:  # a plain retry: answered before any planning
             filed = await self.store.get(SESSIONS, sid)
             if filed is not None:
-                return _repeated(filed, owner, challenger, size)
+                answer = _repeated(filed, owner, challenger, size)
+                return Filing(sid, [], lambda got: None, self._answer(answer))
         modules, data = _locations([*pool, challenger])  # a sha the house has: fetched from the house's copy
         if any(s.native_url for s in pool) or (challenger.native_url and not GS.fullmatch(challenger.native_url)):
             raise QueueError("only the challenger's module has an artifact of the league's, at a gs:// path")
@@ -385,7 +425,7 @@ class SessionQueue:
 
         found: list[dict] = []  # set when a repeat finds the session filed meanwhile
 
-        def file(got):
+        def write(got):
             found.clear()  # the transaction may run this again
             if repeat and got[(SESSIONS, sid)] is not None:
                 found.append(_repeated(got[(SESSIONS, sid)], owner, challenger, size))
@@ -412,12 +452,26 @@ class SessionQueue:
                                       "queued": {**theirs.get("queued", {}), sid: index["queued_at"]}}
             return out
 
-        await self.store.transact(keys, file)
-        if found:
-            return found[0]
-        if self.runner is not None:
-            await self._begin(sid, owner, plan, plan_sha, secret, modules, data, native, progress)
+
+        async def finish() -> dict:
+            if found:
+                return found[0]
+            if self.runner is not None:
+                await self._begin(sid, owner, plan, plan_sha, secret, modules, data, native, progress)
+                return index
+            return await self._publish(sid, owner, plan, plan_sha, secret, modules, data, native, index)
+
+        return Filing(sid, keys, write, finish)
+
+    @staticmethod
+    def _answer(index: dict) -> Callable[[], Awaitable[dict]]:
+        async def answer() -> dict:
             return index
+        return answer
+
+    async def _publish(self, sid: str, owner: str, plan: dict, plan_sha: str, secret: str, modules: dict, data: dict,
+                       native: dict, index: dict) -> dict:
+        """A fixed session filed: its plan published, and the job started."""
         message = json.dumps({"v": 1, "plan": plan, "secret": secret, "modules": modules, "data": data, "native": native},
                              separators=(",", ":")).encode()
         try:

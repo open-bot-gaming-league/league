@@ -90,6 +90,7 @@ ACCESS_COOKIE = "obgl_table_at"
 REFRESH_COOKIE = "obgl_table_rt"
 SIGNIN_COOKIE = "obgl_table_signin"
 TABLE_PATH = "/table"
+SESSIONS_PATH = TABLE_PATH + "/sessions"  # a session's page is SESSIONS_PATH/<id> (session_web.py)
 # The sign-in cookies are the whole site's: any page of the league's knows
 # who is signed in, wherever it is served. Before, they were /table's
 # alone; a browser may still hold those, and they are cleared whenever the

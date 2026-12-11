@@ -135,8 +135,9 @@ They need:
    `session-records`). No `parallelism` on the jobs (an execution can't
    override it), so a wave's tasks all run at once; no retries (a task
    that dies has its tables replaced under new numbers).
-3. **The web server** (it files each session and starts its first wave)
-   and **the worker** (it steps each session on its tables' records, and
+3. **The web server** (it files each session and starts its first wave),
+   **the finalize job** (the same, for the session each six-seat
+   submission plays: BOT-STORAGE.md) and **the worker** (it steps each session on its tables' records, and
    starts waves and writes a session's stop marker): `OBGL_SESSION_RUN_BUCKET`,
    `OBGL_SESSION_WAVES=projects/<p>/locations/<r>`; each account
    `roles/storage.objectCreator` on the run bucket, and, on each class's
@@ -153,9 +154,12 @@ A wave's execution sets `OBGL_SESSION_ID`, `OBGL_SESSION_FIRST`,
 outgrew its seat) on its tasks, with its task count and timeout (sessionjob's `main.go`
 says what each is).
 
-Coaches start sessions with `POST /table/sessions/api/new` from the
-signed-in browser, or with the `start_session` tool from their agent
-(mcp/session_start.py). A bot must be built for six seats. A start
+Every six-seat bot a coach submits plays a session, filed and paid for
+in the transaction that files the version (mcp/bots.py). Coaches start
+more for a version the league has with `POST /table/sessions/api/new` from the
+signed-in browser, `POST /table/api/bots/sessions` from their program
+(`go run ./sdk/cmd/bot submit` with no `-wasm`), or the `start_session`
+tool from their agent (mcp/session_start.py). A bot must be built for six seats. A start
 that gives a request key can be sent again safely: the same key from the
 same account answers the session it started and charges nothing more,
 and a start that failed keeps its key, so trying again takes a new one.

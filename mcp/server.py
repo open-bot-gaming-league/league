@@ -390,7 +390,10 @@ def _register_session_tools(server: MCPServer, starter: SessionStarter, account:
     # Strict: a size is a JSON integer, never "10000" or 10000.0 made one (the queue checks which).
     async def start_session(bot: str, version: int | None = None, request: str | None = None,
                             size: Annotated[int, Strict()] = 10000) -> dict:
-        """Start a session for one of your user's submitted bots: it plays
+        """Start another session for one of your user's submitted bots (a
+        submission of a six-seat bot already plays one, paid for when the
+        league accepts it: this plays a version the league has again, as
+        `bot submit` with no -wasm does): it plays
         about a minute at each of several six-seat tables at once, in the
         cloud, and its report is at url. Who it plays is its version's
         division: a Beginner version plays five house fish; a Practice or
@@ -497,7 +500,9 @@ def build_server(base_url: str | None = None, oauth: OAuthConfig | None = None, 
         # Submitted bots (bots.py) and their ranked tables (ranked.py) on
         # the table's API: the same program token; answered 503 when no bot
         # store is configured.
-        register_bot_routes(server, web, bots, ranked)
+        if bots is not None:  # each six-seat version's session is filed with it (bots.py)
+            bots.sessions = session_starter
+        register_bot_routes(server, web, bots, ranked, session_starter)
 
     # mcp 2.3.0 also speaks a newer "modern" Streamable HTTP mode
     # (protocol version 2026-07-28): a self-contained POST per call, no

@@ -37,6 +37,7 @@ type fakeLeague struct {
 	state   string           // the submission's: open, then checking
 	looks   int              // GETs of it while checking: the second answers
 	asked   []map[string]any // each submission request's body
+	session string           // the finalized submission's session_id, if any
 }
 
 func (f *fakeLeague) handler(srv **httptest.Server) http.Handler {
@@ -101,8 +102,12 @@ func (f *fakeLeague) handler(srv **httptest.Server) http.Handler {
 				return
 			}
 		}
-		json.NewEncoder(w).Encode(map[string]any{"id": "s1", "state": "finalized",
-			"bot": BotVersion{Name: "mybot", Version: 1, CreatedAt: 1800000000}, "table": map[string]any{"id": "t1", "position": 2}})
+		done := map[string]any{"id": "s1", "state": "finalized",
+			"bot": BotVersion{Name: "mybot", Version: 1, CreatedAt: 1800000000}, "table": map[string]any{"id": "t1", "position": 2}}
+		if f.session != "" {
+			done["session_id"], done["session_url"] = f.session, "/sessions/"+f.session
+		}
+		json.NewEncoder(w).Encode(done)
 	})
 	rng := regexp.MustCompile(`^bytes (?:(\d+)-(\d+)|\*)/(\d+)$`)
 	mux.HandleFunc("PUT /s/{sha}", func(w http.ResponseWriter, r *http.Request) {
@@ -284,6 +289,31 @@ func TestSubmitBotRefusesDataTheLeagueWouldNot(t *testing.T) {
 	_, err = table.SubmitBot(context.Background(), SubmitOptions{Name: "mybot", Wasm: filepath.Join(dir, "bot.wasm")})
 	if err == nil || !strings.Contains(err.Error(), "401") {
 		t.Fatalf("%v", err)
+	}
+}
+
+// A finalized submission's session id says only which session was filed
+// with the version: its start may since have failed and its price been
+// refunded. So submit names it and links its report, and claims no state.
+func TestSubmitBotSaysOnlyWhichSessionItsVersionHas(t *testing.T) {
+	f, table := newFake(t)
+	f.session = "s-1"
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "bot.wasm"), []byte("\x00asm\x01\x00\x00\x00"))
+	var log []string
+	opt := SubmitOptions{Name: "mybot", Wasm: filepath.Join(dir, "bot.wasm"), Log: func(s string) { log = append(log, s) }}
+	if _, err := table.SubmitBot(context.Background(), opt); err != nil {
+		t.Fatal(err)
+	}
+	var said string
+	for _, l := range log {
+		if strings.HasPrefix(l, "session ") {
+			said = l
+		}
+	}
+	if !strings.Contains(said, "session s-1") || !strings.HasSuffix(said, table.page("/sessions/s-1")) ||
+		strings.Contains(said, "queued") || strings.Contains(said, "paid") {
+		t.Errorf("said %q", said)
 	}
 }
 

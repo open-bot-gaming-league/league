@@ -82,6 +82,15 @@ The finalize job's account, `FINALIZE_ACCOUNT`, gets:
   account's versions, and the ranked table it queues: Firestore);
 - `roles/run.invoker` on `RANKED_JOB`, to start the ranked job when it
   queues a table.
+- what the service has for sessions, since it files each six-seat
+  version's session with the version (SESSION-WORKER.md, "Open sessions,
+  run in waves", item 3): `roles/storage.objectCreator` on the run bucket
+  (the session's run request and secret), and, on each class's session
+  job, `run.jobs.runWithOverrides` and `run.executions.get` (its first
+  wave). The job sets `OBGL_SESSION_RUN_BUCKET` and `OBGL_SESSION_WAVES`
+  as the service does (`finalize-job.yaml`), and refuses to start without
+  them: with a bucket for the bots and no sessions, every version would be
+  filed free.
 
 The ranked job's account reads bots' files: `roles/storage.objectViewer` on
 the bucket (RANKED-TABLES.md).

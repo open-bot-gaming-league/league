@@ -3,14 +3,21 @@ same auth as the rest of it (a program token, or the signed-in page),
 the same rate limit and error shape. bots.py has the rules; bot_files.py
 the storage and, for a local store, the upload routes.
 
-    POST /table/api/bots/submissions               {name, wasm: {size, sha256}, data: [{path, size, sha256}]}
+    POST /table/api/bots/submissions               {name, wasm: {size, sha256}, data: [{path, size, sha256}],
+                                                   division?, size? (its session's hands: 10000, the default, or 100000)}
                                                    -> a submission: {id, state, uploads: [{sha256, size, done, session?}], ...}
     GET  /table/api/bots/submissions/<id>          the same, now
     POST /table/api/bots/submissions/<id>/finalize -> the submission, state checking: queued to be checked
-                                                   (finalize.py); 429 over the hourly limit
+                                                   (finalize.py); 429 over the hourly limit, 402 for a balance
+                                                   short of its session's price
     GET  /table/api/bots/submissions/<id>          while checking: state checking; then finalized, with
-                                                   bot: {name, version, ...} and table: its ranked table,
-                                                   or rejected, with problems
+                                                   bot: {name, version, ...}, table: its ranked table, and
+                                                   (a six-seat bot) session_id and session_url: the session
+                                                   filed and paid for with it; or rejected, with problems
+    POST /table/api/bots/sessions                  {bot, version?, request?, size?} -> {session, state, tables, url}:
+                                                   a stored version's session (session_start.py), charged as
+                                                   any: what submit does without an upload; 400 for one
+                                                   refused, 402 for a balance short of its price
     GET  /table/api/bots                           -> {bots: [the account's versions], open}
     GET  /table/api/tables                         -> {tables: [the account's ranked tables, newest first:
                                                    {id, bot, version, state, queued_at, position?, started_at?,
@@ -51,7 +58,9 @@ from bots import Bots, FinalizeQueue, GoBotCheck, Limits, Refused
 from jobs import starter_from_env
 from oauth.store import AuthStore
 from ranked import RankedTables
-from account_web import TABLE_PATH, AccountWeb, ApiError
+from session_queue import QueueError
+from session_start import SessionStarter
+from account_web import SESSIONS_PATH, TABLE_PATH, AccountWeb, ApiError
 
 
 def bots_from_env(env: Mapping[str, str], store: AuthStore, public_url: str,
@@ -89,7 +98,9 @@ def with_url(table: dict) -> dict:
     return table
 
 
-def register_bot_routes(server: MCPServer, web: AccountWeb, bots: Bots | None, ranked: RankedTables | None = None) -> None:
+def register_bot_routes(server: MCPServer, web: AccountWeb, bots: Bots | None, ranked: RankedTables | None = None,
+                        sessions: SessionStarter | None = None) -> None:
+    """sessions: where a stored version's session is started (session_start.py); None: the sessions route answers 503."""
     def run(step):
         async def handler(request: Request, account: str, party) -> dict:  # noqa: ARG001
             if bots is None:
@@ -104,7 +115,10 @@ def register_bot_routes(server: MCPServer, web: AccountWeb, bots: Bots | None, r
         return await shown(await bots.create(account, await web.json_body(request)))
 
     async def shown(sub: dict) -> dict:
-        """A submission as the API shows it: a finalized one's table as the list does."""
+        """A submission as the API shows it: a finalized one's table as the
+        list does, and its session's page."""
+        if "session_id" in sub:
+            sub = {**sub, "session_url": f"{SESSIONS_PATH}/{sub['session_id']}"}
         if "table" in sub:
             table = await ranked.view(sub["table"]) if ranked else None
             sub = {**sub, "table": with_url(table) if table else {"id": sub["table"]}}
@@ -116,6 +130,17 @@ def register_bot_routes(server: MCPServer, web: AccountWeb, bots: Bots | None, r
     async def finalize(request: Request, account: str) -> dict:
         web.check_origin(request)
         return await shown(await bots.finalize(account, request.path_params["id"]))
+
+    async def again(request: Request, account: str) -> dict:
+        """A stored version's session: the submit command run again with no upload."""
+        if sessions is None:
+            raise ApiError(503, "sessions are not set up on this server")
+        body = await web.json_body(request)
+        try:
+            started = await sessions.start(account, body.get("bot"), body.get("version"), body.get("request"), body.get("size"))
+        except QueueError as e:
+            raise ApiError(getattr(e, "status", 400), str(e)) from None
+        return {**started, "url": f"{SESSIONS_PATH}/{started['session']}"}
 
     async def listing(request: Request, account: str) -> dict:  # noqa: ARG001
         return await bots.list(account)
@@ -137,6 +162,7 @@ def register_bot_routes(server: MCPServer, web: AccountWeb, bots: Bots | None, r
     server.custom_route(api + "/submissions/{id}", methods=["GET"])(run(status))
     server.custom_route(api + "/submissions/{id}/finalize", methods=["POST"])(run(finalize))
     server.custom_route(api, methods=["GET"])(run(listing))
+    server.custom_route(f"{api}/sessions", methods=["POST"])(run(again))
     server.custom_route(f"{TABLE_PATH}/api/tables", methods=["GET"])(web.api(tables))
     server.custom_route(f"{TABLE_PATH}/api/badges", methods=["GET"])(web.api(badges))
     if bots is not None and isinstance(bots.files, LocalFiles):

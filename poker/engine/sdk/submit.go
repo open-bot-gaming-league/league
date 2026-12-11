@@ -2,6 +2,7 @@ package sdk
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -44,11 +46,16 @@ type BotVersion struct {
 //     bots. It never defends.
 //   - league: the same as practice, and for 7 days after the league
 //     accepts it, it also defends in other coaches' sessions if it is a
-//     six-seat build (a heads-up build can't start a session or defend in one). One bot per
+//     six-seat build. One bot per
 //     coach at any session table. A League entry can't be withdrawn.
 //
 // To choose differently, submit again: the same files are not uploaded twice.
 var Divisions = []string{"beginner", "practice", "league"}
+
+// Sizes are the hands a session can aim for, each with its price in
+// credits: 10,000 for 100, 100,000 for 900. Every submission of a
+// six-seat bot plays one, and pays for it; so does StartSession.
+var Sizes = map[int]int{10000: 100, 100000: 900}
 
 // Label is what a version's division is called: "Beginner", "Practice Bot"
 // or "League Bot". A version the league kept before divisions is a Beginner one.
@@ -81,6 +88,9 @@ func submitBody(opt SubmitOptions, wasm FileHash, data []dataFile) map[string]an
 	if opt.Division != "" {
 		body["division"] = opt.Division
 	}
+	if opt.Size != 0 {
+		body["size"] = opt.Size
+	}
 	return body
 }
 
@@ -98,6 +108,10 @@ type SubmitOptions struct {
 	// Division is the division the version is submitted to, and keeps: "" (the
 	// league's default, league), or one of Divisions.
 	Division string
+	// Size is the hands the version's session aims for: 0 (the league's
+	// default, 10000) or one of Sizes. A six-seat version plays a session
+	// as it is accepted, and the submission is charged its price.
+	Size int
 	// Log, if not nil, is told each step in one plain line.
 	Log func(string)
 	// Upload is the client the files go through (to the upload URLs the
@@ -125,6 +139,8 @@ type Submission struct {
 	RequestedAt int64       `json:"requested_at"` // when it was finalized (asked to be checked), unix seconds
 	Problems    []string    `json:"problems"`     // rejected: why
 	Bot         *BotVersion `json:"bot"`          // finalized: the version
+	SessionID   string      `json:"session_id"`   // finalized, a six-seat bot: the session filed with it (its report: how it went)
+	SessionURL  string      `json:"session_url"`  // its page, from the league's root
 	Note        string      `json:"note"`         // finalized: anything the coach should know about it
 	Table       *struct {
 		ID       string `json:"id"`
@@ -180,6 +196,9 @@ func (t *Table) SubmitBot(ctx context.Context, opt SubmitOptions) (BotVersion, e
 	if opt.Division != "" && !slices.Contains(Divisions, opt.Division) {
 		// Before hashing what may be gigabytes: the league would refuse it.
 		return BotVersion{}, fmt.Errorf("sdk: division %q: beginner, practice or league", opt.Division)
+	}
+	if _, ok := Sizes[opt.Size]; opt.Size != 0 && !ok {
+		return BotVersion{}, fmt.Errorf("sdk: size %d: 10000 or 100000 hands", opt.Size)
 	}
 	wasm, err := os.Stat(opt.Wasm)
 	if err != nil {
@@ -313,7 +332,69 @@ func answer(ctx context.Context, api *Table, sub submission, say func(string)) (
 		}
 		say(fmt.Sprintf("ranked table %s %s: ten seats from the house bots; where it placed is in your agent's table_results, and on your table's page once it has played", t.ID, where))
 	}
+	if sub.SessionID != "" {
+		// The id says which session was filed with the version, not how it
+		// stands now: its start can fail after this, and its price be refunded.
+		say(fmt.Sprintf("session %s, filed with this version; its report says how it went and what it cost: %s", sub.SessionID, api.page(sub.SessionURL)))
+	}
 	return *sub.Bot, nil
+}
+
+// SessionOptions is what StartSession starts.
+type SessionOptions struct {
+	Bot     string // the bot's name
+	Version int    // its version; 0: its newest
+	Size    int    // the hands the session aims for: 0 (10000) or one of Sizes
+}
+
+// SessionStart is a session the league queued.
+type SessionStart struct {
+	Session string `json:"session"`
+	State   string `json:"state"`
+	Tables  int    `json:"tables"`
+	URL     string `json:"url"` // its report's page
+}
+
+// StartSession plays a version you submitted before in another session,
+// and pays for it: what SubmitBot does when it files a version, with no
+// upload. The version keeps its division. It sends a request key made for
+// this call, so the league files one session for it however often the
+// request reaches it.
+func (t *Table) StartSession(ctx context.Context, opt SessionOptions) (SessionStart, error) {
+	if _, ok := Sizes[opt.Size]; opt.Size != 0 && !ok {
+		return SessionStart{}, fmt.Errorf("sdk: size %d: 10000 or 100000 hands", opt.Size)
+	}
+	key := make([]byte, 16)
+	if _, err := rand.Read(key); err != nil {
+		return SessionStart{}, err
+	}
+	body := map[string]any{"bot": opt.Bot, "request": hex.EncodeToString(key)}
+	if opt.Version != 0 {
+		body["version"] = opt.Version
+	}
+	if opt.Size != 0 {
+		body["size"] = opt.Size
+	}
+	var s SessionStart
+	if err := t.call(ctx, "POST", "api/bots/sessions", body, &s); err != nil {
+		return SessionStart{}, err
+	}
+	s.URL = t.page(s.URL)
+	return s, nil
+}
+
+// page is a path the league gave ("/table/sessions/s-..."), as an address
+// from the table's URL; as given, if either does not parse.
+func (t *Table) page(path string) string {
+	base, err := url.Parse(t.base())
+	if err != nil {
+		return path
+	}
+	p, err := url.Parse(path)
+	if err != nil {
+		return path
+	}
+	return base.ResolveReference(p).String()
 }
 
 // Bots lists your account's submitted bots, every version, by name.

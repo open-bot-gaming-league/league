@@ -4,10 +4,10 @@ numbered version of a named bot of the account's. Auth is the account's
 program token (programs.py), on the table's API (bot_web.py has the routes).
 
     bot-submissions  submission id -> {account, name, wasm: {size, sha256},
-                     data: [{path, size, sha256}], division, state, created_at,
+                     data: [{path, size, sha256}], division, size, state, created_at,
                      sessions: {sha256: upload session} while open,
                      lease_until, attempts while a runner checks it,
-                     version, bot, table once finalized, ...}
+                     version, bot, table, session_id once finalized, ...}
                      state: open (uploading) -> checking (queued to be checked)
                             -> finalized (a version) | rejected (problems)
                             | superseded (the account started another)
@@ -37,6 +37,22 @@ the same name, which picks the first up where it left off.
 A submission names its division (division_pool.DIVISIONS; League if it names
 none), and its version keeps it: a division is never changed after.
 
+Every six-seat version plays a session, and is paid for as one: a
+submission names its session's size (credits.SIZES; the default if it
+names none), and the transaction that files the version also files its
+session (session_queue: drawn by sessions, session_start.SessionStarter)
+and takes its price from the account's balance; a balance short of it
+files neither, and the submission is rejected, with why. Asking to
+finalize is refused (402) while the balance is short of the price, so
+the coach hears it before the check, and the submission stays open. A
+session that does not start once filed is marked failed and its price
+given back (session_queue); the version stays. With sessions set up, a
+module that is not a six-seat bot (a heads-up one, or one the check does
+not say) is rejected: no session could seat it. Versions filed before
+stay. Without sessions (none set up here: the local stack, tests),
+versions are filed as before, with no session and no charge, heads-up
+ones with their ranked tables.
+
 Throttle: Limits.per_hour finalize requests per account in any hour
 (OBGL_BOT_SUBMITS_PER_HOUR, default 1). Checked when a submission is made
 and again when finalize is asked, before it is queued; a refused finalize
@@ -50,8 +66,10 @@ Records that change together are written in one transaction
 (the account's record, the submission, the finalize queue), filing a
 checked version (the account's versions, the submission finalized with its
 ranked table, the table, the ranked queue, the account's tables, off the
-finalize queue: ranked.py's part through `ranked`; and, for a League
-six-seat version, the Lightweight pool: division_pool.py), and rejecting one (the
+finalize queue: ranked.py's part through `ranked`; for a six-seat version,
+its session and the charge for it: session_queue.py's part through
+`sessions`; and, for a League six-seat version, the Lightweight pool:
+division_pool.py), and rejecting one (the
 submission, the account's record, off the queue). Only the bucket's files
 (bot_files.py) are outside it: they are read, promoted and removed before
 the transaction, by steps that may be done again.
@@ -74,10 +92,12 @@ from typing import Protocol
 import anyio
 import anyio.to_thread
 
+import credits
 import division_pool
 from bot_files import BotFiles, Changed, bot_key, native_key, upload_key
 from jobs import JobStarter, kick, taken
 from oauth.store import AuthStore, Key, Record
+from session_queue import Filing, NotEnoughCredits, QueueError
 
 log = logging.getLogger("obgl.bots")
 
@@ -88,6 +108,8 @@ OPEN_FOR = 7 * DAY  # an open submission lasts as long as a Cloud Storage upload
 NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
 SHA256 = re.compile(r"[0-9a-f]{64}")
 WASM_MAGIC = b"\0asm"
+NOT_SIX_SEAT = ("the league takes six-seat bots only: build it with -tags obgl_ring (a heads-up bot, or one whose "
+                "module does not say, plays no session)")
 BUSY_CHECKING = "your last submission is still being checked: wait for its answer, then submit again"
 
 
@@ -232,6 +254,20 @@ class Ranked(Protocol):
         ...
 
 
+class Sessions(Protocol):
+    """What a version's session needs of the transaction that files the
+    version (session_start.SessionStarter)."""
+
+    def submitted(self, account: str, submission: str) -> str:
+        """The id of the session a submission's version plays."""
+        ...
+
+    async def prepare(self, account: str, entry: Mapping, size: int, sid: str | None = None,
+                      repeat: bool = False) -> Filing:
+        """The version's session, drawn and ready to file; QueueError if it is refused."""
+        ...
+
+
 class FinalizeQueue:
     """The submissions waiting to be checked, in the order asked
     (finalize-queue "queue": {submissions: [id, ...], started_at}), and
@@ -294,6 +330,10 @@ class Bots:
         self.measure, self.precompile = measure, precompile
         self.ranked = ranked
         self.queue = queue if queue is not None else FinalizeQueue(store, clock)
+        # Where each six-seat version's session is drawn (session_start.SessionStarter, which reads
+        # versions here, so it is set after both are made); None: versions file with no session and
+        # no charge (a server with sessions off: the local stack, tests).
+        self.sessions: Sessions | None = None
         self._locks: dict[str, anyio.Lock] = {}
 
     def _lock(self, account: str) -> anyio.Lock:
@@ -375,14 +415,14 @@ class Bots:
         being checked, if it declares the same files under the same name):
         its status()."""
         name, wasm, data = self._manifest(body)
-        division = _division(body)
+        division, size = _division(body), _size(body)
         async with self._lock(account):
             index = await self._index(account)
             for kept, state in ((index.get("checking"), "checking"), (index["open"], "open")):
                 old = await self.store.get("bot-submissions", kept) if kept else None
                 if old is not None and old["state"] == state and (state == "checking" or old["expires_at"] > self.clock()) \
                         and (old["name"], old["wasm"], old["data"]) == (name, wasm, data) \
-                        and division_pool.division_of(old) == division:
+                        and division_pool.division_of(old) == division and _size_of(old) == size:
                     return await self._status(kept, old)
             self._throttle(index)
             if index["open"]:
@@ -390,7 +430,7 @@ class Bots:
             sid = secrets.token_hex(16)
             now = int(self.clock())
             sub = {"account": account, "name": name, "wasm": wasm, "data": data, "state": "open",
-                   "created_at": now, "expires_at": now + OPEN_FOR, "division": division}
+                   "created_at": now, "expires_at": now + OPEN_FOR, "division": division, "size": size}
             await self.store.put("bot-submissions", sid, sub)
             await self.store.update("account-bots", account, lambda i: {**(i or {"versions": []}), "open": sid})
             return await self._status(sid, sub)
@@ -424,8 +464,9 @@ class Bots:
         file and the module, then files the version or rejects it): its
         status(), state checking. Asked again while it is checked: the same.
         Refused(409) if it is not open, or another of the account's is
-        being checked; Refused(429) if the account is over its hourly limit
-        (it stays open). The account's record, the submission and the queue
+        being checked; Refused(429) if the account is over its hourly limit,
+        Refused(402) if its balance is short of the price of the session it
+        asks for (it stays open, either way). The account's record, the submission and the queue
         are written in one transaction."""
         async with self._lock(account):
             sub = await self._own(account, sid)
@@ -434,7 +475,7 @@ class Bots:
             index = await self._index(account)
             other = index.get("checking")
             other = other if other and other != sid else None
-            keys = [("account-bots", account), ("bot-submissions", sid), FINALIZE_QUEUE]
+            keys = [("account-bots", account), ("bot-submissions", sid), FINALIZE_QUEUE, (credits.KIND, account)]
             if other:
                 keys.append(("bot-submissions", other))
 
@@ -453,6 +494,10 @@ class Bots:
                     raise Refused(409, [BUSY_CHECKING])
                 self._throttle(i)
                 now = self.clock()
+                price = credits.SIZES[_size_of(s)]
+                if self.sessions is not None and credits.balance(r[(credits.KIND, account)], now) < price:
+                    # Read only: the version's session is paid for when it is filed (check), with the version.
+                    raise Refused(402, [credits.short(r[(credits.KIND, account)], now, price)])
                 asked = [t for t in i.get("asked", []) if t > now - HOUR]  # the last hour's: what the limit counts
                 s = {k: v for k, v in s.items() if k not in ("expires_at", "sessions")}
                 s.update(state="checking", requested_at=int(now))
@@ -479,8 +524,12 @@ class Bots:
         keeping them as the account's) is done first and may be done again
         by the next start; filing the version is one transaction: the
         account's versions, the submission finalized (with its ranked
-        table's id), the ranked table queued (ranked.py's records), and the
-        submission off the finalize queue."""
+        table's id, and its session's), the ranked table queued (ranked.py's
+        records), a six-seat version's session queued and paid for
+        (session_queue.py's records), and the submission off the finalize
+        queue. Its session is drawn before (no table fits its own data:
+        rejected), and started after (session_queue.Filing.finish); a
+        balance short of its price rejects the submission, nothing filed."""
         sub = await self.store.get("bot-submissions", sid)
         if not self.pending(sub):
             return
@@ -488,6 +537,10 @@ class Bots:
         problems, abi = await anyio.to_thread.run_sync(lambda: self._verify(account, sid, sub))
         if problems:
             await self.reject(sid, sub, problems)
+            return
+        if abi != RING and self.sessions is not None:
+            # A heads-up bot, or one the check would not say: no session could seat it, and here every version plays one.
+            await self.reject(sid, sub, [NOT_SIX_SEAT])
             return
         memory = await anyio.to_thread.run_sync(lambda: self._memory(account, sid, sub))
         if "refused" in memory:
@@ -498,29 +551,38 @@ class Bots:
         keys = [("account-bots", account), ("bot-submissions", sid), FINALIZE_QUEUE, division_pool.KEY]
         if self.ranked is not None:
             keys += self.ranked.filing(account, sid)
+        filing = None
+        if self.sessions is not None:
+            # Its session, drawn now (outside the transaction: it runs the planner), filed in the
+            # transaction below with the version, and paid for there: no version without its session.
+            drawn = self._entry(await self._index(account), sub, sid, abi, memory)
+            try:
+                filing = await self.sessions.prepare(account, {**drawn, "files": sub["data"]}, _size_of(sub),
+                                                     self.sessions.submitted(account, sid))
+            except QueueError as e:  # it could never play one (no table fits its own data): no version
+                await self.reject(sid, sub, [f"its session: {e}"])
+                return
+            keys += filing.keys
 
         def file(r):
             s = r[("bot-submissions", sid)]
             if not self.pending(s):
                 return None  # its account deleted, or filed by another start
             i = r[("account-bots", account)] or {"versions": [], "open": None}
-            # A version already filed for it: one filed by the runner before
-            # these transactions, stopped before it marked the submission
-            # finalized (the only way a checking submission has one).
-            entry = next((v for v in i["versions"] if v.get("submission") == sid), None)
-            if entry is None:
-                version = 1 + max((v["version"] for v in i["versions"] if v["name"] == s["name"]), default=0)
-                entry = {"name": s["name"], "version": version, "submission": sid, "created_at": int(self.clock()),
-                         "wasm": s["wasm"], "data_files": len(s["data"]),
-                         "data_bytes": sum(f["size"] for f in s["data"]),
-                         "division": division_pool.division_of(s)} \
-                    | ({"abi": abi} if abi is not None else {}) | memory
+            entry = self._entry(i, s, sid, abi, memory)
+            if entry not in i["versions"]:
                 i = {**i, "versions": [*i["versions"], entry]}
             s = {**_settled(s), "state": "finalized", "version": entry["version"],
                  "finalized_at": entry["created_at"], "bot": entry}
             writes = {}
+            if filing is not None:
+                if entry["version"] != drawn["version"]:
+                    raise _Redraw()
+                writes = filing.write(r)  # NotEnoughCredits: nothing at all is filed
+                s["session_id"] = filing.sid
             if self.ranked is not None:
-                writes, s["table"] = self.ranked.file(r, account, entry)
+                ranked, s["table"] = self.ranked.file(r, account, entry)
+                writes.update(ranked)
             writes.update({("account-bots", account): {**i, "checking": None if i.get("checking") == sid else i.get("checking")},
                            ("bot-submissions", sid): s})
             q = _without(r[FINALIZE_QUEUE], sid)
@@ -531,8 +593,35 @@ class Bots:
                 writes[division_pool.KEY] = division_pool.entered(r[division_pool.KEY], account, entry, self.clock())
             return writes
 
-        if await self.store.transact(keys, file) and self.ranked is not None:
+        try:
+            if not await self.store.transact(keys, file):
+                return
+        except NotEnoughCredits as e:
+            await self.reject(sid, sub, [str(e)])
+            return
+        except _Redraw:
+            raise RuntimeError(f"submission {sid}: the account's versions changed while its session was drawn") from None
+        if filing is not None:
+            try:
+                await filing.finish()
+            except Exception:  # the session is marked failed and its price given back (session_queue); the version stays
+                log.exception("submission %s: version filed, but its session %s did not start", sid, filing.sid)
+        if self.ranked is not None:
             await self.ranked.queued()
+
+    def _entry(self, index: dict, sub: dict, sid: str, abi: int | None, memory: dict) -> dict:
+        """The version a submission files as: the account's version filed
+        for it already, if there is one (filed by the runner before these
+        transactions, stopped before it marked the submission finalized:
+        the only way a checking submission has one), else the next of its
+        name, made now."""
+        entry = next((v for v in index["versions"] if v.get("submission") == sid), None)
+        if entry is not None:
+            return entry
+        version = 1 + max((v["version"] for v in index["versions"] if v["name"] == sub["name"]), default=0)
+        return {"name": sub["name"], "version": version, "submission": sid, "created_at": int(self.clock()),
+                "wasm": sub["wasm"], "data_files": len(sub["data"]), "data_bytes": sum(f["size"] for f in sub["data"]),
+                "division": division_pool.division_of(sub)} | ({"abi": abi} if abi is not None else {}) | memory
 
     async def reject(self, sid: str, sub: dict, problems: list[str]) -> None:
         """End a queued submission without a version: its uploads removed,
@@ -641,7 +730,7 @@ class Bots:
             await self.store.put("bot-submissions", sid, sub)
         out = {"id": sid, "name": sub["name"], "state": sub["state"], "created_at": sub["created_at"],
                "wasm": sub["wasm"], "data": sub["data"], "uploads": uploads}
-        for k in ("version", "problems", "expires_at", "requested_at", "bot", "table"):
+        for k in ("version", "problems", "expires_at", "requested_at", "bot", "table", "division", "size", "session_id"):
             if k in sub:
                 out[k] = sub[k]
         if sub.get("bot", {}).get("abi") == HEADS_UP:
@@ -792,6 +881,25 @@ def _division(body: Mapping) -> str:
     if division not in division_pool.DIVISIONS:
         raise Refused(400, ["division: " + ", ".join(division_pool.DIVISIONS[:-1]) + " or " + division_pool.DIVISIONS[-1]])
     return division
+
+
+def _size(body: Mapping) -> int:
+    """The size of the session a submission asks for (credits.SIZES: the
+    hands it aims for; the default if it names none), or Refused. A JSON
+    integer only: not "10000", not 10000.0, not true."""
+    size = body.get("size", credits.DEFAULT_SIZE)
+    if type(size) is not int or size not in credits.SIZES:
+        raise Refused(400, ["size: the hands its session aims for, " + " or ".join(str(n) for n in credits.SIZES)])
+    return size
+
+
+def _size_of(sub: Mapping) -> int:
+    """A submission's session size: as it asked, or the default (one made before submissions had sizes)."""
+    return sub.get("size", credits.DEFAULT_SIZE)
+
+
+class _Redraw(Exception):
+    """The account's versions changed between drawing a version's session and filing it."""
 
 
 def _clean_path(path: str) -> bool:

@@ -333,12 +333,13 @@ async def test_the_browser_starts_a_session(start_site):
     with start_site(pub) as site:
         async with site.browser(USER_A) as alice:
             await submit(site.wiring.bots, ME, data=DATA)
+            assert len(pub.messages) == 1  # the submission's own session (bots.py): this is a second
             r = await alice.post("/table/sessions/api/new", json={"bot": "mybot"})
             assert r.status_code == 200, r.text
             sid = r.json()["session"]
-            assert r.json()["url"] == f"/table/sessions/{sid}" and len(pub.messages) == 1
+            assert r.json()["url"] == f"/table/sessions/{sid}" and len(pub.messages) == 2
             rows = (await alice.get("/table/sessions/api/list")).json()["sessions"]
-            assert [row["id"] for row in rows] == [sid]
+            assert [row["id"] for row in rows][0] == sid and len(rows) == 2  # newest first
             for body, why in (({"bot": "nobot"}, "no bot"), ([1], "JSON object"), ({"bot": "mybot", "version": 9}, "version 9")):
                 r = await alice.post("/table/sessions/api/new", json=body)
                 assert r.status_code == 400 and why in r.json()["error"], (body, r.text)
@@ -350,13 +351,13 @@ async def test_the_browser_starts_a_session(start_site):
             assert r.status_code == 403
             r = await alice.post("/table/sessions/api/new", content=b'{"bot": "mybot"}', headers={"content-type": "text/plain"})
             assert r.status_code == 415
-            assert len(pub.messages) == 1 and len((await site.wiring.bots.store.get("account-sessions", ME))["ids"]) == 1
+            assert len(pub.messages) == 2 and len((await site.wiring.bots.store.get("account-sessions", ME))["ids"]) == 2
         async with site.browser(USER_B) as bob:  # Bob has no bot called mybot: Alice's is not his
             r = await bob.post("/table/sessions/api/new", json={"bot": "mybot"})
             assert r.status_code == 400 and "no bot" in r.json()["error"]
         async with httpx2.AsyncClient(base_url=site.base, timeout=10) as anon:
             assert (await anon.post("/table/sessions/api/new", json={"bot": "mybot"})).status_code == 401
-        assert len(pub.messages) == 1
+        assert len(pub.messages) == 2
 
 
 @pytest.mark.asyncio
@@ -393,7 +394,7 @@ async def test_the_agent_starts_a_session(start_site):
             # The route is the browser's: a token is not a browser (and an
             # MCP token is not a program token either).
             assert (await prog.post("/table/sessions/api/new", json={"bot": "mybot"})).status_code in (401, 403)
-    assert len(pub.messages) == 1
+    assert len(pub.messages) == 2  # the submission's own session, and the agent's
 
 
 @pytest.mark.asyncio
@@ -413,9 +414,9 @@ async def test_the_route_queues_a_plan_on_the_emulator(start_site):
             await submit(site.wiring.bots, ME, data=DATA)
             r = await alice.post("/table/sessions/api/new", json={"bot": "mybot"})
             assert r.status_code == 200, r.text
-    got = requests.post(f"{ps}/subscriptions/{name}:pull", json={"maxMessages": 2}, timeout=30).json()["receivedMessages"]
-    assert len(got) == 1
-    m = got[0]["message"]
+    got = requests.post(f"{ps}/subscriptions/{name}:pull", json={"maxMessages": 3}, timeout=30).json()["receivedMessages"]
+    assert len(got) == 2  # the submission's own session, and the route's
+    m = next(g["message"] for g in got if g["message"]["attributes"]["session"] == r.json()["session"])
     msg = json.loads(base64.b64decode(m["data"]))
     assert m["attributes"]["session"] == r.json()["session"] == msg["plan"]["session"]
     assert msg["plan"]["challenger"]["name"] == "mybot v1" and sorted(msg["data"][msg["plan"]["challenger"]["data_sha"]]) == sorted(DATA)
@@ -537,7 +538,7 @@ async def test_the_browser_and_the_agent_send_a_request_key(start_site):
             agent = [json.loads((await mcp.call_tool("start_session", {"bot": "mybot", "request": REQ[::-1]})).content[0].text)
                      for _ in range(2)]
             assert agent[0] == agent[1] and agent[0]["state"] == "queued"
-    assert len(pub.messages) == 2
+    assert len(pub.messages) == 3  # the submission's own session, the browser's and the agent's
 
 
 @pytest.mark.asyncio
@@ -566,6 +567,6 @@ async def test_the_browser_and_the_agent_send_a_size(start_site):
                 assert bad.is_error and "size" in bad.content[0].text, (size, bad)
             ok = json.loads((await mcp.call_tool("start_session", {"bot": "mybot", "size": 10000})).content[0].text)
             assert ok["state"] == "queued"
-    assert len(pub.messages) == 2
-    assert len((await site.wiring.bots.store.get("account-sessions", ME))["ids"]) == 2
-    assert (await site.wiring.bots.store.get("credits", ME))["balance"] == 800
+    assert len(pub.messages) == 3  # the submission's own session too
+    assert len((await site.wiring.bots.store.get("account-sessions", ME))["ids"]) == 3
+    assert (await site.wiring.bots.store.get("credits", ME))["balance"] == 700

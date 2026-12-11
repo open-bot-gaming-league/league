@@ -253,7 +253,7 @@ def main():
                     q.click()
                     assert text.is_visible() and q.get_attribute("aria-expanded") == "true"
                     said = " ".join(text.inner_text().split())
-                    for want in ("Beginner:", "Practice Bot:", "League Bot:", "One bot per coach at any session table", "six-seat build",
+                    for want in ("Beginner:", "Practice Bot:", "League Bot:", "One bot per coach at any session table", "for 7 days",
                                  "until enough other coaches have League bots", "can't be withdrawn"):
                         assert want in said, (width, want, said)
                     box = text.bounding_box()

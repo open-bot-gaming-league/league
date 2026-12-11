@@ -20,6 +20,8 @@ import pytest
 from bot_files import LocalFiles
 from bots import BotRefused, Bots, GoBotCheck, Limits
 from conftest import USER_A, USER_B
+from test_session_queue import sessionplan  # noqa: F401  (the fixture)
+from test_session_start import pool_file  # noqa: F401  (the fixture)
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ENGINE = os.path.join(REPO, "poker", "engine")
@@ -227,3 +229,50 @@ async def test_the_sdk_submits_and_lists(league_of_one, tools, wasm, tmp_path):
     del env["OBGL_TOKEN"]
     done = await anyio.to_thread.run_sync(lambda: bot("list"))
     assert done.returncode == 1 and "no program token" in done.stderr, done.stderr
+
+
+@pytest.mark.asyncio
+async def test_the_sdk_submit_plays_a_session_and_plays_a_stored_version_again(bot_site, tools, tmp_path, sessionplan, pool_file,
+                                                                             monkeypatch):
+    """A six-seat bot submitted plays its session, paid for; submit with
+    no -wasm plays the stored version again, with nothing uploaded."""
+    from conftest import Wiring
+    from session_queue import GoPlanner, SessionQueue
+    from session_start import SessionStarter, load_pool
+    from test_session_queue import Published
+    import session_blobs
+
+    monkeypatch.setenv("OBGL_SESSION_HANDS_BUCKET", "hands")  # sessions are watched there (as start_site)
+    monkeypatch.delenv("OBGL_SESSIONS_DIR", raising=False)
+    monkeypatch.setattr(session_blobs, "GcsBlobs", lambda bucket: session_blobs.MemoryBlobs())
+    ring = tmp_path / "ring.wasm"
+    built = subprocess.run(["go", "build", "-buildmode=c-shared", "-tags", "obgl_ring", "-o", str(ring), "./sdk/example"], cwd=ENGINE,
+                           env={**os.environ, "GOOS": "wasip1", "GOARCH": "wasm"}, capture_output=True, text=True, timeout=600)
+    assert built.returncode == 0, built.stderr
+    pub = Published()
+
+    def wiring(base, store):
+        bots = Bots(store, LocalFiles(str(tmp_path / "store"), base), GoBotCheck(tools["botcheck"]), Limits(per_hour=0))
+        queue = SessionQueue(store, GoPlanner(sessionplan), pub, memory=8 << 30)
+        return Wiring(bots, session_starter=SessionStarter(queue, bots, "tmg-bots", load_pool(pool_file(), "tmg-bots")))
+
+    with bot_site(wiring) as league:
+        env = {**os.environ, "OBGL_TABLE": f"{league.base}/table/", "OBGL_TOKEN": await _token(league)}
+
+        def bot(*args):
+            return subprocess.run([tools["bot"], *args], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=120)
+
+        done = await anyio.to_thread.run_sync(lambda: bot("submit", "-name", "ringbot", "-wasm", "ring.wasm", "-division", "beginner"))
+        assert done.returncode == 0, done.stdout + done.stderr
+        page = re.escape(f"{league.base}/table/sessions/") + r"s-[0-9a-f]{16}"
+        assert re.search(r"^session s-[0-9a-f]{16}, filed with this version; its report says how it went and what it cost: " + page + "$", done.stdout, re.M), done.stdout
+        done = await anyio.to_thread.run_sync(lambda: bot("submit", "-name", "ringbot"))
+        assert done.returncode == 0 and re.fullmatch(r"session s-[0-9a-f]{16}: queued, and paid for; its report: " + page + "\n",
+                                                      done.stdout), done.stdout + done.stderr
+        for args, why in ((("-division", "league"), "-data and -division go with -wasm"),
+                          (("-version", "1", "-wasm", "ring.wasm"), "-version goes without -wasm"),
+                          (("-size", "5000"), "size 5000: 10000 or 100000 hands")):
+            done = await anyio.to_thread.run_sync(lambda: bot("submit", "-name", "ringbot", *args))
+            assert done.returncode == 1 and why in done.stderr, (args, done.stderr)
+        assert len(pub.messages) == 2
+        assert (await league.store.get("credits", f"github:{USER_A['id']}"))["balance"] == 800

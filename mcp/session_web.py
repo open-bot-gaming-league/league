@@ -47,9 +47,8 @@ from session_dir import SESSION_STOPS, STOPS, defense_row, run_log, seats, start
 from session_queue import QueueError
 from session_start import SessionStarter
 from session_store import Expired, SessionStore
-from account_web import _PAGE_HEADERS, BROWSER, TABLE_PATH, AccountWeb, ApiError, _here
+from account_web import _PAGE_HEADERS, BROWSER, SESSIONS_PATH, AccountWeb, ApiError, _here
 
-SESSIONS_PATH = TABLE_PATH + "/sessions"
 STATIC = Path(__file__).parent / "sessions"
 FILES = ("sessions.js", "sessions.css")
 PAGE = 25  # rows a page of the list

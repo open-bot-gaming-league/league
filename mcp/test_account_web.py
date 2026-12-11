@@ -51,7 +51,7 @@ async def test_your_bots_needs_sign_in_but_its_files_do_not(site):
         assert '<script src="/table/site/help.js" defer></script>' in page.text and "/table/site/help.css" in page.text
         bubble = page.text[page.text.index('<span class="help" id="division-help">'):]
         bubble = bubble[:bubble.index("</th>")]
-        for said in ("Beginner:", "Practice Bot:", "League Bot:", "One bot per coach at any session table", "six-seat build",
+        for said in ("Beginner:", "Practice Bot:", "League Bot:", "One bot per coach at any session table", "defends in other coaches' sessions",
                      "until enough other coaches have League bots", "A League entry can't be withdrawn"):
             assert said in bubble, said
         assert "frame-ancestors 'none'" in page.headers["content-security-policy"]
