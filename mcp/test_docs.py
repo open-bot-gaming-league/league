@@ -210,9 +210,10 @@ def test_the_agent_is_told_where_the_real_answer_to_how_good_is():
 
 def test_readme_and_agents_describe_no_heads_up_game():
     """The heads-up table has no public route: the docs a person or an
-    agent is sent to don't describe it, or the retired house bots."""
+    agent is sent to (the SDK's own README included) don't describe it,
+    or the retired house bots."""
     for path in (FILES["/docs/README.md"], FILES["/docs/AGENTS.md"], FILES["/docs/WAYS-TO-PLAY.md"], FILES["/docs/SDK.md"],
-                 FILES["/docs/CODING-AGENT.md"]):
+                 FILES["/docs/CODING-AGENT.md"], os.path.join(REPO, "poker", "engine", "sdk", "README.md")):
         with open(path, encoding="utf-8") as f:
             text = f.read()
         for gone in ("heads-up", "Heads-up", "Bot Poker", "Turtle", " Ox", "50 bb", "50 big blinds", "Dove", "Clam", "Shark",
