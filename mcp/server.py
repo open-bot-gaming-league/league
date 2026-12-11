@@ -1,7 +1,6 @@
 """MCP server for Bot Poker: docs() returns the documents, rules() the
 heads-up game's rules (the table a bot of the user's plays with the Go
-SDK), table_results() reads a ranked table's results, and with sign-in and
-the six-seat table (OBGL_RING_URL) the ring tools play it (ring_table,
+SDK), and with sign-in and the six-seat table (OBGL_RING_URL) the ring tools play it (ring_table,
 ring_join, ring_act, ring_next: _register_ring_tools). See docs/AGENTS.md
 for what this is and how to read it; for the stdio mode, add it to your MCP
 client config as a stdio server (command `python`, args
@@ -11,7 +10,7 @@ Two transports, one server:
 
 - **stdio** (default) -- one process serves one client. This is what
   Claude Desktop and a local `python server.py` get. With no sign-in it
-  has no table to play: docs(), rules() and table_results(id).
+  has no table to play: docs() and rules().
 - **Streamable HTTP** (`OBGL_TRANSPORT=http`) -- the transport
   claude.ai custom connectors speak, and what deploy/cloudrun/ serves.
 
@@ -69,10 +68,8 @@ import logging
 import os
 import socket
 import sys
-import time
 from collections.abc import Callable
 from typing import Annotated
-from urllib.parse import quote
 
 import anyio.to_thread
 from pydantic import Strict
@@ -89,7 +86,7 @@ from starlette.responses import HTMLResponse, JSONResponse, Response  # noqa: E4
 from oauth import OAuthConfig, register_login_routes  # noqa: E402
 from markdown_lite import render_markdown  # noqa: E402
 from pages import LEGAL_PAGES, SMALL_STYLE, legal_links, render  # noqa: E402
-from table_client import TableClient, TableError  # noqa: E402
+from table_client import TableClient  # noqa: E402
 from session_dir import SessionDir  # noqa: E402
 from session_web import SESSIONS_PATH, SessionWeb, register_session_routes  # noqa: E402
 from session_store import from_env as session_store_from_env  # noqa: E402
@@ -101,10 +98,8 @@ from table_web import TableWeb, register_table_routes  # noqa: E402
 from ring_view import view as ring_view  # noqa: E402
 from bot_web import bots_from_env, register_bot_routes  # noqa: E402
 from bots import Bots  # noqa: E402
-from badges import settings_from_env as badge_settings_from_env  # noqa: E402
 from finalize import Finalizer  # noqa: E402
-from jobs import starter_from_env, with_runner  # noqa: E402
-from ranked import RankedTables, runner_from_env  # noqa: E402
+from jobs import with_runner  # noqa: E402
 from credits import Credits  # noqa: E402
 from session_queue import QueueError, queue_from_env  # noqa: E402
 from session_start import SessionStarter, session_starter_from_env  # noqa: E402
@@ -167,7 +162,7 @@ DOC_SUMMARIES = {
     "readme": "what this is and how to play",
     "agents": "the agent's entry point: tools, rules, notation",
     "ways-to-play": "the ladder of ways to play",
-    "sdk": "play faster: your own bot, set up by your coding agent, playing your table, and ranked play: how good it is",
+    "sdk": "play faster: your own bot, set up by your coding agent, playing your table and the league's sessions",
     "news": "what changed on the site, release by release, newest first",
 }
 # The news (docs/NEWS.md) as a web page.
@@ -418,7 +413,7 @@ def _register_session_tools(server: MCPServer, starter: SessionStarter, account:
 
 
 def build_server(base_url: str | None = None, oauth: OAuthConfig | None = None, bots: Bots | None = None,
-                 ranked: RankedTables | None = None, ring_url: str | None = None,
+                 ring_url: str | None = None,
                  sessions_dir: str | None = None, session_starter: SessionStarter | None = None) -> MCPServer:
     """ring_url: the six-seat ring table (the arena's cmd/ringtable), served
     at /table/ring/ with sign-in; default $OBGL_RING_URL, and none if unset.
@@ -466,11 +461,10 @@ def build_server(base_url: str | None = None, oauth: OAuthConfig | None = None, 
             "(/table/bots/ on this site) and save it in that agent's workspace folder, never in a chat. "
             "No git or Go commands unless they ask. "
             "If your user asks what a good score is, whether they are winning, who is the best, "
-            "or how good their bot is, say that a ranked table is the real answer: their coding "
-            "agent builds the bot as wasm and submits it (bot submit), the league plays it at an "
-            "eleven-player table from the queue, and table_results() reads them where it placed "
-            "and any badges it earned. Offer the prompt from docs('agents') ('When your user asks "
-            "how good their bot is')."
+            "or how good their bot is, say that a session is the real answer: their coding "
+            "agent builds the bot as wasm and submits it (bot submit), and every submission plays "
+            "a session against other bots, whose page shows how it did. Offer the prompt from "
+            "docs('agents') ('When your user asks how good their bot is')."
         ),
     )
     _register_docs_routes(server, oauth)
@@ -482,7 +476,7 @@ def build_server(base_url: str | None = None, oauth: OAuthConfig | None = None, 
     if provider is not None:
         register_login_routes(server, provider)
         register_account_routes(server, web)
-        register_table_routes(server, TableWeb(web, Tables(oauth.store, client), client, ranked=ranked))
+        register_table_routes(server, TableWeb(web, Tables(oauth.store, client), client))
         if ring_url:
             ring = RingWeb(web, TableClient(ring_url))
             register_ring_routes(server, ring)
@@ -497,12 +491,11 @@ def build_server(base_url: str | None = None, oauth: OAuthConfig | None = None, 
         if session_starter is not None:  # sessions cost credits: the header shows the balance
             web.credits = Credits(session_starter.queue.store)
             _register_session_tools(server, session_starter, _account, f"{oauth.public_url.rstrip('/')}{SESSIONS_PATH}/")
-        # Submitted bots (bots.py) and their ranked tables (ranked.py) on
-        # the table's API: the same program token; answered 503 when no bot
-        # store is configured.
-        if bots is not None:  # each six-seat version's session is filed with it (bots.py)
+        # Submitted bots (bots.py) on the table's API: the same program
+        # token; answered 503 when no bot store is configured.
+        if bots is not None:  # each version's session is filed with it (bots.py)
             bots.sessions = session_starter
-        register_bot_routes(server, web, bots, ranked, session_starter)
+        register_bot_routes(server, web, bots, session_starter)
 
     # mcp 2.3.0 also speaks a newer "modern" Streamable HTTP mode
     # (protocol version 2026-07-28): a self-contained POST per call, no
@@ -555,8 +548,8 @@ def build_server(base_url: str | None = None, oauth: OAuthConfig | None = None, 
         """A document as text. name: 'agents' (the entry point: read this
         first), 'readme', 'ways-to-play', 'sdk' (when your user wants to
         play faster or spend fewer tokens: a bot of their own, set up by
-        their coding agent; and ranked play, when they ask how good it
-        is), 'news' (what changed on the site, release by release),
+        their coding agent, and the league's sessions, when they ask how
+        good it is), 'news' (what changed on the site, release by release),
         'privacy', 'terms', or 'rules' (the static
         rules text; rules() adds the live bet menu and opponents)."""
         try:
@@ -580,39 +573,6 @@ def build_server(base_url: str | None = None, oauth: OAuthConfig | None = None, 
             "bots": info["bots"],
             "docs": ["obgl://docs/AGENTS.md", "obgl://docs/WAYS-TO-PLAY.md"],
         }
-
-    @server.tool()
-    async def table_results(table_id: str = "") -> str:
-        """A ranked table's results, as text to read to your user: where
-        their bot (the challenger) placed, which opponents it beat, lost
-        to, or was too close to call, each with bb/100 ± standard error,
-        and every seat's place. table_id: the ranked table's id; leave it
-        out for the signed-in user's newest ranked table (every bot
-        version they submit plays one), or where it stands if it has not
-        finished."""
-        heading = ""
-        if not table_id:
-            if ranked is None or oauth is None:
-                raise ToolError("give the ranked table's id: this server keeps no list of your ranked tables")
-            newest = await ranked.newest(_account())
-            if newest is None:
-                return ("You have no ranked tables yet. Every bot version you submit (the SDK's `bot submit`, "
-                        "see docs SDK.md) plays one: ten seats drawn from the house bots, and you read where it placed here.\n")
-            name = f"{newest['bot']} v{newest['version']}"
-            if newest["state"] != "done":
-                return _ranked_status(name, newest)
-            table_id = newest["result"]
-            heading = f"Your newest ranked table: {name} (table {table_id}).\n\n"
-        try:
-            answer = await anyio.to_thread.run_sync(lambda: client.results(table_id))
-        except TableError as e:
-            raise ToolError(e.message) from e
-        text = heading + answer["text"]
-        if oauth is not None:
-            text += f"\nThe full report, with every pair: {oauth.public_url.rstrip('/')}/table/results/{quote(table_id, safe='')}\n"
-        if ranked is not None and oauth is not None:
-            text += await _badges_line(ranked, _account(), table_id)
-        return text
 
     @server.custom_route("/version", methods=["GET"])
     async def version(request: Request) -> Response:  # noqa: ARG001
@@ -791,56 +751,16 @@ def _register_ring_tools(server: MCPServer, ring: RingWeb, account: Callable[[],
         return ring_view(s)
 
 
-async def _badges_line(ranked: RankedTables, account: str | None, table_id: str) -> str:
-    """The badges the signed-in account's table earned, if any, as
-    table_results ends with them."""
-    if account is None:
-        return ""
-    earned = await ranked.badges.for_table(account, table_id)
-    if not earned:
-        return ""
-    return "\n" + ranked.badges.table_line(earned, (await ranked.badges.view(account))["points"])
-
-
-def _ranked_status(name: str, table: dict) -> str:
-    """A ranked table that has not finished, in a sentence or two."""
-    def at(t: int) -> str:
-        return time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(t))
-    if table["state"] == "queued":
-        where = f", number {table['position']} in the queue" if "position" in table else ""
-        return f"Your newest ranked table, {name}, is queued{where} (since {at(table['queued_at'])}). Tables play one at a time; ask again later.\n"
-    if table["state"] == "running":
-        return f"Your newest ranked table, {name}, is playing (started {at(table['started_at'])}). Ask again later.\n"
-    return f"Your newest ranked table, {name}, did not finish: {table.get('reason', 'no reason given')}.\n"
-
-
 def main() -> None:
     base_url = os.environ.get("OBGL_TABLE_URL")
     if os.environ.get("OBGL_TRANSPORT", "stdio") == "http":
         # OAuth only exists over HTTP: stdio has no bearer tokens (its one
         # client is whoever launched the process).
         oauth = OAuthConfig.from_env(os.environ, MCP_PATH)
-        # Every finalized bot version queues a ranked table (ranked.py).
         # A finalize queues the submission to be checked (finalize.py): by
         # this process, or by the Cloud Run job this process starts
-        # (OBGL_FINALIZE_JOB). Who plays the tables: this process with
-        # OBGL_RANKED_RUNNER=in-process (the local stack), else the Cloud
-        # Run job, which is started when a table is queued (OBGL_RANKED_JOB,
-        # jobs.py) or by hand.
-        starter = starter_from_env(os.environ, "OBGL_RANKED_JOB")
-        ranked = RankedTables(oauth.store, badges=badge_settings_from_env(os.environ), starter=starter) if oauth else None
-        bots = bots_from_env(os.environ, oauth.store, oauth.public_url, ranked) if oauth else None
-        if bots is None:
-            ranked = None  # no submissions, no tables: the tables route answers 503
-        runner_kind = os.environ.get("OBGL_RANKED_RUNNER", "")
-        if runner_kind not in ("", "in-process"):
-            raise ValueError(f"OBGL_RANKED_RUNNER must be in-process or unset, got {runner_kind!r}")
-        runner = runner_from_env(os.environ, ranked) if runner_kind and ranked and bots else None
-        if runner_kind and runner is None:
-            raise ValueError("OBGL_RANKED_RUNNER=in-process needs sign-in (OBGL_PUBLIC_URL) and bot submissions (OBGL_BOT_STORE)")
-        if starter is not None and (ranked is None or runner is not None):
-            raise ValueError("OBGL_RANKED_JOB needs sign-in (OBGL_PUBLIC_URL) and bot submissions (OBGL_BOT_STORE), "
-                             "and no OBGL_RANKED_RUNNER: the job is the runner")
+        # (OBGL_FINALIZE_JOB).
+        bots = bots_from_env(os.environ, oauth.store, oauth.public_url) if oauth else None
         if os.environ.get("OBGL_FINALIZE_JOB") and bots is None:
             raise ValueError("OBGL_FINALIZE_JOB needs sign-in (OBGL_PUBLIC_URL) and bot submissions (OBGL_BOT_STORE)")
         # Sessions (session_queue.py): queued here and played by the session
@@ -848,17 +768,15 @@ def main() -> None:
         # is set (session_queue.queue_from_env); a half-set env stops here.
         session_starter = session_starter_from_env(os.environ, queue_from_env(os.environ, oauth.store if oauth else None),
                                                    bots)
-        server = build_server(base_url, oauth, bots, ranked, session_starter=session_starter)
+        server = build_server(base_url, oauth, bots, session_starter=session_starter)
         host = os.environ.get("HOST", "0.0.0.0")
         port = int(os.environ.get("PORT", "8080"))
         app = server.streamable_http_app(streamable_http_path=MCP_PATH, host=host)
-        if runner is not None:
-            with_runner(app, runner)
         if bots is not None and bots.queue.starter is None:
             with_runner(app, Finalizer(bots))
         handler = logging.StreamHandler()
         handler.setFormatter(logging.Formatter("%(asctime)s %(name)s %(message)s"))
-        logging.getLogger("obgl").addHandler(handler)  # obgl.bots, .finalize, .ranked: the queues and their jobs
+        logging.getLogger("obgl").addHandler(handler)  # obgl.bots, .finalize: the queue and its job
         logging.getLogger("obgl").setLevel(logging.INFO)
         # What server.run("streamable-http") does, with the app in hand.
         import uvicorn

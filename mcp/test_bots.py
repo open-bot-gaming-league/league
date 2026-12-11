@@ -17,7 +17,7 @@ import pytest
 from bot_files import UPLOAD_PATH, LocalFiles, bot_key, native_key, upload_key
 from bot_web import bots_from_env
 import bots as bots_module
-from bots import BUSY_CHECKING, DAY, HOUR, Bots, Limits, Refused
+from bots import BUSY_CHECKING, DAY, HOUR, RING, Bots, Limits, Refused
 from finalize import Finalizer
 from oauth.store import MemoryStore
 
@@ -33,8 +33,9 @@ class Clock:
         return self.t
 
 
-def accept(wasm: bytes) -> str | None:
-    return None if b"refuse" not in wasm else "it exports no bot (a test module)"
+def accept(wasm: bytes) -> str | int:
+    """The wasm check: a six-seat bot (abi 2), but a module with "refuse" in it."""
+    return RING if b"refuse" not in wasm else "it exports no bot (a test module)"
 
 
 @pytest.fixture
@@ -267,15 +268,14 @@ async def test_the_caps_and_the_manifest_are_checked_before_any_upload(env):
 
 
 @pytest.mark.asyncio
-async def test_a_filed_version_gets_its_ranked_table(env):
-    from ranked import QUEUE, RankedTables, table_id
+async def test_a_filed_version_queues_no_ranked_table(env):
+    """The league plays no ranked tables: a version is filed with none,
+    and none of their records is written."""
     bots, _ = env
-    bots.ranked = ranked = RankedTables(bots.store)
     done = await submit(bots, ALICE)
-    t = await bots.store.get("ranked-tables", done["table"])
-    assert done["table"] == table_id(done["id"]) and (t["account"], t["bot"], t["version"], t["state"]) == (ALICE, "mybot", 1, "queued")
-    assert await ranked.queue() == [done["table"]] == (await bots.store.get("account-ranked", ALICE))["tables"]
-    assert (await bots.store.get("ranked-queue", QUEUE))["tables"] == [done["table"]]
+    assert done["state"] == "finalized" and "table" not in done and "table" not in await bots.store.get("bot-submissions", done["id"])
+    for kind, key in (("ranked-queue", "queue"), ("account-ranked", ALICE), ("ranked-tables", done["id"])):
+        assert await bots.store.get(kind, key) is None
 
 
 @pytest.mark.asyncio
@@ -507,8 +507,9 @@ async def test_a_six_seat_version_gets_the_leagues_native_artifact_beside_its_mo
     assert any("made by another wasmtime" in r.getMessage() for r in caplog.records)
     assert not files.create(key, b"other")  # create never writes over one
 
-    bots.wasm_check = lambda wasm: 1  # heads-up: no session seats it
-    await submit(bots, BOB)
+    bots.wasm_check = lambda wasm: 1  # heads-up: refused, and nothing is made for it
+    with pytest.raises(Refused):
+        await submit(bots, BOB)
     assert files.size(native_key(BOB, hashlib.sha256(WASM).hexdigest())) is None and len(made) == 3
 
     bots.wasm_check = lambda wasm: 2

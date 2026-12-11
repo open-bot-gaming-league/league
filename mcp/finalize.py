@@ -2,10 +2,10 @@
 Bots.finalize queues the submission; Bots.check does the work), done by a
 runner apart from the server's requests. Every file of the submission is
 read back and its size and sha256 compared with what was declared, the
-module goes through the wasm check (a six-seat module is also compiled to
-machine code, kept beside it for session jobs), and then the version is filed with its
-ranked table queued (ranked.py) and, a six-seat one, its session queued and paid for
-(session_queue.py), or the submission is rejected. The coach's
+module goes through the wasm check (and is compiled to machine code, kept
+beside it for session jobs), and then the version is filed with its
+session queued and paid for (session_queue.py), or the submission is
+rejected. The coach's
 program asks after it (GET .../submissions/<id>) until it is one or the
 other.
 
@@ -143,10 +143,9 @@ def main() -> None:
     queued submission, one at a time, and exits when the queue is empty.
 
         OBGL_BOT_STORE, OBGL_BOTCHECK, OBGL_BOT_SUBMITS_PER_HOUR   as the server's (bot_web.py)
-        OBGL_RANKED_JOB             the ranked-table job, started when a table is queued (jobs.py)
         OBGL_SESSION_RUN_BUCKET, OBGL_SESSION_WAVES, OBGL_SESSION_POOL ...
                                     as the server's (session_queue.queue_from_env): each
-                                    six-seat version's session is queued here, as it is filed
+                                    version's session is queued here, as it is filed
         OBGL_FINALIZE_STOP_AFTER    seconds after which it takes no new submission (the
                                     task's timeout less the longest check; default: none)
     """
@@ -155,25 +154,21 @@ def main() -> None:
     sub.add_parser("run", help="check the queued submissions, then exit")
     ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
-    from badges import settings_from_env as badge_settings_from_env
     from bot_web import bots_from_env
-    from jobs import starter_from_env
     from oauth.store import store_from_env
-    from ranked import RankedTables
     from session_queue import queue_from_env
     from session_start import session_starter_from_env
 
     env = os.environ
     store = store_from_env(env)
-    ranked = RankedTables(store, badges=badge_settings_from_env(env), starter=starter_from_env(env, "OBGL_RANKED_JOB"))
-    bots = bots_from_env(env, store, env.get("OBGL_PUBLIC_URL", ""), ranked)
+    bots = bots_from_env(env, store, env.get("OBGL_PUBLIC_URL", ""))
     if bots is None:
         raise SystemExit("the finalize job needs OBGL_BOT_STORE")
-    # Each six-seat version's session is filed with it (bots.py): the job queues it as the server would.
+    # Each version's session is filed with it (bots.py): the job queues it as the server would.
     bots.sessions = session_starter_from_env(env, queue_from_env(env, store), bots)
     if bots.sessions is None and env.get("OBGL_BOT_STORE", "").startswith("gcs:"):
         # A bucket is a deployed league's (a local store is a test's): there, a version is never filed free.
-        raise SystemExit("the finalize job queues each six-seat version's session: set the sessions' env as the "
+        raise SystemExit("the finalize job queues each version's session: set the sessions' env as the "
                          "server's (OBGL_SESSION_RUN_BUCKET and OBGL_SESSION_WAVES, or OBGL_SESSION_PLANS_TOPIC)")
     stop = float(env["OBGL_FINALIZE_STOP_AFTER"]) if env.get("OBGL_FINALIZE_STOP_AFTER") else None
     anyio.run(Finalizer(bots).drain, stop)

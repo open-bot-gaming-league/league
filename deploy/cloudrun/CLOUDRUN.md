@@ -22,9 +22,6 @@ the same image tree on a machine without Docker, see
 - `BOT-STORAGE.md`, `finalize-job.yaml` -- submitted bots' files: how they
   are uploaded to Cloud Storage, the bucket, IAM and settings to turn
   submissions on, and the Cloud Run job that checks each submission.
-- `RANKED-TABLES.md`, `ranked-job.yaml` -- the ranked tables every submitted
-  bot version queues: the Cloud Run job that plays them (the same image),
-  the records bucket the results are served from, IAM, how to start it.
 
 The service answers on `/mcp` (the connector), `/` and `/docs/` (see
 "Docs" below), `/version`, the OAuth routes (see "OAuth" below) and
@@ -146,8 +143,8 @@ Without Docker, Cloud Build can run the same `docker build` step on an
 upload of the repo root (`gcloud builds submit`).
 
 - `--build-arg OBGL_GIT_SHA`: the sha `GET /version` reports, also
-  stamped into every Go program the image builds, so the ranked and
-  session records they write name it. Without it the service reports
+  stamped into every Go program the image builds, so the session
+  records they write name it. Without it the service reports
   `unknown` and the records say `devel`.
 - `--cpu-boost`: extra CPU while an instance starts, when the mapped
   files are first read.
@@ -500,9 +497,9 @@ start, and with it the container (the entrypoint fails closed). A data
 file missing from the directory fails that bot's load at each table
 instead: it stands up before its first hand, and a bot drawn from the
 others in the pool takes the chair.
-The image build checks the data's sha256 but plays no ring table:
-unlike the heads-up guests (`botcheck`, a ranked table at build), the ring
-modules are first exercised when the container starts.
+The image build checks the data's sha256 and runs `botcheck` on one ring
+module (Archerfish), but plays no ring table: the ring modules are first
+played when the container starts.
 The build does compile the ring modules to machine code (`ringtable
 precompile`, into `./arena/ring/native/`, one file per module sha), and the
 entrypoint starts the ring table with `-native ./arena/ring/native`, so it

@@ -1,5 +1,5 @@
 // The league's header: the same on every page of the site (the session
-// pages, Your bots, the tables, the ranked results, and the reading pages: landing,
+// pages, Your bots, the tables, and the reading pages: landing,
 // docs, news, legal; pages.render). Served by the league
 // (account_web.py) at /table/site/league.js; the table pages get it from the
 // league's proxy, which adds it to their <head>, so the tables' own pages

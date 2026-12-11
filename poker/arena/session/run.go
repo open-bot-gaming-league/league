@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/open-bot-gaming-league/league/poker/arena"
-	"github.com/open-bot-gaming-league/league/poker/engine/league"
 	"github.com/open-bot-gaming-league/league/poker/engine/sdk"
 )
 
@@ -64,7 +63,7 @@ func Loading(p Plan, t int, up, now time.Time) TableRecord {
 	if p.Tables > 0 {
 		tp = p.Table[t]
 	}
-	return TableRecord{V: Version, Session: p.Session, Table: t, Seq: 1, PlanSHA: p.SHA(), Runner: league.RunnerVersion(),
+	return TableRecord{V: Version, Session: p.Session, Table: t, Seq: 1, PlanSHA: p.SHA(), Runner: RunnerVersion(),
 		Seed: tp.Seed, HandCap: p.HandCap, State: "loading", Entries: []EntryRecord{},
 		Wall: Wall{UpdatedAt: stamp(now), Times: Times{Up: stamp(up), Loading: stamp(now)}}}
 }
@@ -219,7 +218,7 @@ func (r *runner) run() (TableRecord, error) {
 			}
 		}
 	}()
-	r.rec = TableRecord{V: Version, Session: r.p.Session, Table: r.tp.Table, PlanSHA: r.sha, Runner: league.RunnerVersion(),
+	r.rec = TableRecord{V: Version, Session: r.p.Session, Table: r.tp.Table, PlanSHA: r.sha, Runner: RunnerVersion(),
 		Seed: r.tp.Seed, HandCap: r.p.HandCap, State: "loading", Entries: []EntryRecord{}}
 	r.times = Times{Up: stamp(r.o.Up), Loading: stamp(r.o.Loaded), Ready: stamp(r.o.Ready)}
 	if !r.o.Loaded.IsZero() {

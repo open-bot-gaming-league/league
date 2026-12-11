@@ -29,7 +29,7 @@ restarts.
    - Firestore read/write (`roles/datastore.user`);
    - `roles/storage.objectCreator` + `roles/storage.objectViewer` on the hand-log bucket only.
 
-   - `roles/run.invoker` on the session job only (to start it, as the server starts the ranked job), for the sweep's restarts.
+   - `roles/run.invoker` on the session job only (to start it, as the server starts the finalize job), for the sweep's restarts.
 
    Nothing else: no Pub/Sub publish.
 3. **Push subscription** `session-records-validate` on topic `session-records`:

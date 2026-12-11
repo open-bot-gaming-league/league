@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # One-time setup of a staging project for the league's Cloud Run deploy:
-# everything the service and its two jobs need that can exist before the
-# first image. What each piece is for: ../cloudrun/CLOUDRUN.md,
-# BOT-STORAGE.md and RANKED-TABLES.md.
+# everything the service and its finalize job need that can exist before
+# the first image. What each piece is for: ../cloudrun/CLOUDRUN.md and
+# BOT-STORAGE.md.
 #
 #   deploy/staging/setup.sh [--dry-run] --project=PROJECT --region=REGION
 #
@@ -69,9 +69,7 @@ APIS=(
 REPOSITORY=obgl
 SERVICE_ACCOUNT=obgl-run
 FINALIZE_ACCOUNT=obgl-finalize
-RANKED_ACCOUNT=obgl-ranked
 BOTS_BUCKET=$PROJECT-bots
-RECORDS_BUCKET=$PROJECT-records
 SECRETS=(obgl-github-client-id obgl-github-client-secret obgl-google-client-id obgl-google-client-secret)
 TTL_COLLECTIONS=(oauth_pending oauth_codes oauth_access oauth_refresh)
 
@@ -155,7 +153,6 @@ account() {  # account NAME DISPLAY-NAME
 }
 account "$SERVICE_ACCOUNT" "OBGL Cloud Run runtime"
 account "$FINALIZE_ACCOUNT" "OBGL finalize job"
-account "$RANKED_ACCOUNT" "OBGL ranked tables job"
 
 # A bucket's settings as the storage API names them (--raw), in the
 # order the create line sets them.
@@ -171,11 +168,6 @@ missing "$BUCKET_EXPECT,0,$LIFECYCLE_EXPECT" "${G[@]}" storage buckets describe 
   create "${G[@]}" storage buckets create "gs://$BOTS_BUCKET" --project="$PROJECT" --location="$REGION" \
     --default-storage-class=STANDARD --uniform-bucket-level-access --public-access-prevention \
     --soft-delete-duration=0 --lifecycle-file="$HERE/bots-lifecycle.json"
-# Records: nothing public, soft delete left at its default.
-missing "$BUCKET_EXPECT" "${G[@]}" storage buckets describe "gs://$RECORDS_BUCKET" --raw \
-  --format="value[separator=\",\"]($BUCKET_FIELDS)" &&
-  create "${G[@]}" storage buckets create "gs://$RECORDS_BUCKET" --project="$PROJECT" --location="$REGION" \
-    --default-storage-class=STANDARD --uniform-bucket-level-access --public-access-prevention
 
 for s in "${SECRETS[@]}"; do
   missing "" "${G[@]}" secrets describe "$s" --project="$PROJECT" &&
@@ -195,13 +187,9 @@ bucket_role() {  # bucket_role BUCKET ACCOUNT ROLE
 
 project_role "$SERVICE_ACCOUNT" roles/datastore.user
 project_role "$FINALIZE_ACCOUNT" roles/datastore.user
-project_role "$RANKED_ACCOUNT" roles/datastore.user
 
 bucket_role "$BOTS_BUCKET" "$SERVICE_ACCOUNT" roles/storage.objectUser
 bucket_role "$BOTS_BUCKET" "$FINALIZE_ACCOUNT" roles/storage.objectUser
-bucket_role "$BOTS_BUCKET" "$RANKED_ACCOUNT" roles/storage.objectViewer
-bucket_role "$RECORDS_BUCKET" "$SERVICE_ACCOUNT" roles/storage.objectViewer
-bucket_role "$RECORDS_BUCKET" "$RANKED_ACCOUNT" roles/storage.objectUser
 
 for s in "${SECRETS[@]}"; do
   run "${G[@]}" secrets add-iam-policy-binding "$s" --project="$PROJECT" \

@@ -1,5 +1,5 @@
 """The HTML page shell the server-rendered reading pages use (landing,
-docs index, legal pages, news, a ranked table's page without results): the
+docs index, legal pages, news, an old ranked table's link): the
 league's shell where the league serves its header, else a plain page.
 The sign-in page has its own look (oauth/web.py). Callers escape their
 own content."""

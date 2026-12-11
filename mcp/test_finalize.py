@@ -1,6 +1,6 @@
 """Checking submissions apart from the request (finalize.py, bots.py's
 FinalizeQueue): a finalize queues the submission, state checking; the
-runner files the version and queues its ranked table, or rejects it; one
+runner files the version, or rejects it; one
 runner at a time under a lease, a stopped one's submission checked again;
 the job started when one is queued, and again when a coach asks after one
 no runner holds. Fake starters and a local store: no GCP."""
@@ -21,11 +21,10 @@ import anyio.to_thread
 import pytest
 
 from bot_files import LocalFiles, bot_key
-from bots import FINALIZE_QUEUE, Bots, FinalizeQueue, Limits
+from bots import FINALIZE_QUEUE, HEADS_UP, HEADS_UP_NOTE, NOT_SIX_SEAT, RING, Bots, FinalizeQueue, Limits
 from finalize import MAX_STARTS, Finalizer
 from jobs import START_GRACE
 from oauth.store import FileStore, MemoryStore
-from ranked import QUEUE, RankedTables, table_id
 from test_bots import ALICE, BOB, WASM, Clock, accept, by_sha, manifest, upload_all
 
 ME_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -44,10 +43,9 @@ class Starter:
 
 def _league(tmp_path, check=accept, starter=None, store=None):
     clock, store = Clock(), store or MemoryStore()
-    ranked = RankedTables(store, clock)
     bots = Bots(store, LocalFiles(str(tmp_path / "bots"), "http://league.test"), check, Limits(per_hour=0), clock,
-                ranked=ranked, queue=FinalizeQueue(store, clock, starter))
-    return bots, ranked, clock
+                queue=FinalizeQueue(store, clock, starter))
+    return bots, clock
 
 
 async def _asked(bots, account, wasm=WASM, name="mybot"):
@@ -60,31 +58,47 @@ async def _asked(bots, account, wasm=WASM, name="mybot"):
 
 @pytest.mark.asyncio
 async def test_a_finalize_is_checked_by_the_runner_and_files_the_version_and_its_table(tmp_path):
-    bots, ranked, _ = _league(tmp_path)
+    bots, _ = _league(tmp_path)
     sid = await _asked(bots, ALICE)
     assert (await bots.status(ALICE, sid))["state"] == "checking"
     assert (await bots.list(ALICE))["bots"] == []  # nothing is a version until it is checked
     await Finalizer(bots).drain()
     done = await bots.status(ALICE, sid)
-    assert done["state"] == "finalized" and done["bot"]["version"] == 1 and done["table"] == table_id(sid)
+    assert done["state"] == "finalized" and done["bot"]["version"] == 1 and "table" not in done
     assert "lease_until" not in await bots.store.get("bot-submissions", sid)
     assert (await bots.list(ALICE))["bots"] == [done["bot"]]
-    assert await ranked.queue() == [table_id(sid)] and await bots.queue.submissions() == []
+    assert await bots.queue.submissions() == []
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("said, abi, note", [(2, 2, False), (1, 1, True), (None, None, False)])
-async def test_the_version_keeps_the_abi_the_check_said(tmp_path, said, abi, note):
-    """A six-seat bot's version says abi 2; a heads-up bot's says 1, and its
-    submission's status says why it plays no sessions; a check that says no
-    version (an older botcheck) leaves it out."""
-    bots, _, _ = _league(tmp_path, check=lambda wasm: said)
+@pytest.mark.parametrize("said", [2, 1, None])
+async def test_only_a_six_seat_bot_is_filed(tmp_path, said):
+    """A six-seat bot's version says abi 2. A heads-up bot (abi 1), or one
+    whose check says no version, is rejected with why: nothing in the
+    league could seat it. No version, and no session for it."""
+    bots, _ = _league(tmp_path, check=lambda wasm: said)
     sid = await _asked(bots, ALICE)
     await Finalizer(bots).drain()
     done = await bots.status(ALICE, sid)
-    assert done["state"] == "finalized" and done["bot"].get("abi") == abi
-    assert (await bots.list(ALICE))["bots"][0].get("abi") == abi
-    assert ("note" in done) == note and (not note or "obgl_ring" in done["note"])
+    if said == RING:
+        assert done["state"] == "finalized" and done["bot"]["abi"] == RING and "note" not in done
+        assert (await bots.list(ALICE))["bots"][0]["abi"] == RING
+    else:
+        assert (done["state"], done["problems"]) == ("rejected", [NOT_SIX_SEAT]) and "obgl_ring" in NOT_SIX_SEAT
+        assert (await bots.list(ALICE))["bots"] == []
+
+
+@pytest.mark.asyncio
+async def test_a_heads_up_version_filed_before_keeps_its_note(tmp_path):
+    """A heads-up version filed before the league took six-seat bots only
+    stays listed, and its submission's status says why it plays nothing."""
+    bots, _ = _league(tmp_path)
+    sid = await _asked(bots, ALICE)
+    await Finalizer(bots).drain()
+    sub = await bots.store.get("bot-submissions", sid)
+    await bots.store.put("bot-submissions", sid, {**sub, "bot": {**sub["bot"], "abi": HEADS_UP}})
+    done = await bots.status(ALICE, sid)
+    assert done["state"] == "finalized" and done["note"] == HEADS_UP_NOTE and "obgl_ring" in done["note"]
 
 
 class Failing(MemoryStore):
@@ -125,12 +139,11 @@ async def every_write(store, act):
 @pytest.mark.asyncio
 async def test_filing_a_version_is_all_or_nothing(tmp_path):
     """The check's transaction: the account's versions, the submission
-    finalized with its table, the ranked table, the ranked queue, the
-    account's tables, off the finalize queue. A failure at any of its
+    finalized, off the finalize queue, the Lightweight pool. A failure at any of its
     writes files none of them (the submission still checking, as a
     coach's poll sees it, and the next check files it all)."""
     store = Failing()
-    bots, ranked, _ = _league(tmp_path, store=store)
+    bots, _ = _league(tmp_path, store=store)
     sid = await _asked(bots, ALICE)
 
     async def check():
@@ -150,18 +163,17 @@ async def test_filing_a_version_is_all_or_nothing(tmp_path):
             await polled_checking()
             raise
 
-    assert await every_write(store, check_then_poll) == 6
+    assert await every_write(store, check_then_poll) == 4
     done = await bots.status(ALICE, sid)
-    assert done["state"] == "finalized" and done["bot"]["version"] == 1 and done["table"] == table_id(sid)
+    assert done["state"] == "finalized" and done["bot"]["version"] == 1
     assert [v["version"] for v in (await bots.list(ALICE))["bots"]] == [1]
-    assert await ranked.queue() == [table_id(sid)] == (await store.get("account-ranked", ALICE))["tables"]
     assert await bots.queue.submissions() == [] and (await store.get("account-bots", ALICE))["checking"] is None
 
 
 @pytest.mark.asyncio
 async def test_asking_to_finalize_is_all_or_nothing(tmp_path):
     store = Failing()
-    bots, _, _ = _league(tmp_path, store=store)
+    bots, _ = _league(tmp_path, store=store)
     sub = await bots.create(ALICE, manifest("mybot", WASM))
     upload_all(bots, sub, by_sha(WASM))
     assert await every_write(store, lambda: bots.finalize(ALICE, sub["id"])) == 3
@@ -172,7 +184,7 @@ async def test_asking_to_finalize_is_all_or_nothing(tmp_path):
 @pytest.mark.asyncio
 async def test_rejecting_is_all_or_nothing(tmp_path):
     store = Failing()
-    bots, _, _ = _league(tmp_path, store=store)
+    bots, _ = _league(tmp_path, store=store)
     sid = await _asked(bots, ALICE)
     sub = await store.get("bot-submissions", sid)
     assert await every_write(store, lambda: bots.reject(sid, sub, ["no (a test)"])) == 3
@@ -182,32 +194,12 @@ async def test_rejecting_is_all_or_nothing(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_a_runner_that_takes_the_table_at_once_finds_the_version_on_file(tmp_path):
-    """A ranked runner may take the table the moment it is queued (in this
-    process, or a job already running): the submission is finalized by
-    then, so the table is played, not failed."""
-    from ranked import RecordDir, Runner
-    bots, ranked, _ = _league(tmp_path)
-    sid = await _asked(bots, ALICE)
-    runner = Runner(ranked, "no-binary", "no-guests", str(tmp_path / "bots"), RecordDir(str(tmp_path / "rec")), None)
-    got, queued = [], ranked.queued
-
-    async def taken_at_once():
-        got.append(await runner._challenger(await bots.store.get("ranked-tables", table_id(sid))))
-        await queued()
-
-    ranked.queued = taken_at_once
-    await Finalizer(bots).drain()
-    assert len(got) == 1 and got[0][1] is None, got
-
-
-@pytest.mark.asyncio
 async def test_a_version_the_runner_before_transactions_filed_is_not_filed_twice(tmp_path):
     """The one state left by the runner before these transactions that the
     check still reads: stopped after filing the version and before marking
     the submission finalized. The check files the submission with that
     version, and no second one."""
-    bots, ranked, clock = _league(tmp_path)
+    bots, clock = _league(tmp_path)
     sid = await _asked(bots, ALICE)
     sub = await bots.store.get("bot-submissions", sid)
     old = {"name": "mybot", "version": 1, "submission": sid, "created_at": int(clock()) - 60, "wasm": sub["wasm"],
@@ -215,8 +207,8 @@ async def test_a_version_the_runner_before_transactions_filed_is_not_filed_twice
     await bots.store.update("account-bots", ALICE, lambda i: {**i, "versions": [old], "checking": None})  # as it left it
     await Finalizer(bots).drain()
     done = await bots.status(ALICE, sid)
-    assert done["state"] == "finalized" and done["bot"] == old and done["table"] == table_id(sid)
-    assert (await bots.list(ALICE))["bots"] == [{**old, "division": "beginner"}] and await ranked.queue() == [table_id(sid)]  # filed before divisions
+    assert done["state"] == "finalized" and done["bot"] == old
+    assert (await bots.list(ALICE))["bots"] == [{**old, "division": "beginner"}]  # filed before divisions
 
 
 @pytest.mark.asyncio
@@ -226,13 +218,13 @@ async def test_a_checking_submission_the_writer_before_transactions_left_off_the
     before it was put on the finalize queue. Asked after, it is queued, and
     the runner files it (else it would stay checking for good, and block
     the account's next finalize)."""
-    bots, ranked, _ = _league(tmp_path)
+    bots, _ = _league(tmp_path)
     sid = await _asked(bots, ALICE)
     await bots.store.put(*FINALIZE_QUEUE, {"submissions": []})
     assert (await bots.status(ALICE, sid))["state"] == "checking" and await bots.queue.submissions() == [sid]
     await Finalizer(bots).drain()
     done = await bots.status(ALICE, sid)
-    assert done["state"] == "finalized" and done["table"] == table_id(sid) and await ranked.queue() == [table_id(sid)]
+    assert done["state"] == "finalized" and done["bot"]["version"] == 1
 
 
 class Transacting(MemoryStore):
@@ -251,7 +243,7 @@ async def test_polling_a_queued_submission_takes_no_part_in_a_transaction(tmp_pa
     it is on the finalize queue a poll reads the queue and no more, so
     polls never contend for the queue's one record with the runner."""
     store = Transacting()
-    bots, _, _ = _league(tmp_path, store=store)
+    bots, _ = _league(tmp_path, store=store)
     sid = await _asked(bots, ALICE)
     asked = store.transactions
     for _ in range(3):
@@ -260,12 +252,12 @@ async def test_polling_a_queued_submission_takes_no_part_in_a_transaction(tmp_pa
 
 @pytest.mark.asyncio
 async def test_a_rejected_submission_leaves_no_version_and_no_table(tmp_path):
-    bots, ranked, _ = _league(tmp_path)
+    bots, _ = _league(tmp_path)
     sid = await _asked(bots, ALICE, wasm=WASM + b"\0\x07refuse")
     await Finalizer(bots).drain()
     done = await bots.status(ALICE, sid)
     assert done["state"] == "rejected" and done["problems"] == ["wasm: it exports no bot (a test module)"]
-    assert (await bots.list(ALICE))["bots"] == [] and await ranked.queue() == []
+    assert (await bots.list(ALICE))["bots"] == []
     assert not os.path.exists(os.path.join(bots.files.root, "uploads", ALICE, sid))
     assert await bots.store.get("account-bots", ALICE) == {"versions": [], "open": None, "checking": None,
                                                            "asked": [1_800_000_000]}  # the hour's one, used
@@ -274,17 +266,16 @@ async def test_a_rejected_submission_leaves_no_version_and_no_table(tmp_path):
 
 @pytest.mark.asyncio
 async def test_the_runner_drains_the_queue_in_order(tmp_path):
-    bots, ranked, _ = _league(tmp_path)
+    bots, _ = _league(tmp_path)
     first, second = await _asked(bots, ALICE), await _asked(bots, BOB)
     assert await bots.queue.submissions() == [first, second]
     await Finalizer(bots).drain()
     assert [(await bots.status(a, s))["state"] for a, s in ((ALICE, first), (BOB, second))] == ["finalized"] * 2
-    assert await ranked.queue() == [table_id(first), table_id(second)]
 
 
 @pytest.mark.asyncio
 async def test_a_stopped_runners_submission_is_checked_again_and_failed_after_max_starts(tmp_path):
-    bots, _, clock = _league(tmp_path)
+    bots, clock = _league(tmp_path)
     sid = await _asked(bots, ALICE)
     # A runner died holding it: its lease is live, so another leaves it.
     sub = await bots.store.get("bot-submissions", sid)
@@ -306,7 +297,7 @@ async def test_a_stopped_runners_submission_is_checked_again_and_failed_after_ma
 
 @pytest.mark.asyncio
 async def test_a_runner_stopped_mid_check_leaves_it_for_the_next_start(tmp_path):
-    bots, _, _ = _league(tmp_path)
+    bots, _ = _league(tmp_path)
     sid = await _asked(bots, ALICE)
     checking = anyio.Event()
     real = bots.check
@@ -330,7 +321,7 @@ async def test_a_runner_stopped_mid_check_leaves_it_for_the_next_start(tmp_path)
 @pytest.mark.asyncio
 async def test_the_job_is_started_when_one_is_queued_and_when_a_coach_asks_after_one(tmp_path, caplog):
     starter = Starter()
-    bots, _, clock = _league(tmp_path, starter=starter)
+    bots, clock = _league(tmp_path, starter=starter)
     sid = await _asked(bots, ALICE)
     assert starter.starts == 1
     await _asked(bots, BOB)
@@ -360,7 +351,7 @@ async def test_the_job_is_started_when_one_is_queued_and_when_a_coach_asks_after
 
 @pytest.mark.asyncio
 async def test_no_starter_wakes_the_runner_in_this_process(tmp_path):
-    bots, _, _ = _league(tmp_path)
+    bots, _ = _league(tmp_path)
     async with anyio.create_task_group() as tg:
         tg.start_soon(Finalizer(bots).serve, 3600)
         await anyio.sleep(0.05)
@@ -375,10 +366,10 @@ async def test_no_starter_wakes_the_runner_in_this_process(tmp_path):
 def test_the_job_command_checks_the_queue_and_exits(tmp_path):
     """`python finalize.py run` as the job runs it, on a file store and a local bot store."""
     auth = str(tmp_path / "auth.json")
-    bots, _, _ = _league(tmp_path, store=FileStore(auth))
+    bots, _ = _league(tmp_path, store=FileStore(auth))
     sid = anyio.run(_asked, bots, ALICE)
     check = tmp_path / "botcheck"
-    check.write_text("#!/bin/sh\ncat > /dev/null\nexit 0\n")
+    check.write_text("#!/bin/sh\ncat > /dev/null\necho abi 2\n")  # a six-seat bot; nothing else is filed
     check.chmod(check.stat().st_mode | stat.S_IXUSR)
     env = {k: v for k, v in os.environ.items() if not k.startswith("OBGL_")}
     env.update(OBGL_AUTH_STORE="file", OBGL_AUTH_FILE=auth, OBGL_BOT_STORE=f"local:{tmp_path / 'bots'}",
@@ -388,7 +379,6 @@ def test_the_job_command_checks_the_queue_and_exits(tmp_path):
     assert done.returncode == 0, done.stderr
     store = FileStore(auth)
     sub = anyio.run(store.get, "bot-submissions", sid)
-    assert sub["state"] == "finalized" and sub["table"] == table_id(sid), done.stderr
+    assert sub["state"] == "finalized" and "table" not in sub, done.stderr
     assert anyio.run(store.get, *FINALIZE_QUEUE)["submissions"] == []
-    assert anyio.run(store.get, "ranked-queue", QUEUE)["tables"] == [table_id(sid)]
     assert os.path.exists(os.path.join(tmp_path / "bots", bot_key(ALICE, hashlib.sha256(WASM).hexdigest())))

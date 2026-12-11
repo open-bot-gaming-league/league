@@ -101,6 +101,16 @@ async def _program(browser, http, label="my bot"):
 
 
 @pytest.mark.asyncio
+async def test_an_old_ranked_results_link_says_ranked_tables_have_ended(site):
+    """The league plays no ranked tables: an old results link, signed in or
+    not, is a page saying so (410), in the league's shell, pointing at sessions."""
+    async with httpx2.AsyncClient(base_url=site.base, timeout=30) as http:
+        r = await http.get("/table/results/abc123")
+    assert r.status_code == 410 and "Ranked tables have ended" in r.text and "/table/sessions/" in r.text, r.text
+    assert "league.js" in r.text and r.headers["cache-control"] == "no-store"
+
+
+@pytest.mark.asyncio
 @needs_table
 async def test_one_table_for_the_browser_and_no_heads_up_tools_for_the_agent(site):
     async with site.browser(USER_A) as browser:
@@ -111,7 +121,7 @@ async def test_one_table_for_the_browser_and_no_heads_up_tools_for_the_agent(sit
         assert (await browser.get("/table/table.js")).status_code == 200
         info = (await browser.get("/table/api/info")).json()
         assert info["league"]["account"] == {"name": "alice"}
-        assert info["league"]["ranked"] is False  # no bot submissions here: no ranked tables for the page to show
+        assert "ranked" not in info["league"]  # the league plays no ranked tables
         p = Page(browser)
         first = await p.state()  # the table is made on first sight
         assert first["session"] and "presence" in first and "control" not in first

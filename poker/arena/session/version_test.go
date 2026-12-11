@@ -1,4 +1,4 @@
-package league
+package session
 
 import (
 	"os/exec"
@@ -9,7 +9,7 @@ import (
 
 // stampFlag is the -ldflags argument the image's builds stamp a revision
 // in with (deploy/cloudrun/Dockerfile; mcp/test_image.py checks they do).
-const stampFlag = "-X github.com/open-bot-gaming-league/league/poker/engine/league.stampedRevision="
+const stampFlag = "-X github.com/open-bot-gaming-league/league/poker/arena/session.stampedRevision="
 
 // A binary built with the stamp names that revision, whether or not the
 // toolchain also has a VCS stamp; one built without it (and without VCS)

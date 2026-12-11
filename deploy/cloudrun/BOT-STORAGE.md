@@ -31,14 +31,13 @@ is rejected.
 
 ## Bucket
 
-One bucket for submitted bots, `BOTS_BUCKET`. `BOTS_BUCKET` and the
-records bucket's `RECORDS_BUCKET` (RANKED-TABLES.md) are the names set in
-`finalize-job.yaml` and `ranked-job.yaml` (`OBGL_BOT_STORE=gcs:BOTS_BUCKET`,
-the jobs' volumes); the service's deploy uses the same.
+One bucket for submitted bots, `BOTS_BUCKET`: the name set in
+`finalize-job.yaml` (`OBGL_BOT_STORE=gcs:BOTS_BUCKET`); the service's
+deploy uses the same.
 
 - **Location**: the service's region (`REGION`), Standard class.
 - **Access**: uniform bucket-level access; public access prevention enforced.
-  Nothing in it is public; the service and the jobs use their own identities.
+  Nothing in it is public; the service and the job use their own identities.
 - **Versioning**: off.
 - **Soft delete**: off (`--soft-delete-duration=0`): a deleted file is gone
   at once.
@@ -56,11 +55,10 @@ same data uploads only its module, and no account can name another's files.
 
 ## Names
 
-The jobs and their accounts are named in their files only:
-`finalize-job.yaml` (`FINALIZE_JOB`, its `metadata.name`; `FINALIZE_ACCOUNT`,
-its `serviceAccountName`) and `ranked-job.yaml` (`RANKED_JOB`,
-`RANKED_ACCOUNT`), and the code finds a job by its environment variable
-(`OBGL_FINALIZE_JOB`, `OBGL_RANKED_JOB`). `SERVICE_ACCOUNT` is the service's
+The job and its account are named in its file only: `finalize-job.yaml`
+(`FINALIZE_JOB`, its `metadata.name`; `FINALIZE_ACCOUNT`, its
+`serviceAccountName`), and the code finds the job by its environment
+variable (`OBGL_FINALIZE_JOB`). `SERVICE_ACCOUNT` is the service's
 (CLOUDRUN.md).
 
 ## IAM
@@ -69,21 +67,17 @@ The service's account (`SERVICE_ACCOUNT`) gets `roles/storage.objectUser`
 **on the bucket only**: it starts upload sessions (object create), looks
 at objects' sizes, and deletes a replaced submission's uploads. There are
 no signed URLs (no `iam.serviceAccountTokenCreator`). It gets
-`roles/run.invoker` on `FINALIZE_JOB` (to start it) and on `RANKED_JOB`
-(to start it again when a coach looks at a table that waits with no
-runner: RANKED-TABLES.md).
+`roles/run.invoker` on `FINALIZE_JOB` (to start it).
 
 The finalize job's account, `FINALIZE_ACCOUNT`, gets:
 
 - `roles/storage.objectUser` on the bucket: it reads uploads back, copies
-  them to `bots/` (rewrite) and deletes them, and writes each six-seat
-  module's machine code beside it (`bots/<account>/<sha256>.native`);
+  them to `bots/` (rewrite) and deletes them, and writes each module's
+  machine code beside it (`bots/<account>/<sha256>.native`);
 - `roles/datastore.user` on the project (the submissions, the queue, the
-  account's versions, and the ranked table it queues: Firestore);
-- `roles/run.invoker` on `RANKED_JOB`, to start the ranked job when it
-  queues a table.
-- what the service has for sessions, since it files each six-seat
-  version's session with the version (SESSION-WORKER.md, "Open sessions,
+  account's versions: Firestore);
+- what the service has for sessions, since it files each version's
+  session with the version (SESSION-WORKER.md, "Open sessions,
   run in waves", item 3): `roles/storage.objectCreator` on the run bucket
   (the session's run request and secret), and, on each class's session
   job, `run.jobs.runWithOverrides` and `run.executions.get` (its first
@@ -91,9 +85,6 @@ The finalize job's account, `FINALIZE_ACCOUNT`, gets:
   as the service does (`finalize-job.yaml`), and refuses to start without
   them: with a bucket for the bots and no sessions, every version would be
   filed free.
-
-The ranked job's account reads bots' files: `roles/storage.objectViewer` on
-the bucket (RANKED-TABLES.md).
 
     gcloud run jobs add-iam-policy-binding FINALIZE_JOB --project PROJECT --region REGION \
         --member serviceAccount:SERVICE_ACCOUNT --role roles/run.invoker
@@ -118,7 +109,7 @@ finalize job does.
 Finalize answers at once: the submission is queued to be checked
 (`oauth_finalize-queue`, state `checking`), and `bot submit` asks after it
 (`GET /table/api/bots/submissions/<id>`) until it is `finalized` (the
-version, and its ranked table queued) or `rejected` (why), for at most 15
+version, and its session queued and paid for) or `rejected` (why), for at most 15
 minutes; then it says to look later with `bot status <id>`. The check is
 the finalize job's (`finalize-job.yaml`, `python ./mcp/finalize.py run`):
 1 vCPU and 2 GiB, scaled to zero between submissions. It checks the
@@ -193,3 +184,12 @@ CLOUDRUN.md).
 files (`--bots-bucket BOTS_BUCKET`, or `OBGL_BOTS_BUCKET`):
 
     gcloud storage rm -r gs://BOTS_BUCKET/bots/ACCOUNT/ gs://BOTS_BUCKET/uploads/ACCOUNT/
+
+The league no longer plays ranked tables, but what they stored is kept
+(`RECORDS_BUCKET`, the records bucket, and three Firestore collections).
+`delete_account.py` also deletes the account's ranked tables
+(`oauth_ranked-tables`), their list (`oauth_account-ranked`) and its
+badges (`oauth_account-badges`), and prints the command that removes
+their records (`--records-bucket RECORDS_BUCKET`, or
+`OBGL_RECORDS_BUCKET`): a record names its owner's account
+(`seats[0].owner.account`).

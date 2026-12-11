@@ -18,7 +18,7 @@ import httpx2
 import pytest
 
 from bot_files import LocalFiles
-from bots import BotRefused, Bots, GoBotCheck, Limits
+from bots import NOT_SIX_SEAT, BotRefused, Bots, GoBotCheck, Limits
 from conftest import USER_A, USER_B
 from test_session_queue import sessionplan  # noqa: F401  (the fixture)
 from test_session_start import pool_file  # noqa: F401  (the fixture)
@@ -50,6 +50,17 @@ def wasm(tmp_path_factory):
     out = tmp_path_factory.mktemp("wasm") / "bot.wasm"
     built = subprocess.run(["go", "build", "-buildmode=c-shared", "-o", str(out), "./sdk/example"], cwd=ENGINE,
                            env={**os.environ, "GOOS": "wasip1", "GOARCH": "wasm"}, capture_output=True, text=True, timeout=600)
+    assert built.returncode == 0, built.stderr
+    return out.read_bytes()
+
+
+@pytest.fixture(scope="module")
+def six(tmp_path_factory):
+    """The SDK's example built for six seats (-tags obgl_ring): the build the league takes."""
+    out = tmp_path_factory.mktemp("six") / "bot.wasm"
+    built = subprocess.run(["go", "build", "-buildmode=c-shared", "-tags", "obgl_ring", "-o", str(out), "./sdk/example"],
+                           cwd=ENGINE, env={**os.environ, "GOOS": "wasip1", "GOARCH": "wasm"}, capture_output=True,
+                           text=True, timeout=600)
     assert built.returncode == 0, built.stderr
     return out.read_bytes()
 
@@ -106,7 +117,7 @@ def _league(bot_site, tools, tmp_path, per_hour):
 
 @pytest.fixture
 def league(bot_site, tools, tmp_path):
-    with _league(bot_site, tools, tmp_path, per_hour=4) as site:  # the API test's four, refused ones included
+    with _league(bot_site, tools, tmp_path, per_hour=5) as site:  # the API test's five, refused ones included
         yield site
 
 
@@ -143,7 +154,8 @@ async def _upload(http, session: str, data: bytes) -> None:
 
 
 @pytest.mark.asyncio
-async def test_the_api_takes_a_bot_and_refuses_what_it_should(league, wasm):
+async def test_the_api_takes_a_bot_and_refuses_what_it_should(league, wasm, six):
+    heads_up, wasm = wasm, six  # the league takes the six-seat build only
     token = await _token(league)
     auth = {"Authorization": f"Bearer {token}"}
     async with httpx2.AsyncClient(base_url=league.base, timeout=60) as http:
@@ -170,6 +182,12 @@ async def test_the_api_takes_a_bot_and_refuses_what_it_should(league, wasm):
             await _upload(http, sub["uploads"][0]["session"], refused)
             done = await _checked(http, auth, sub["id"])
             assert done["state"] == "rejected" and done["problems"][0].startswith(reason), done
+        # A heads-up build (the example's default): refused, with how to build it for six seats.
+        r = await http.post("/table/api/bots/submissions", headers=auth, json={"name": "mybot", "wasm": _entry(heads_up)})
+        sub = r.json()
+        await _upload(http, sub["uploads"][0]["session"], heads_up)
+        done = await _checked(http, auth, sub["id"])
+        assert done["state"] == "rejected" and done["problems"] == [NOT_SIX_SEAT] and "obgl_ring" in NOT_SIX_SEAT, done
         # A good one.
         r = await http.post("/table/api/bots/submissions", headers=auth, json={"name": "mybot", "wasm": _entry(wasm)})
         sub = r.json()
@@ -196,7 +214,8 @@ async def test_the_api_takes_a_bot_and_refuses_what_it_should(league, wasm):
 
 
 @pytest.mark.asyncio
-async def test_the_sdk_submits_and_lists(league_of_one, tools, wasm, tmp_path):
+async def test_the_sdk_submits_and_lists(league_of_one, tools, six, tmp_path):
+    wasm = six
     league = league_of_one
     token = await _token(league)
     work = tmp_path / "work"

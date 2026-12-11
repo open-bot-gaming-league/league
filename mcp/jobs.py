@@ -4,7 +4,6 @@ under a lease (a time, `lease_until`, on the head's record) that it renews
 while it works, and exits when the queue is empty. The server, when it
 queues something and no runner holds the head, starts an execution.
 
-    OBGL_RANKED_JOB     the ranked-table job (ranked.py), started when a table is queued
     OBGL_FINALIZE_JOB   the job that checks submitted bots (finalize.py), started when
                         a submission is to be checked (unset: the server checks them
                         itself, for local runs)
@@ -131,7 +130,7 @@ class CloudRunWaves(_RunApi):
 
 
 def starter_from_env(env: Mapping[str, str], var: str) -> JobStarter | None:
-    """The job `var` (OBGL_RANKED_JOB, OBGL_FINALIZE_JOB) names, or None."""
+    """The job `var` (OBGL_FINALIZE_JOB) names, or None."""
     name = env.get(var)
     try:
         return CloudRunJob(name) if name else None

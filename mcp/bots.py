@@ -7,7 +7,7 @@ program token (programs.py), on the table's API (bot_web.py has the routes).
                      data: [{path, size, sha256}], division, size, state, created_at,
                      sessions: {sha256: upload session} while open,
                      lease_until, attempts while a runner checks it,
-                     version, bot, table, session_id once finalized, ...}
+                     version, bot, session_id once finalized, ...}
                      state: open (uploading) -> checking (queued to be checked)
                             -> finalized (a version) | rejected (problems)
                             | superseded (the account started another)
@@ -46,12 +46,11 @@ files neither, and the submission is rejected, with why. Asking to
 finalize is refused (402) while the balance is short of the price, so
 the coach hears it before the check, and the submission stays open. A
 session that does not start once filed is marked failed and its price
-given back (session_queue); the version stays. With sessions set up, a
-module that is not a six-seat bot (a heads-up one, or one the check does
-not say) is rejected: no session could seat it. Versions filed before
-stay. Without sessions (none set up here: the local stack, tests),
-versions are filed as before, with no session and no charge, heads-up
-ones with their ranked tables.
+given back (session_queue); the version stays. A module that is not a
+six-seat bot (a heads-up one, or one the check does not say) is
+rejected: nothing in the league could seat it. Versions filed before
+stay listed. Without sessions (none set up here: the local stack,
+tests), versions are filed with no session and no charge.
 
 Throttle: Limits.per_hour finalize requests per account in any hour
 (OBGL_BOT_SUBMITS_PER_HOUR, default 1). Checked when a submission is made
@@ -64,11 +63,9 @@ refused even when two servers are asked at once.
 Records that change together are written in one transaction
 (AuthStore.transact), so none is ever seen half done: asking to finalize
 (the account's record, the submission, the finalize queue), filing a
-checked version (the account's versions, the submission finalized with its
-ranked table, the table, the ranked queue, the account's tables, off the
-finalize queue: ranked.py's part through `ranked`; for a six-seat version,
-its session and the charge for it: session_queue.py's part through
-`sessions`; and, for a League six-seat version, the Lightweight pool:
+checked version (the account's versions, the submission finalized, off
+the finalize queue, its session and the charge for it: session_queue.py's
+part through `sessions`; and, for a League version, the Lightweight pool:
 division_pool.py), and rejecting one (the
 submission, the account's record, off the queue). Only the bucket's files
 (bot_files.py) are outside it: they are read, promoted and removed before
@@ -96,7 +93,7 @@ import credits
 import division_pool
 from bot_files import BotFiles, Changed, bot_key, native_key, upload_key
 from jobs import JobStarter, kick, taken
-from oauth.store import AuthStore, Key, Record
+from oauth.store import AuthStore
 from session_queue import Filing, NotEnoughCredits, QueueError
 
 log = logging.getLogger("obgl.bots")
@@ -109,7 +106,7 @@ NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
 SHA256 = re.compile(r"[0-9a-f]{64}")
 WASM_MAGIC = b"\0asm"
 NOT_SIX_SEAT = ("the league takes six-seat bots only: build it with -tags obgl_ring (a heads-up bot, or one whose "
-                "module does not say, plays no session)")
+                "module does not say, plays nowhere in the league)")
 BUSY_CHECKING = "your last submission is still being checked: wait for its answer, then submit again"
 
 
@@ -139,8 +136,8 @@ class Refused(Exception):
 WasmCheck = Callable[[bytes], "str | int | None"]
 HEADS_UP = 1  # the ABI version of a heads-up bot (abi.VersionHeadsUp)
 RING = 2  # the ABI version of a bot that plays at a ring table (abi.Version)
-HEADS_UP_NOTE = ("a heads-up bot: it plays ranked heads-up tables, but not sessions or the six-seat table, which need "
-                 "a bot built for six seats (a Go bot: build it with -tags obgl_ring)")
+HEADS_UP_NOTE = ("a heads-up bot: the league no longer plays heads-up tables, and sessions and the six-seat table "
+                  "need a bot built for six seats (a Go bot: build it with -tags obgl_ring)")
 
 
 # The memory measurement: a module and its data's folder (None: no data)
@@ -237,23 +234,6 @@ def _without(queue: dict | None, sid: str) -> dict | None:
     return {**queue, "submissions": [s for s in queue["submissions"] if s != sid]}
 
 
-class Ranked(Protocol):
-    """What a version's ranked table needs of the transaction that files the
-    version (ranked.py's RankedTables)."""
-
-    def filing(self, account: str, submission: str) -> list[Key]:
-        """The records filing its table reads and writes."""
-        ...
-
-    def file(self, records: Mapping[Key, Record | None], account: str, version: Mapping) -> tuple[dict[Key, Record], str]:
-        """Computed only: the writes that file it, queued, and its id."""
-        ...
-
-    async def queued(self) -> None:
-        """After the transaction: wake or start the ranked runner."""
-        ...
-
-
 class Sessions(Protocol):
     """What a version's session needs of the transaction that files the
     version (session_start.SessionStarter)."""
@@ -315,11 +295,9 @@ class FinalizeQueue:
 class Bots:
     def __init__(self, store: AuthStore, files: BotFiles, check: WasmCheck,
                  limits: Limits = Limits(), clock: Callable[[], float] = time.time,
-                 ranked: Ranked | None = None, queue: FinalizeQueue | None = None, measure: Measure | None = None,
+                 queue: FinalizeQueue | None = None, measure: Measure | None = None,
                  precompile: Callable[[bytes], bytes] | None = None) -> None:
-        """ranked: files each version's ranked table in the transaction that
-        files the version (ranked.py's RankedTables); None: versions get none.
-        queue: where submissions wait to be checked (default: one in the
+        """queue: where submissions wait to be checked (default: one in the
         store that starts no job: a runner in this process checks them).
         measure: how a checked module's memory is measured (GoBotCheck.measure);
         None: versions are not measured.
@@ -328,7 +306,6 @@ class Bots:
         jobs; None: none is made, and sessions compile the coach's module."""
         self.store, self.files, self.wasm_check, self.limits, self.clock = store, files, check, limits, clock
         self.measure, self.precompile = measure, precompile
-        self.ranked = ranked
         self.queue = queue if queue is not None else FinalizeQueue(store, clock)
         # Where each six-seat version's session is drawn (session_start.SessionStarter, which reads
         # versions here, so it is set after both are made); None: versions file with no session and
@@ -523,9 +500,8 @@ class Bots:
         its version, or reject it. The bucket's part (reading the files back,
         keeping them as the account's) is done first and may be done again
         by the next start; filing the version is one transaction: the
-        account's versions, the submission finalized (with its ranked
-        table's id, and its session's), the ranked table queued (ranked.py's
-        records), a six-seat version's session queued and paid for
+        account's versions, the submission finalized (with its session's
+        id), its session queued and paid for
         (session_queue.py's records), and the submission off the finalize
         queue. Its session is drawn before (no table fits its own data:
         rejected), and started after (session_queue.Filing.finish); a
@@ -538,19 +514,15 @@ class Bots:
         if problems:
             await self.reject(sid, sub, problems)
             return
-        if abi != RING and self.sessions is not None:
-            # A heads-up bot, or one the check would not say: no session could seat it, and here every version plays one.
+        if abi != RING:  # a heads-up bot, or one the check would not say: nothing in the league could seat it
             await self.reject(sid, sub, [NOT_SIX_SEAT])
             return
         memory = await anyio.to_thread.run_sync(lambda: self._memory(account, sid, sub))
         if "refused" in memory:
             await self.reject(sid, sub, memory["refused"])
             return
-        if abi == RING:
-            await anyio.to_thread.run_sync(lambda: self._native(account, sid, sub))
+        await anyio.to_thread.run_sync(lambda: self._native(account, sid, sub))
         keys = [("account-bots", account), ("bot-submissions", sid), FINALIZE_QUEUE, division_pool.KEY]
-        if self.ranked is not None:
-            keys += self.ranked.filing(account, sid)
         filing = None
         if self.sessions is not None:
             # Its session, drawn now (outside the transaction: it runs the planner), filed in the
@@ -580,16 +552,13 @@ class Bots:
                     raise _Redraw()
                 writes = filing.write(r)  # NotEnoughCredits: nothing at all is filed
                 s["session_id"] = filing.sid
-            if self.ranked is not None:
-                ranked, s["table"] = self.ranked.file(r, account, entry)
-                writes.update(ranked)
             writes.update({("account-bots", account): {**i, "checking": None if i.get("checking") == sid else i.get("checking")},
                            ("bot-submissions", sid): s})
             q = _without(r[FINALIZE_QUEUE], sid)
             if q is not None:
                 writes[FINALIZE_QUEUE] = q
-            if abi == RING and division_pool.division_of(entry) == division_pool.LEAGUE:
-                # A League version defends from now on (only a six-seat one can sit at a session's table).
+            if division_pool.division_of(entry) == division_pool.LEAGUE:
+                # A League version defends from now on.
                 writes[division_pool.KEY] = division_pool.entered(r[division_pool.KEY], account, entry, self.clock())
             return writes
 
@@ -606,8 +575,6 @@ class Bots:
                 await filing.finish()
             except Exception:  # the session is marked failed and its price given back (session_queue); the version stays
                 log.exception("submission %s: version filed, but its session %s did not start", sid, filing.sid)
-        if self.ranked is not None:
-            await self.ranked.queued()
 
     def _entry(self, index: dict, sub: dict, sid: str, abi: int | None, memory: dict) -> dict:
         """The version a submission files as: the account's version filed
@@ -730,7 +697,7 @@ class Bots:
             await self.store.put("bot-submissions", sid, sub)
         out = {"id": sid, "name": sub["name"], "state": sub["state"], "created_at": sub["created_at"],
                "wasm": sub["wasm"], "data": sub["data"], "uploads": uploads}
-        for k in ("version", "problems", "expires_at", "requested_at", "bot", "table", "division", "size", "session_id"):
+        for k in ("version", "problems", "expires_at", "requested_at", "bot", "division", "size", "session_id"):
             if k in sub:
                 out[k] = sub[k]
         if sub.get("bot", {}).get("abi") == HEADS_UP:

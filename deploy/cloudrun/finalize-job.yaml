@@ -50,11 +50,9 @@ spec:
                   value: firestore
                 - name: OBGL_BOT_STORE
                   value: gcs:tmg-obgl-bots
-                - name: OBGL_RANKED_JOB
-                  value: projects/PROJECT/locations/REGION/jobs/obgl-ranked
                 - name: OBGL_FINALIZE_STOP_AFTER
                   value: "3000"
-                # Each six-seat version's session is filed with it, and its
+                # Each version's session is filed with it, and its
                 # first wave started here (the service's values; without them
                 # the job refuses to start: BOT-STORAGE.md).
                 - name: OBGL_SESSION_RUN_BUCKET

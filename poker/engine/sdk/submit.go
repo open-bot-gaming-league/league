@@ -142,11 +142,6 @@ type Submission struct {
 	SessionID   string      `json:"session_id"`   // finalized, a six-seat bot: the session filed with it (its report: how it went)
 	SessionURL  string      `json:"session_url"`  // its page, from the league's root
 	Note        string      `json:"note"`         // finalized: anything the coach should know about it
-	Table       *struct {
-		ID       string `json:"id"`
-		State    string `json:"state"`
-		Position int    `json:"position"`
-	} `json:"table"` // finalized: the version's ranked table
 }
 
 // RefusedNote is what a refusal adds: the hourly limit counts each
@@ -318,20 +313,6 @@ func answer(ctx context.Context, api *Table, sub submission, say func(string)) (
 		return BotVersion{}, fmt.Errorf("sdk: submission %s is %s", sub.ID, sub.State)
 	}
 	say(fmt.Sprintf("accepted in %.1f s", time.Since(begun).Seconds()))
-	if t := sub.Table; t != nil {
-		where := "queued"
-		switch {
-		case t.State == "running":
-			where = "playing now"
-		case t.State == "done":
-			where = "played already"
-		case t.State == "failed":
-			where = "did not finish"
-		case t.Position > 0:
-			where = fmt.Sprintf("queued (number %d)", t.Position)
-		}
-		say(fmt.Sprintf("ranked table %s %s: ten seats from the house bots; where it placed is in your agent's table_results, and on your table's page once it has played", t.ID, where))
-	}
 	if sub.SessionID != "" {
 		// The id says which session was filed with the version, not how it
 		// stands now: its start can fail after this, and its price be refunded.

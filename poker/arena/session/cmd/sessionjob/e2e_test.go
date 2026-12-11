@@ -39,7 +39,7 @@ func TestEmulatorKilledRunIsPlayedAgain(t *testing.T) {
 	// Built as the image builds it, with its source revision stamped in
 	// (deploy/cloudrun/Dockerfile): the records name it.
 	const revision = "e2e0000000000000000000000000000000000001"
-	stamp := "-X github.com/open-bot-gaming-league/league/poker/engine/league.stampedRevision=" + revision
+	stamp := "-X github.com/open-bot-gaming-league/league/poker/arena/session.stampedRevision=" + revision
 	if out, err := exec.Command("go", "build", "-ldflags", stamp, "-o", bin, ".").CombinedOutput(); err != nil {
 		t.Fatalf("build: %v\n%s", err, out)
 	}

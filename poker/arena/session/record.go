@@ -27,7 +27,7 @@ type TableRecord struct {
 	Table   int    `json:"table"`
 	Seq     int    `json:"seq"` // from 1, one more at each write
 	PlanSHA string `json:"plan_sha"`
-	Runner  string `json:"runner"` // the source revision of the program that played it (league.RunnerVersion), which may not be the plan's
+	Runner  string `json:"runner"` // the source revision of the program that played it (RunnerVersion), which may not be the plan's
 	Seed    uint64 `json:"table_seed,string"`
 	HandCap int    `json:"hand_cap"` // 0: none (an open plan)
 	// State is loading (the seats starting), hand1 (the untimed first

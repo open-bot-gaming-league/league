@@ -124,8 +124,9 @@ def test_a_submission_names_its_division_league_if_none_and_only_league_is_poole
 
 def test_a_heads_up_version_never_enters_the_pool(sessionplan, fish_file, tmp_path):
     w = World(sessionplan, fish_file, tmp_path)
-    w.bots.wasm_check = lambda wasm: 1  # abi 1: heads-up
-    w.submit("github:2")
+    w.bots.wasm_check = lambda wasm: 1  # abi 1: heads-up, refused at the check
+    with pytest.raises(Refused):
+        w.submit("github:2")
     assert w.pool() is None
 
 

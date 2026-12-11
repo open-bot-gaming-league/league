@@ -27,8 +27,9 @@ with a durable backend, across restarts) is a JSON object filed under a
     ranked-tables     a ranked table of a submitted bot: its state, its result, by table id
     account-ranked    an account's ranked tables, by account id
     ranked-queue      the tables waiting or playing, in order (one record, key "queue")
-    (the last three belong to mcp/ranked.py)
-    account-badges    the badges an account's ranked tables earned, by account id (mcp/badges.py)
+    account-badges    the badges an account's ranked tables earned, by account id
+    (the last four are from ranked tables, which the league no longer plays: kept, read by no one,
+    deleted with their account: deploy/cloudrun/delete_account.py)
     signin-allowlist  the accounts that may sign in, when the allowlist is on (one record, key "list";
                       oauth/allowlist.py)
     session-secrets   a queued session's secret and plan sha, by session id: read only by the

@@ -18,7 +18,7 @@ cat > "$T/bin/gcloud" <<'STUB'
 # Stand-in: records its arguments. "projects describe" prints project
 # number 123456. Any other "describe" fails unless STUB_EXISTS=1, and
 # then prints what a correctly made thing prints, or the STUB_BOTS,
-# STUB_RECORDS, STUB_DATABASE or STUB_REGISTRY given instead. A command
+# STUB_DATABASE or STUB_REGISTRY given instead. A command
 # matching STUB_FAIL_ON exits 7.
 { printf 'gcloud'; printf ' %q' "$@"; printf '\n'; } >> "$STUB_CALLS"
 all=" $* "
@@ -29,7 +29,6 @@ case "$all" in
     [ "${STUB_EXISTS:-0}" = 1 ] || exit 1
     case "$all" in
       *" buckets describe "*-bots" "*) echo "${STUB_BOTS-123456,US-WEST1,STANDARD,True,enforced,0,1,Delete,8,uploads/}" ;;
-      *" buckets describe "*-records" "*) echo "${STUB_RECORDS-123456,US-WEST1,STANDARD,True,enforced}" ;;
       *" databases describe "*) echo "${STUB_DATABASE-FIRESTORE_NATIVE,us-west1,DELETE_PROTECTION_ENABLED}" ;;
       *" repositories describe "*) echo "${STUB_REGISTRY-DOCKER}" ;;
       *) echo exists ;;
@@ -97,9 +96,7 @@ wrong "bots bucket without uniform access" "-bots " STUB_BOTS=123456,US-WEST1,ST
 wrong "bots bucket with soft delete" "-bots " STUB_BOTS=123456,US-WEST1,STANDARD,True,enforced,604800,1,Delete,8,uploads/
 wrong "bots bucket without the lifecycle rule" "-bots " STUB_BOTS=123456,US-WEST1,STANDARD,True,enforced,0,0,,,
 wrong "bots bucket of another project" "-bots " STUB_BOTS=654321,US-WEST1,STANDARD,True,enforced,0,1,Delete,8,uploads/
-wrong "records bucket without public access prevention" "-records " STUB_RECORDS=123456,US-WEST1,STANDARD,True,inherited
-wrong "records bucket of another project" "-records " STUB_RECORDS=654321,US-WEST1,STANDARD,True,enforced
-wrong "records bucket in another region" "-records " STUB_RECORDS=123456,US-EAST1,STANDARD,True,enforced
+wrong "bots bucket in another region" "-bots " STUB_BOTS=123456,US-EAST1,STANDARD,True,enforced,0,1,Delete,8,uploads/
 wrong "registry of another format" " repositories describe " STUB_REGISTRY=MAVEN
 wrong "database without delete protection" " databases describe " STUB_DATABASE=FIRESTORE_NATIVE,us-west1,DELETE_PROTECTION_DISABLED
 wrong "database in Datastore mode" " databases describe " STUB_DATABASE=DATASTORE_MODE,us-west1,DELETE_PROTECTION_ENABLED

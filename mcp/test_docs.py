@@ -204,14 +204,16 @@ def test_the_agent_is_told_where_the_real_answer_to_how_good_is():
 
 
 @pytest.mark.asyncio
-async def test_instructions_point_how_good_questions_to_ranked_play(base):
+async def test_instructions_point_how_good_questions_to_sessions(base):
     from mcp import Client
 
     async with Client(f"{base}/mcp") as client:
         instructions = client.instructions
-    for phrase in ("what a good score is", "whether they are winning", "who is the best", "a ranked table is the real answer",
-                   "bot submit", "table_results()", "badges", "'When your user asks how good their bot is'"):
+    for phrase in ("what a good score is", "whether they are winning", "who is the best", "a session is the real answer",
+                   "bot submit", "'When your user asks how good their bot is'"):
         assert phrase in instructions, phrase
+    for gone in ("ranked", "table_results", "badges"):
+        assert gone not in instructions, gone
 
 
 def test_landing_page_names_this_servers_connector():

@@ -9,8 +9,6 @@ import (
 	"io/fs"
 	"slices"
 	"strings"
-
-	"github.com/open-bot-gaming-league/league/poker/engine/league"
 )
 
 // A session's shape: X tables of Seats, each playing to its share of
@@ -48,7 +46,7 @@ type Plan struct {
 	Session    string     `json:"session"`
 	Owner      string     `json:"owner,omitempty"` // the account the session is for, as the league names it
 	Seed       uint64     `json:"seed,string"`     // a decimal string: JSON numbers do not hold every uint64
-	Runner     string     `json:"runner"`          // the runner's source revision (league.RunnerVersion)
+	Runner     string     `json:"runner"`          // the runner's source revision (RunnerVersion)
 	Tables     int        `json:"tables"`          // X; 0 for an open plan (OpenPlan)
 	HandCap    int        `json:"hand_cap"`        // each table's: SessionHands / X, rounded up; 0: none
 	Setup      int        `json:"setup_s"`
@@ -121,7 +119,7 @@ func OpenPlan(id string, seed uint64, challenger Entrant, pool []Entrant, league
 
 func newPlan(id string, seed uint64, challenger Entrant, pool []Entrant) Plan {
 	l := Limits().Filled()
-	return Plan{Session: id, Seed: seed, Runner: league.RunnerVersion(), Setup: SetupSeconds,
+	return Plan{Session: id, Seed: seed, Runner: RunnerVersion(), Setup: SetupSeconds,
 		Limits: PlanLimits{MemoryBytes: l.MemoryBytes, StartFuel: l.StartFuel, StartTimeoutMS: l.StartTimeout.Milliseconds(),
 			FuelPerDecision: l.FuelPerDecision, DecisionFuel: l.DecisionFuel, DecisionTimeoutMS: l.DecisionTimeout.Milliseconds()},
 		Challenger: challenger, Pool: pool}

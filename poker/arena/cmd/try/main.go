@@ -16,8 +16,8 @@
 // the others.
 //
 // -seats 2 is the heads-up check: the bot plays a match against each of
-// the starter bots (and the house bots, if downloaded) with the ranked
-// table's limits, and its row of the matrix is printed:
+// the starter bots (and the house bots, if downloaded) with the league's
+// limits, and its row of the matrix is printed:
 //
 //	GOTOOLCHAIN=go1.27.3 go run ./cmd/try mybot.wasm -seats 2 -vs dove,clam,shark,turtle,ox -hands 20000
 //

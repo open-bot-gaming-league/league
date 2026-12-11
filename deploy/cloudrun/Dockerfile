@@ -21,17 +21,10 @@ COPY poker/engine/*.go ./
 # The engine embeds the served config (engine.TableConfig).
 COPY poker/engine/configs/table_50bb.json ./configs/table_50bb.json
 COPY poker/engine/cmd/table ./cmd/table
-# The results pages (cmd/table/results.go) use package league, which uses
-# the sdk and its house bots.
-COPY poker/engine/sdk ./sdk
-COPY poker/engine/league ./league
 # The engine's one external dependency (go.yaml.in/yaml/v3) is used only by
 # sdk/rules, which the table server does not import, so this build needs
-# neither go.sum nor network access. Every Go program the
-# image builds has the source revision stamped in (league.RunnerVersion,
-# which records and plans carry): the build has no .git to stamp it from.
-ARG OBGL_GIT_SHA
-RUN go build -ldflags "-X github.com/open-bot-gaming-league/league/poker/engine/league.stampedRevision=${OBGL_GIT_SHA}" -o /out/table ./cmd/table
+# neither go.sum nor network access.
+RUN go build -o /out/table ./cmd/table
 
 # ---- stage 1b: build botcheck, the check of a submitted bot's module ------
 # (mcp/bots.py runs it on every submission: arena.Compile, the arena's own
@@ -46,29 +39,25 @@ WORKDIR /src
 COPY poker/engine/ ./engine/
 COPY poker/arena/ ./arena/
 WORKDIR /src/arena
+# Every program built here runs sessions or checks bots for them, and has
+# its source revision stamped in (session.RunnerVersion, which plans and
+# records carry): the build has no .git to stamp it from.
 ARG OBGL_GIT_SHA
-RUN go build -ldflags "-X github.com/open-bot-gaming-league/league/poker/engine/league.stampedRevision=${OBGL_GIT_SHA}" -o /out/botcheck ./cmd/botcheck
-# rankedtable plays a ranked table (mcp/ranked.py's runner runs it).
-RUN go build -ldflags "-X github.com/open-bot-gaming-league/league/poker/engine/league.stampedRevision=${OBGL_GIT_SHA}" -o /out/rankedtable ./cmd/rankedtable
-RUN go build -ldflags "-X github.com/open-bot-gaming-league/league/poker/engine/league.stampedRevision=${OBGL_GIT_SHA}" -o /out/ringtable ./cmd/ringtable
+RUN go build -ldflags "-X github.com/open-bot-gaming-league/league/poker/arena/session.stampedRevision=${OBGL_GIT_SHA}" -o /out/botcheck ./cmd/botcheck
+RUN go build -ldflags "-X github.com/open-bot-gaming-league/league/poker/arena/session.stampedRevision=${OBGL_GIT_SHA}" -o /out/ringtable ./cmd/ringtable
 # sessionplan draws a session's plan for the server (mcp/session_queue.py).
-RUN go build -ldflags "-X github.com/open-bot-gaming-league/league/poker/engine/league.stampedRevision=${OBGL_GIT_SHA}" -o /out/sessionplan ./session/cmd/sessionplan
+RUN go build -ldflags "-X github.com/open-bot-gaming-league/league/poker/arena/session.stampedRevision=${OBGL_GIT_SHA}" -o /out/sessionplan ./session/cmd/sessionplan
 # sessionjob plays a queued session: the session job (session-job.yaml).
-RUN go build -ldflags "-X github.com/open-bot-gaming-league/league/poker/engine/league.stampedRevision=${OBGL_GIT_SHA}" -o /out/sessionjob ./session/cmd/sessionjob
+RUN go build -ldflags "-X github.com/open-bot-gaming-league/league/poker/arena/session.stampedRevision=${OBGL_GIT_SHA}" -o /out/sessionjob ./session/cmd/sessionjob
 
-# ---- stage 1c: the house bots as wasm guests, for ranked tables ----------
-# (poker/arena/guests: the starters, and the house guest Turtle and Ox
-# share), built once here so a table compiles them but builds nothing.
+# ---- stage 1c: the six-seat house bots as wasm modules ------------------
+# built once here, so a table compiles them but builds nothing.
 FROM golang:1.27.4-trixie AS guestbuilder
 WORKDIR /src
 COPY poker/engine/ ./engine/
 COPY poker/arena/ ./arena/
 WORKDIR /src/arena
 ENV GOOS=wasip1 GOARCH=wasm
-RUN go build -buildmode=c-shared -o /out/guests/dove.wasm ./guests/dove
-RUN go build -buildmode=c-shared -o /out/guests/clam.wasm ./guests/clam
-RUN go build -buildmode=c-shared -o /out/guests/shark.wasm ./guests/shark
-RUN go build -buildmode=c-shared -o /out/guests/house.wasm ./guests/house
 # Ring modules (cmd/ringtable precompiles them below). The rules engine
 # with its four characters' configs (copied in below): botcheck's house
 # opponents (OBGL_BOTCHECK_HOUSE).
@@ -136,13 +125,8 @@ COPY --from=arenabuilder /out/sessionplan ./arena/bin/sessionplan
 COPY --from=arenabuilder /out/sessionjob ./arena/bin/sessionjob
 # Checking submissions (mcp/finalize.py): the same image, run as the Cloud
 # Run job `python ./mcp/finalize.py run`, which the service starts
-# (mcp/jobs.py). Ranked tables (mcp/ranked.py; RANKED-TABLES.md): queued
-# when a version is filed; the same image, run as the Cloud Run job
-# `python ./mcp/ranked.py run`, plays them with rankedtable, the guests,
-# and the house bots' data below.
-COPY mcp/finalize.py mcp/jobs.py mcp/ranked.py mcp/badges.py ./mcp/
-COPY --from=arenabuilder /out/rankedtable ./arena/bin/rankedtable
-COPY --from=guestbuilder /out/guests/ ./arena/guests/
+# (mcp/jobs.py).
+COPY mcp/finalize.py mcp/jobs.py ./mcp/
 # The six-seat ring table to watch and its bots (entrypoint.sh, OBGL_RING).
 COPY --from=arenabuilder /out/ringtable ./arena/bin/ringtable
 COPY --from=guestbuilder /out/ring/ ./arena/ring/
@@ -170,13 +154,11 @@ RUN sha256sum -c ../ring-data.sha256
 WORKDIR /app
 
 COPY deploy/cloudrun/entrypoint.sh ./entrypoint.sh
-RUN chmod +x ./entrypoint.sh ./table/bin/table ./arena/bin/botcheck ./arena/bin/rankedtable ./arena/bin/ringtable
-# Run the arena's two programs once, here, so a bad cgo link of wasmtime
-# against this image's libraries (or a guest that does not load) fails the
-# build instead of the first submission: botcheck on the house guest, and a
-# tiny all-wasm table of the starters (a few seconds).
-RUN ./arena/bin/botcheck ./arena/guests/house.wasm
-RUN ./arena/bin/rankedtable play -challenger dove -wasm-pool -guests ./arena/guests -pool clam,shark -seats 2 -hands 200 -out /dev/null
+RUN chmod +x ./entrypoint.sh ./table/bin/table ./arena/bin/botcheck ./arena/bin/ringtable
+# Run botcheck once, here, so a bad cgo link of wasmtime against this
+# image's libraries (or a module that does not load) fails the build
+# instead of the first submission: on a six-seat house module.
+RUN ./arena/bin/botcheck ./arena/ring/archerfish.wasm
 # Compile the house ring modules to machine code now, into a directory of
 # the image's own (ringtable precompile): a new instance's ring table
 # (entrypoint.sh, -native: the six fish) and botcheck (tgen) then load
@@ -228,13 +210,6 @@ ENV OBGL_SESSION_POOL=/app/session-pool.json
 # The session job (the same image) loads the pool's modules from the
 # artifacts compiled above, rather than compiling them at every table.
 ENV OBGL_SESSION_NATIVE=/app/arena/ring/native
-# Ranked tables: what the runner plays them with. Where the records go
-# (OBGL_RECORDS, also the table's -records) and where the bots' files are
-# (OBGL_BOT_FILES_DIR) are the deploy's: RANKED-TABLES.md. The house bots'
-# data is the table's own (./table/data, named as sdk.Houses names them).
-ENV OBGL_RANKEDTABLE=/app/arena/bin/rankedtable
-ENV OBGL_RANKED_GUESTS=/app/arena/guests
-ENV OBGL_HOUSE_CACHE=/app/table/data
 # The git sha this image was built from, served at GET /version on the
 # MCP server (mcp/server.py). Pass it at build time:
 #   docker build --build-arg OBGL_GIT_SHA=$(git rev-parse HEAD) ...

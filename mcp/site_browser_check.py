@@ -91,8 +91,7 @@ def header(page):
 # (dispatched, so Enter does not also leave the page).
 HEADER_KEYS = ["Enter", "r", "f", "c", "k", " "]
 
-# The site's public pages (no sign-in): each in the league's shell. (A ranked
-# table's page needs a Go table behind the league: test_table_results.py.)
+# The site's public pages (no sign-in): each in the league's shell.
 PUBLIC = ["/", "/news", "/docs/", "/docs/privacy", "/docs/terms", "/table/feedback/"]
 
 

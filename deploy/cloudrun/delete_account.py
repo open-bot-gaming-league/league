@@ -17,12 +17,13 @@ every coach's versions share: rewritten, not deleted) before anything is
 deleted. It does not touch the game server's hands file (CLOUDRUN.md, "Session state"),
 nor the account's submitted bots' files, ranked tables' records and
 sessions' hand logs in Cloud Storage: it prints the commands that remove
-those (BOT-STORAGE.md and RANKED-TABLES.md, "Deleting an account"; a
+those (BOT-STORAGE.md, "Deleting an account"; a
 session's hand logs are under sessions/<id>/ in the hand-log bucket), with
 the buckets' names from --bots-bucket, --records-bucket and --hands-bucket
 (or OBGL_BOTS_BUCKET, OBGL_RECORDS_BUCKET, OBGL_SESSION_HANDS_BUCKET;
-none: the commands name BOTS_BUCKET, RECORDS_BUCKET and HANDS_BUCKET). A deleted table
-still in the ranked queue is skipped by the runner.
+none: the commands name BOTS_BUCKET, RECORDS_BUCKET and HANDS_BUCKET). The
+ranked tables' records and Firestore records are from before the league
+stopped playing them: kept, so an account's are deleted with it.
 """
 
 import argparse
@@ -134,7 +135,7 @@ def main():
               file=sys.stderr)
     records = [doc_id for c, doc_id in refs if c == "oauth_ranked-tables"]
     if records:
-        # A ranked table's record names its owner's account (RANKED-TABLES.md).
+        # A ranked table's record names its owner's account (BOT-STORAGE.md, "Deleting an account").
         print("and its ranked tables' records: gcloud storage rm "
               + " ".join(f"gs://{args.records_bucket}/{t}.json" for t in records), file=sys.stderr)
     sessions = [doc_id for c, doc_id in refs if c == "oauth_sessions"]

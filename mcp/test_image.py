@@ -1,5 +1,5 @@
 """The image (deploy/cloudrun/Dockerfile) copies mcp/'s modules by name:
-every module the server and the ranked-table job import must be one of
+every module the server and the jobs import must be one of
 them, or the image starts and fails on its first import. And the local
 stack (deploy/local/run.sh) builds the image by replaying the Dockerfile
 with deploy/local/image.py: every instruction must be one it replays."""
@@ -14,7 +14,7 @@ import shlex
 
 MCP = os.path.dirname(os.path.abspath(__file__))
 DOCKERFILE = os.path.join(MCP, "..", "deploy", "cloudrun", "Dockerfile")
-ENTRY = ("server", "ranked", "finalize", "session_worker")  # the services' commands, and the jobs' (ranked-job.yaml, finalize-job.yaml)
+ENTRY = ("server", "finalize", "session_worker")  # the services' commands, and the jobs' (finalize-job.yaml)
 
 
 def _local_imports(name):
@@ -38,7 +38,7 @@ def test_the_image_copies_every_module_the_server_and_the_job_import():
         if name not in needed:
             needed.add(name)
             todo.extend(_local_imports(name))
-    assert "badges" in needed and needed <= copied, sorted(needed - copied)
+    assert "division_pool" in needed and needed <= copied, sorted(needed - copied)
 
 
 def test_the_image_has_what_every_job_runs():
@@ -52,7 +52,7 @@ def test_the_image_has_what_every_job_runs():
     copied = {"/app/" + dest.removeprefix("./"): out
               for out, dest in re.findall(r"^COPY --from=\w+ /out/(\w+) (\S+)$", text, re.M)}
     jobs = sorted(glob.glob(os.path.join(MCP, "..", "deploy", "cloudrun", "*-job.yaml")))
-    assert len(jobs) >= 3, jobs  # the finalize, ranked and session jobs
+    assert len(jobs) >= 2, jobs  # the finalize and session jobs
     for path in jobs:
         with open(path, encoding="utf-8") as f:
             command = json.loads(re.search(r"^\s*command: (\[.*\])$", f.read(), re.M).group(1))
@@ -63,19 +63,20 @@ def test_the_image_has_what_every_job_runs():
             assert copied.get(command[0]) in built, (path, command[0])
 
 
-STAMP = '-ldflags "-X github.com/open-bot-gaming-league/league/poker/engine/league.stampedRevision=${OBGL_GIT_SHA}"'
+STAMP = '-ldflags "-X github.com/open-bot-gaming-league/league/poker/arena/session.stampedRevision=${OBGL_GIT_SHA}"'
 
 
-def test_every_go_program_in_the_image_names_its_source_revision():
-    """The builder stages copy the tree without .git, so a program's
-    source revision (league.RunnerVersion, which the session and ranked
-    records carry) is stamped in from the build arg: each stage that
-    builds a program declares the ARG, and each program's build stamps it.
-    The wasm guests are bots, not programs, and carry none."""
+def test_every_session_program_in_the_image_names_its_source_revision():
+    """The builder stages copy the tree without .git, so a session
+    program's source revision (session.RunnerVersion, which plans and
+    records carry) is stamped in from the build arg: the arena stage
+    declares the ARG and each of its builds stamps it. The table server
+    links no session code, so a stamp there would set nothing; it has
+    none. The wasm guests are bots, not programs, and carry none."""
     image = _image_py()
     with open(DOCKERFILE, encoding="utf-8") as f:
         lines = image.logical_lines(f.read())
-    stage, declared, programs = None, set(), 0
+    stage, declared, stamped = None, set(), []
     for line in lines:
         op, _, rest = line.partition(" ")
         if op == "FROM":
@@ -83,9 +84,12 @@ def test_every_go_program_in_the_image_names_its_source_revision():
         elif op == "ARG":
             declared.add(rest.partition("=")[0])
         elif op == "RUN" and rest.startswith("go build ") and "-buildmode=c-shared" not in rest:
-            assert STAMP in rest and "OBGL_GIT_SHA" in declared, (stage, rest)
-            programs += 1
-    assert programs >= 6  # table, botcheck, rankedtable, ringtable, sessionplan, sessionjob
+            if stage.endswith(" AS arenabuilder"):
+                assert STAMP in rest and "OBGL_GIT_SHA" in declared, (stage, rest)
+                stamped.append(rest.rsplit(" ", 1)[1])
+            else:
+                assert "stampedRevision" not in rest, (stage, rest)
+    assert stamped == ["./cmd/botcheck", "./cmd/ringtable", "./session/cmd/sessionplan", "./session/cmd/sessionjob"], stamped
 
 
 def test_the_image_copies_the_files_the_pages_are_served_from():

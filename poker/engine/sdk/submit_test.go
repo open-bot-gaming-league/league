@@ -103,7 +103,7 @@ func (f *fakeLeague) handler(srv **httptest.Server) http.Handler {
 			}
 		}
 		done := map[string]any{"id": "s1", "state": "finalized",
-			"bot": BotVersion{Name: "mybot", Version: 1, CreatedAt: 1800000000}, "table": map[string]any{"id": "t1", "position": 2}}
+			"bot": BotVersion{Name: "mybot", Version: 1, CreatedAt: 1800000000}}
 		if f.session != "" {
 			done["session_id"], done["session_url"] = f.session, "/sessions/"+f.session
 		}
@@ -319,6 +319,7 @@ func TestSubmitBotSaysOnlyWhichSessionItsVersionHas(t *testing.T) {
 
 func TestSubmitBotWaitsForTheCheckAndSaysWhatItAnswered(t *testing.T) {
 	f, table := newFake(t)
+	f.session = "ses1"
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, "bot.wasm"), []byte("\x00asm\x01\x00\x00\x00"))
 	var log []string
@@ -329,7 +330,7 @@ func TestSubmitBotWaitsForTheCheckAndSaysWhatItAnswered(t *testing.T) {
 	}
 	text := strings.Join(log, "\n")
 	for _, want := range []string{"checking: the league reads every file back and checks the module", "accepted in ",
-		"ranked table t1 queued (number 2)"} {
+		"session ses1, filed with this version"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("no %q in\n%s", want, text)
 		}

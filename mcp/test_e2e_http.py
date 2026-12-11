@@ -56,7 +56,7 @@ async def test_http_serves_the_docs_and_rules_and_no_heads_up_play(http_server):
 
     async with Client(http_server) as client:
         tools = {t.name for t in (await client.list_tools()).tools}
-        assert tools == {"docs", "rules", "table_results"}, tools
+        assert tools == {"docs", "rules"}, tools
         assert _payload(await client.call_tool("rules", {}))["bigBlind"] == 100
         for tool in ("table", "state", "act", "next_hand", "score"):
             assert await _refused(client, tool), tool

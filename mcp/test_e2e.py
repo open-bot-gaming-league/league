@@ -59,7 +59,7 @@ async def test_stdio_serves_the_docs_and_rules_and_no_heads_up_play():
         async with ClientSession(read, write) as client_session:
             await client_session.initialize()
             tools = {t.name for t in (await client_session.list_tools()).tools}
-            assert tools == {"docs", "rules", "table_results"}, tools
+            assert tools == {"docs", "rules"}, tools
             rules = _payload(await client_session.call_tool("rules", {}))
             assert rules["bigBlind"] == 100 and rules["bots"], rules
             assert "six-seat" in (await client_session.call_tool("docs", {"name": "agents"})).content[0].text

@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/open-bot-gaming-league/league/poker/arena"
-	"github.com/open-bot-gaming-league/league/poker/engine/league"
 	"github.com/open-bot-gaming-league/league/poker/engine/sdk"
 )
 
@@ -133,7 +132,7 @@ func TestRunWritesThePlanFirst(t *testing.T) {
 	}
 	for i, rs := range s.records {
 		for j, r := range rs {
-			if r.PlanSHA != p.SHA() || r.Seed != p.Table[i].Seed || r.Seq != j+1 || r.V != Version || r.Runner != league.RunnerVersion() {
+			if r.PlanSHA != p.SHA() || r.Seed != p.Table[i].Seed || r.Seq != j+1 || r.V != Version || r.Runner != RunnerVersion() {
 				t.Fatalf("table %d record %d: %+v", i, j, r)
 			}
 		}

@@ -637,32 +637,6 @@ function playedBy(number) {
   const who = st && st.presence && st.presence.hands[number];
   return who && who.some(w => w !== 'you') ? ['Played by ' + who.join(' and ') + '.'] : [];
 }
-// Ranked tables: the account's badges and season points (the server's line), then its submitted bots'
-// tables, newest first, each done one linked to its results with the badges it earned.
-// Only where the server keeps them (league.ranked).
-async function showRanked() {
-  let tables, badges;
-  try { [{ tables }, badges] = await Promise.all([call('GET', 'api/tables'), call('GET', 'api/badges')]); }
-  catch (err) { $('ranked-error').textContent = err.message; return; }
-  $('ranked-error').textContent = '';
-  $('ranked').hidden = false;
-  $('ranked-badges').textContent = badges.summary;
-  const when = s => new Date(s * 1000).toLocaleString();
-  const rows = tables.map(t => {
-    const li = document.createElement('li');
-    const name = `${t.bot} v${t.version}`;
-    if (t.state === 'done') {
-      const a = Object.assign(document.createElement('a'), { href: t.url, textContent: name });
-      li.append(a, ` placed ${t.place} of ${t.players}${t.badges.length ? ': ' + t.badges.join(', ') : ''} \u00b7 ${when(t.finished_at)}`);
-    } else if (t.state === 'queued') li.textContent = `${name}: queued${t.position ? ', number ' + t.position : ''}`;
-    else if (t.state === 'running') li.textContent = `${name}: playing since ${when(t.started_at)}`;
-    else li.textContent = `${name}: did not finish: ${t.reason}`;
-    return li;
-  });
-  if (!rows.length) rows.push(Object.assign(document.createElement('li'), { className: 'dim', textContent: 'None yet: submit a bot (the SDK\u2019s bot submit).' }));
-  $('ranked-list').replaceChildren(...rows);
-}
-$('ranked').addEventListener('toggle', () => { if ($('ranked').open) showRanked(); });
 // The hands the page missed (others played them between two polls) go straight to the history, oldest first.
 function fillHistory(s) {
   const add = (s.history || []).filter(r => r.number !== s.hand && !H.some(h => h.number === r.number));
@@ -780,7 +754,6 @@ new ResizeObserver(layout).observe(felt);         // the window, and the dock ch
     if (league) {
       if (!league.account) { signIn(); return; }
       $('league').hidden = false;                   // who is signed in, and Sign out: the league's header (league.js)
-      if (league.ranked) showRanked();
     }
     net = true;
     let s = null;

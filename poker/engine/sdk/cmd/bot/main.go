@@ -182,8 +182,8 @@ func status(ctx context.Context, args []string) error {
 		if s.Note != "" {
 			fmt.Printf("note: %s\n", s.Note)
 		}
-		if s.Table != nil {
-			fmt.Printf("ranked table %s: %s\n", s.Table.ID, s.Table.State)
+		if s.SessionID != "" {
+			fmt.Printf("session %s\n", s.SessionID)
 		}
 	case "rejected":
 		fmt.Printf("submission %s (%s): refused: %s (%s)\n", s.ID, s.Name, strings.Join(s.Problems, "; "), sdk.RefusedNote)

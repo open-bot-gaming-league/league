@@ -314,7 +314,7 @@ menu's bet sizes, reading other sizes as the menu sizes around them.
 
 ## Build your bot as wasm and try it
 
-Ranked tables run every bot as a WebAssembly module, in one sandbox with
+The league runs every bot as a WebAssembly module, in one sandbox with
 one set of limits: 2 GiB of memory, data files up to 16 GB read on
 demand, and fuel (wasm instructions) for each decision. When the league
 checks a six-seat bot, it plays it 200 hands against house bots and
@@ -361,7 +361,7 @@ fix that first. Piranha's and Sturgeon's data are a download; without
 them (`-fish-data`, a folder holding `piranha/` and `sturgeon/`) they are
 left out and their chairs drawn from the other fish. `-seats 2` is the
 heads-up check instead: a match against each starter bot (and the house
-bots, if downloaded), with the ranked table's limits, for a heads-up
+bots, if downloaded), with the league's limits, for a heads-up
 build. `poker/arena` builds with cgo
 (wasmtime), so it needs a C compiler. Its wasm runtime does not link under
 Go 1.27.4 yet (golang/go#83126); `GOTOOLCHAIN=go1.27.3` makes `go`
@@ -423,13 +423,9 @@ build above). The league takes nothing else: a heads-up module, or one
 whose check does not say it is six-seat, is refused, since no session
 could seat it.
 
-Each version plays a ranked table from the league's queue: your bot and
-ten seats drawn from the house bots, every pair heads-up on a million
-duplicate deals. This is the answer to "how good is it?": the matrix only
-compares the bots on your computer. The table page (Ranked tables) and
-the connector's `table_results` show where it placed among the eleven and
-what it beat and lost to. A top-5 finish, a top 3 and a win each earn a
-badge, worth points for the season; badges are kept across seasons.
+Each version plays a session, paid for when you submit: its report (the
+link `bot submit` prints) is the answer to "how good is it?", where the
+matrix only compares the bots on your computer.
 
 ## Files
 

@@ -20,7 +20,7 @@ import pytest
 
 import oauth_testing as ot
 from bot_files import LocalFiles, native_key
-from bots import Bots, Limits
+from bots import HEADS_UP, RING, Bots, Limits
 from conftest import USER_A, USER_B, Wiring, _site
 from oauth.store import MemoryStore
 from session_queue import Conflict, GoPlanner, PubSubTopic, QueueError, Seat, SessionQueue, data_sha
@@ -67,6 +67,18 @@ async def submit(*args, division="beginner", **kw):
 
 def _bots(store, tmp_path, said):
     return Bots(store, LocalFiles(str(tmp_path / "bots"), "http://league.test"), lambda wasm: said, Limits(per_hour=0))
+
+
+async def _filed_before(store, tmp_path, abi="absent"):
+    """A version filed before the league took six-seat bots only: as one
+    filed now, its ABI rewritten (abi) or left out ("absent": before
+    versions had one)."""
+    await submit(_bots(store, tmp_path, RING), ME)
+
+    def old(entry):
+        entry = {k: v for k, v in entry.items() if k != "abi"}
+        return entry if abi == "absent" else {**entry, "abi": abi}
+    await store.update("account-bots", ME, lambda i: {**i, "versions": [old(v) for v in i["versions"]]})
 
 
 def _starter(sessionplan, store, bots, pool, publisher):
@@ -253,7 +265,7 @@ async def test_without_waves_a_practice_or_league_version_is_refused_with_why(se
 async def test_a_heads_up_bot_is_refused_with_why(sessionplan, pool_file, tmp_path):
     store, pub = MemoryStore(), Published()
     bots = _bots(store, tmp_path, 1)
-    await submit(bots, ME)
+    await _filed_before(store, tmp_path, HEADS_UP)
     with pytest.raises(QueueError, match="mybot v1 is a heads-up bot.*obgl_ring"):
         await _starter(sessionplan, store, bots, pool_file(), pub).start(ME, "mybot")
     assert not pub.messages and not await store.get("account-sessions", ME)
@@ -267,7 +279,7 @@ async def test_a_version_filed_before_versions_had_an_abi_is_checked_now(session
     a heads-up bot, a check that says no version or fails the module now,
     or another version is refused, with nothing filed."""
     store, pub = MemoryStore(), Published()
-    await submit(_bots(store, tmp_path, None), ME)  # the check said no version, as an older one
+    await _filed_before(store, tmp_path)  # the check said no version, as an older one
     assert "abi" not in (await _bots(store, tmp_path, None).list(ME))["bots"][0]
     bots = _bots(store, tmp_path, abi)
     starter = _starter(sessionplan, store, bots, pool_file(), pub)

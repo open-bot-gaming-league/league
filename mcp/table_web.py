@@ -7,7 +7,7 @@ token (programs.py), which the user makes on Your bots.
 
     GET  /table/                     the page (sign-in first if needed)
     GET  /table/watch/<anything>     an old watch link: sent to /table/
-    GET  /table/results/<id>         a ranked table's results (no sign-in: anyone with the link)
+    GET  /table/results/<id>         an old ranked table's link: a page saying ranked tables have ended (410)
     GET  /table/<asset>              the page's files (table.js, table.css, cardmotion.js, sizing.js)
 
     the table's API (JSON; every route but info needs the signed-in user's
@@ -30,44 +30,24 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from typing import Any
-from urllib.parse import quote
 
 import anyio.to_thread
 from mcp.server.mcpserver import MCPServer
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, RedirectResponse, Response
 
-from account_web import _PAGE_HEADERS, BROWSER, TABLE_PATH, AccountWeb, ApiError, Party, _here
+from account_web import _PAGE_HEADERS, BROWSER, SESSIONS_PATH, TABLE_PATH, AccountWeb, ApiError, Party, _here
 from league_header import with_league_header
 from pages import render
-from ranked import RankedTables
 from table_client import TableClient, TableError
 from tables import Tables
 
 ASSETS = ("table.js", "table.css", "cardmotion.js", "sizing.js")
 
 
-def _not_yet(table: dict) -> tuple[str, str]:
-    """A ranked table's results page while it waits or plays: its title and
-    body, saying there are no results yet and where they will be."""
-    if table["state"] == "queued":
-        ahead = table.get("position", 1) - 1  # 1: it plays next
-        where = ("" if "position" not in table else
-                 {0: " It plays next.", 1: " One table plays before it."}.get(ahead, f" {ahead} tables play before it."))
-        title, what = "Waiting to play", f"This ranked table is waiting its turn: tables play one at a time.{where}"
-    else:
-        title, what = "Playing now", "This ranked table is playing now."
-    return title, f"<h1>{title}</h1><p>{what} Its results will be on this page when it finishes: reload it later.</p>"
-
-
 class TableWeb:
-    def __init__(self, account: AccountWeb, tables: Tables, client: TableClient,
-                 ranked: RankedTables | None = None) -> None:
-        """ranked: the ranked tables (ranked.py), if this server keeps them:
-        the API has the account's (bot_web.py's api/tables), so the page shows
-        them, and a results page for a table not yet played says so."""
+    def __init__(self, account: AccountWeb, tables: Tables, client: TableClient) -> None:
         self.account = account
-        self.ranked = ranked
         self.tables = tables
         self.client = client
 
@@ -94,31 +74,15 @@ class TableWeb:
         itself (the owner's own, after sign-in), whatever the token."""
         return RedirectResponse(TABLE_PATH + "/", status_code=303, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
 
-    async def results(self, request: Request) -> Response:
-        """/table/results/<id>: a ranked table's results page, as the table
-        serves it, with the league's header (its Feedback too). Open to
-        anyone with the link, signed in or not."""
-        table_id = request.path_params["id"]
-        status, ctype, body = await anyio.to_thread.run_sync(
-            lambda: self.client.asset("results/" + quote(table_id, safe="")))
-        if status == 404:
-            table = await self.ranked.view(table_id) if self.ranked is not None else None
-            if table is not None and table["state"] in ("queued", "running"):
-                return self._results_page(*_not_yet(table))
-            if table is not None and table["state"] == "failed":
-                return self._results_page("Did not finish", "<h1>Did not finish</h1><p>This ranked table stopped before "
-                                          "it finished, so it has no results.</p>")
-            return self._results_page("No such table", "<h1>No such table</h1><p>There are no results for that ranked table.</p>",
-                                      status=404)
-        if status != 200:
-            raise TableError(status, "the table did not serve the results")
-        return Response(with_league_header(body, "results"), media_type=ctype, headers=_PAGE_HEADERS)
-
     @staticmethod
-    def _results_page(title: str, body: str, status: int = 200) -> Response:
-        """A results page this server writes (no results yet, or none), in
-        the league's shell."""
-        return HTMLResponse(render(title, body, here="results"), status_code=status, headers=_PAGE_HEADERS)
+    async def results(request: Request) -> Response:  # noqa: ARG004
+        """/table/results/<id>: a link to a ranked table's results, from
+        before the league stopped playing them. A page that says so, in the
+        league's shell."""
+        body = ("<h1>Ranked tables have ended</h1><p>The league no longer plays ranked tables, and their results "
+                "are no longer shown. Every bot you submit now plays a session: see "
+                f'<a href="{SESSIONS_PATH}/">your sessions</a>.</p>')
+        return HTMLResponse(render("Ranked tables have ended", body, here=""), status_code=410, headers=_PAGE_HEADERS)
 
     async def asset(self, name: str) -> Response:
         status, ctype, body = await anyio.to_thread.run_sync(lambda: self.client.asset(name))
@@ -156,7 +120,7 @@ class TableWeb:
     async def info(self, request: Request, account: str | None, party: Party | None) -> dict:
         info = await self._call(self.client.info)
         info["league"] = {"account": await self.account.who(account), "signIn": self.account.signin_url(TABLE_PATH + "/"),
-                          "signOut": TABLE_PATH + "/signout", "ranked": self.ranked is not None}
+                          "signOut": TABLE_PATH + "/signout"}
         return info
 
     async def state(self, request: Request, account: str, party: Party) -> dict:

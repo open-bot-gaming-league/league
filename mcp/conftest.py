@@ -211,13 +211,10 @@ class Site:
 @dataclass
 class Wiring:
     """What a test's `bots(base, store)` maker may give the server: its
-    bot submissions, and the ranked tables they queue, with the runner
-    that plays them in the server (jobs.with_runner) if any, and where it
-    starts sessions (session_start.SessionStarter) if anywhere."""
+    bot submissions, and where it starts sessions
+    (session_start.SessionStarter) if anywhere."""
 
     bots: object
-    ranked: object = None
-    runner: object = None
     session_starter: object = None
 
 
@@ -237,10 +234,8 @@ def league_app(base, idp_base, store, bots=None, table_url=None):
     config = OAuthConfig(public_url=base, mcp_path="/mcp", store=store, idps=[idp])
     made = bots(base, store) if bots else None
     wiring = made if isinstance(made, Wiring) else Wiring(made)
-    app = server_module.build_server(table_url, config, wiring.bots, wiring.ranked,
+    app = server_module.build_server(table_url, config, wiring.bots,
                                      session_starter=wiring.session_starter).streamable_http_app()
-    if wiring.runner is not None:
-        with_runner(app, wiring.runner)
     if wiring.bots is not None and wiring.bots.queue.starter is None:
         with_runner(app, Finalizer(wiring.bots))  # as server.main: submissions checked in the server
     return app
