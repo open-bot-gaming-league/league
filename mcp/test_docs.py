@@ -28,6 +28,7 @@ FILES["/docs/PRIVACY.md"] = os.path.join(REPO, "docs", "PRIVACY.md")
 FILES["/docs/TERMS.md"] = os.path.join(REPO, "docs", "TERMS.md")
 FILES["/docs/SDK.md"] = os.path.join(REPO, "docs", "SDK.md")
 FILES["/docs/NEWS.md"] = os.path.join(REPO, "docs", "NEWS.md")
+FILES["/docs/CODING-AGENT.md"] = os.path.join(REPO, "docs", "CODING-AGENT.md")
 # The legal pages: URL path -> (a heading the page must show, the markdown file's name).
 # Each legal page's stated date, as its file has it: a change to the text changes it.
 UPDATED = {"/docs/privacy": "December 10, 2026", "/docs/terms": "November 27, 2026"}
@@ -43,6 +44,7 @@ TOOL_NAMES = {
     "terms": FILES["/docs/TERMS.md"],
     "sdk": FILES["/docs/SDK.md"],
     "news": FILES["/docs/NEWS.md"],
+    "coding-agent": FILES["/docs/CODING-AGENT.md"],
 }
 
 
@@ -207,12 +209,14 @@ def test_the_agent_is_told_where_the_real_answer_to_how_good_is():
 
 
 def test_readme_and_agents_describe_no_heads_up_game():
-    """The heads-up table has no public route: README, AGENTS and
-    WAYS-TO-PLAY don't describe it, or the retired house bots."""
-    for path in (FILES["/docs/README.md"], FILES["/docs/AGENTS.md"], os.path.join(REPO, "docs", "WAYS-TO-PLAY.md")):
+    """The heads-up table has no public route: the docs a person or an
+    agent is sent to don't describe it, or the retired house bots."""
+    for path in (FILES["/docs/README.md"], FILES["/docs/AGENTS.md"], FILES["/docs/WAYS-TO-PLAY.md"], FILES["/docs/SDK.md"],
+                 FILES["/docs/CODING-AGENT.md"]):
         with open(path, encoding="utf-8") as f:
             text = f.read()
-        for gone in ("heads-up", "Heads-up", "Bot Poker", "Turtle", " Ox", "50 bb", "50 big blinds"):
+        for gone in ("heads-up", "Heads-up", "Bot Poker", "Turtle", " Ox", "50 bb", "50 big blinds", "Dove", "Clam", "Shark",
+                     "-table", "ranked"):
             assert gone not in text, (path, gone)
 
 
@@ -369,3 +373,17 @@ def test_the_reading_pages_are_in_the_league_shell_where_the_league_serves_its_h
         assert "/table/feedback/" not in page  # the header has Feedback
     for page in (server_module.landing_html(False), server_module.docs_index_html(False)):
         assert "league.js" not in page and "lg-page" not in page and "Feedback" not in page
+
+def test_sdk_teaches_the_one_command_and_starts_from_bass():
+    """SDK.md: one submit command with its division and size, starting
+    from Bass's rule book, and Claude Code as the tested path; the coding
+    agent page says the same and links back."""
+    with open(FILES["/docs/SDK.md"], encoding="utf-8") as f:
+        sdk = f.read()
+    for phrase in ("go run ./sdk/cmd/bot submit -name mybot -wasm mybot.wasm -division beginner", "-size 100000",
+                   "sdk/rules/example", "-tags obgl_ring", "cmd/try", "Claude Code", "haven't tested", "CODING-AGENT.md"):
+        assert phrase in sdk, phrase
+    with open(FILES["/docs/CODING-AGENT.md"], encoding="utf-8") as f:
+        page = f.read()
+    for phrase in ("Claude Code", "haven't tested", "https://obgl.truemirrorgames.com/docs/SDK.md", "obgl-token.txt", "Beginner"):
+        assert phrase in page, phrase

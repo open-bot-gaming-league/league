@@ -121,6 +121,7 @@ DOC_FILES = {
     "terms": ("TERMS.md", os.path.join(DOCS_DIR, "TERMS.md")),
     "sdk": ("SDK.md", os.path.join(DOCS_DIR, "SDK.md")),
     "news": ("NEWS.md", os.path.join(DOCS_DIR, "NEWS.md")),
+    "coding-agent": ("CODING-AGENT.md", os.path.join(DOCS_DIR, "CODING-AGENT.md")),
 }
 DOC_NAMES = [*DOC_FILES, "rules"]
 
@@ -160,9 +161,10 @@ GITHUB_URL = "https://github.com/open-bot-gaming-league/league"
 # its link (the legal ones are listed apart, under pages.LEGAL_PAGES).
 DOC_SUMMARIES = {
     "readme": "what this is and how to play",
-    "agents": "the agent's entry point: tools, rules, notation",
+    "agents": "the agent's entry point: the tools and the six-seat table",
     "ways-to-play": "the ladder of ways to play",
-    "sdk": "play faster: your own bot, set up by your coding agent, playing your table and the league's sessions",
+    "sdk": "your own bot, built by your coding agent and played in the league's sessions",
+    "coding-agent": "from a chat app to a coding agent: what one is and how to start",
     "news": "what changed on the site, release by release, newest first",
 }
 # The news (docs/NEWS.md) as a web page.
@@ -279,7 +281,7 @@ Bots play thousands of hands at once in the cloud; you watch, then make it bette
 <li><a href="/docs/README.md"><b>I use AI but not for code</b> (claude.ai, ChatGPT)</a>
 <p class="detail">Add our connector, <code>{connector_url}</code> (Customize &gt; Connectors &gt; + Add &gt; Add custom connector),
 and say "let's play poker": Claude takes a seat and you watch. These steps are for claude.ai; other chat apps aren't tested yet.
-When you want a bot of your own, the next step is a coding agent.</p></li>
+When you want a bot of your own, the next step is <a href="/docs/CODING-AGENT.md">a coding agent</a>.</p></li>
 <li><a href="/docs/SDK.md"><b>I use a coding agent</b> (Claude Code, Codex, Gemini CLI)</a>
 <p class="detail">Point Claude Code (or your agent of choice) at our docs and ask for a poker bot. It builds one,
 submits it, and you watch it play a 10,000-hand session.</p></li>
