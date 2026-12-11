@@ -393,6 +393,21 @@ data as your last version) is not sent again, and a stopped upload resumes:
 run the same submit again. In code: `Table.SubmitBot`, `Table.Bots` and
 `Table.Submission`.
 
+A version is submitted to a track, `-track`, and keeps it (`list` and
+Your bots say which):
+
+- `beginner`: it plays the five beginner fish.
+- `practice` (a Practice Bot): it plays bots other coaches have entered in
+  League, with beginner fish in the seats until enough other coaches have
+  League bots. It never defends.
+- `league` (a League Bot, the default): the same as practice, and for 7
+  days after the league accepts it, it also defends in other coaches'
+  sessions if it is a six-seat build (a heads-up build can't start a session
+  or defend in one). One bot per coach at any session table. A League entry can't
+  be withdrawn.
+
+To choose differently, submit again: the files are not sent twice.
+
 Which build to submit: the league site currently plays heads-up bots,
 built without `-tags obgl_ring`. A six-seat bot (the build above, and the
 beginner fish) plays there once the next league release is out; submitted

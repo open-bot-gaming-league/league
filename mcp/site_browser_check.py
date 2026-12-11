@@ -184,7 +184,8 @@ def main():
                 page.screenshot(path=os.path.join(shots, "sessions-1280.png"))
 
         @step("BOTS: Your bots, from the header: the program token made (a file for the agent, shown once, Copy), "
-              "regenerated and revoked; the ring table's Add AI help; the versions, or why there are none")
+              "regenerated and revoked; the ring table's Add AI help; the versions, or why there are none; each version's track, "
+              "and the help bubble saying what each is, at 1280 and 390 px")
         def _():
             page.on("dialog", lambda d: d.accept())  # the page confirms a regenerate and a revoke
             page.locator("header.league-header nav a[data-key=nav-bots]").click()
@@ -229,17 +230,51 @@ def main():
             # Where submissions are kept, each version is a row (the list as the API gives it).
             listed = "**/table/api/bots"
             page.route(listed, lambda route: route.fulfill(json={"open": "sub-2", "bots": [
-                {"name": "alpha", "version": 1, "created_at": 1765000000, "abi": 1},
-                {"name": "alpha", "version": 2, "created_at": 1765100000, "abi": 2},
-                {"name": "beta", "version": 1, "created_at": 1765200000}]}))
+                {"name": "alpha", "version": 1, "created_at": 1765000000, "abi": 1, "track": "beginner"},
+                {"name": "alpha", "version": 2, "created_at": 1765100000, "abi": 2, "track": "league"},
+                {"name": "beta", "version": 1, "created_at": 1765200000, "track": "practice"}]}))
             try:
                 page.reload()
                 page.wait_for_function("() => !document.getElementById('versions-list').hidden", timeout=5000)
                 rows = page.evaluate("() => [...document.querySelectorAll('#versions-list tbody tr')].map(r => [...r.children].map(c => c.textContent))")
-                assert [(r[0], r[1], r[3]) for r in rows] == [("alpha", "v1", "Heads-up tables"), ("alpha", "v2", "Six-seat and heads-up tables"),
-                                                             ("beta", "v1", "\u2014")], rows
+                assert [(r[0], r[1], r[3], r[4]) for r in rows] == [("alpha", "v1", "Heads-up tables", "Beginner"),
+                                                                   ("alpha", "v2", "Six-seat and heads-up tables", "League Bot"),
+                                                                   ("beta", "v1", "\u2014", "Practice Bot")], rows
                 assert page.locator("#versions-open").is_visible() and page.locator("#versions-none").is_hidden()
+                # The Track column's help bubble: what each track is, opened by its (?), inside the window, at a
+                # desk's width and a phone's (where the page does not scroll sideways); Escape and a press outside close it.
+                for width in (1280, 390):
+                    page.set_viewport_size({"width": width, "height": 800})
+                    q, text = page.locator("#track-help .help-q"), page.locator("#track-help .help-text")
+                    assert text.is_hidden() and q.get_attribute("aria-expanded") == "false"
+                    q.click()
+                    assert text.is_visible() and q.get_attribute("aria-expanded") == "true"
+                    said = " ".join(text.inner_text().split())
+                    for want in ("Beginner:", "Practice Bot:", "League Bot:", "One bot per coach at any session table", "six-seat build",
+                                 "until enough other coaches have League bots", "can't be withdrawn"):
+                        assert want in said, (width, want, said)
+                    box = text.bounding_box()
+                    fits = page.evaluate("() => [document.documentElement.clientWidth, document.documentElement.scrollWidth]")
+                    assert box["x"] >= 0 and box["x"] + box["width"] <= fits[0] and fits[1] <= fits[0], (width, box, fits)
+                    if shots:
+                        page.screenshot(path=os.path.join(shots, f"bots-track-help-{width}.png"))
+                    page.keyboard.press("Escape")
+                    assert text.is_hidden() and page.evaluate("() => document.activeElement.classList.contains('help-q')")
+                    q.click()
+                    page.locator("h1").click()
+                    assert text.is_hidden(), "a press outside the bubble left it open"
+                    q.focus()
+                    page.keyboard.press("Enter")
+                    assert text.is_visible(), "Enter on the (?) did not open it"
+                    text.click()
+                    assert text.is_visible(), "a press on the bubble's own text closed it"
+                    q.focus()
+                    page.keyboard.press("Tab")
+                    assert text.is_hidden(), "tabbing away from the bubble left it open"
+                    if width == 390:  # Submitted and Plays at give the phone's width to the rest
+                        assert page.locator("#versions-list th.wide").first.is_hidden() and page.locator("#versions-list td.track").first.is_visible()
             finally:
+                page.set_viewport_size({"width": 1280, "height": 800})
                 page.unroute(listed)
             page.go_back()
 

@@ -7,7 +7,8 @@ there, so they stay.
 
     GET  /table/bots/                Your bots: the program token and the submitted versions (sign-in first if needed)
     GET  /table/bots/static/<file>   its files (bots.js, bots.css)
-    GET  /table/site/<file>          the league's header (league.js, league.css), on every page of the site
+    GET  /table/site/<file>          the league's header (league.js, league.css), on every page of the site, and the help
+                                     bubble (help.js, help.css) for any page that has one
     POST /table/site/api/feedback    {text, page}: the Feedback box (feedback.py), signed in or not: 204
     GET  /table/feedback/            the Feedback box on a page of its own (?from=<the page it was opened from>)
     GET  /table/site/api/header      for the header: {account: {name}, signOut, nav: {sessions, ring}[, credits]}:

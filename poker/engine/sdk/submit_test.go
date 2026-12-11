@@ -33,9 +33,10 @@ type fakeLeague struct {
 	down    bool  // after the cut, every PUT is a 503
 	got     int64 // body bytes received by PUTs
 	sizes   map[string]int64
-	started int    // upload sessions
-	state   string // the submission's: open, then checking
-	looks   int    // GETs of it while checking: the second answers
+	started int              // upload sessions
+	state   string           // the submission's: open, then checking
+	looks   int              // GETs of it while checking: the second answers
+	asked   []map[string]any // each submission request's body
 }
 
 func (f *fakeLeague) handler(srv **httptest.Server) http.Handler {
@@ -50,7 +51,13 @@ func (f *fakeLeague) handler(srv **httptest.Server) http.Handler {
 			Wasm FileHash   `json:"wasm"`
 			Data []dataFile `json:"data"`
 		}
-		json.NewDecoder(r.Body).Decode(&m)
+		raw, _ := io.ReadAll(r.Body)
+		json.Unmarshal(raw, &m)
+		var asked map[string]any
+		json.Unmarshal(raw, &asked)
+		f.mu.Lock()
+		f.asked = append(f.asked, asked)
+		f.mu.Unlock()
 		var ups []map[string]any
 		f.mu.Lock()
 		for _, h := range append([]FileHash{m.Wasm}, func() (hs []FileHash) {
@@ -343,6 +350,40 @@ func TestBytes(t *testing.T) {
 	for n, want := range map[int64]string{0: "0 B", 999: "999 B", 5_242_880: "5.2 MB", 1 << 30: "1.07 GB", 16 << 30: "17.18 GB"} {
 		if got := Bytes(n); got != want {
 			t.Errorf("%d: %q, want %q", n, got, want)
+		}
+	}
+}
+
+func TestSubmitBotAsksForItsTrack(t *testing.T) {
+	f, table := newFake(t)
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "bot.wasm"), []byte("\x00asm\x01\x00\x00\x00"))
+	wasm := filepath.Join(dir, "bot.wasm")
+	for _, opt := range []SubmitOptions{{Name: "mybot", Wasm: wasm}, {Name: "mybot", Wasm: wasm, Track: "practice"}} {
+		f.mu.Lock()
+		f.state, f.looks = "open", 0
+		f.mu.Unlock()
+		if _, err := table.SubmitBot(context.Background(), opt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// No track given: none asked, so the league's default (league).
+	if _, ok := f.asked[0]["track"]; ok || f.asked[1]["track"] != "practice" {
+		t.Errorf("asked %v", f.asked)
+	}
+	// A track the league has not: refused here, before anything is sent.
+	if _, err := table.SubmitBot(context.Background(), SubmitOptions{Name: "mybot", Wasm: wasm, Track: "lightweight"}); err == nil ||
+		!strings.Contains(err.Error(), "beginner, practice or league") || len(f.asked) != 2 {
+		t.Errorf("%v after %d asks", err, len(f.asked))
+	}
+}
+
+func TestABotVersionSaysItsTrack(t *testing.T) {
+	v := BotVersion{Name: "mybot", Version: 2, CreatedAt: 1800000000, Wasm: FileHash{Size: 1 << 20, SHA256: "54917f724b73aa"}}
+	for track, want := range map[string]string{"": "Beginner", "beginner": "Beginner", "practice": "Practice Bot", "league": "League Bot"} {
+		v.Track = track
+		if got := v.String(); !strings.HasSuffix(got, "  "+want) {
+			t.Errorf("track %q: %q", track, got)
 		}
 	}
 }

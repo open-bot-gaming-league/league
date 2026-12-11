@@ -28,6 +28,13 @@ async def test_your_bots_needs_sign_in_but_its_files_do_not(site):
         page = await browser.get("/table/bots/")
         assert page.status_code == 200 and page.headers["cache-control"] == "no-store"
         assert '<script src="/table/site/league.js" data-here="bots" defer></script>' in page.text  # the league's header
+        # The versions' Track column has the help bubble saying what each track is.
+        assert '<script src="/table/site/help.js" defer></script>' in page.text and "/table/site/help.css" in page.text
+        bubble = page.text[page.text.index('<span class="help" id="track-help">'):]
+        bubble = bubble[:bubble.index("</th>")]
+        for said in ("Beginner:", "Practice Bot:", "League Bot:", "One bot per coach at any session table", "six-seat build",
+                     "until enough other coaches have League bots", "A League entry can't be withdrawn"):
+            assert said in bubble, said
         assert "frame-ancestors 'none'" in page.headers["content-security-policy"]
 
 

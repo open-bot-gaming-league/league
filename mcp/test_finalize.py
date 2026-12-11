@@ -216,7 +216,7 @@ async def test_a_version_the_runner_before_transactions_filed_is_not_filed_twice
     await Finalizer(bots).drain()
     done = await bots.status(ALICE, sid)
     assert done["state"] == "finalized" and done["bot"] == old and done["table"] == table_id(sid)
-    assert (await bots.list(ALICE))["bots"] == [old] and await ranked.queue() == [table_id(sid)]
+    assert (await bots.list(ALICE))["bots"] == [{**old, "track": "beginner"}] and await ranked.queue() == [table_id(sid)]  # filed before tracks
 
 
 @pytest.mark.asyncio

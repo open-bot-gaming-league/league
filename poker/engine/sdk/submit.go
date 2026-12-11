@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -32,17 +33,55 @@ type BotVersion struct {
 	Wasm       FileHash `json:"wasm"`
 	DataFiles  int      `json:"data_files"`
 	DataBytes  int64    `json:"data_bytes"`
+	Track      string   `json:"track"` // one of Tracks
+}
+
+// Tracks are the tracks a version can be submitted to, fixed once it is:
+//
+//   - beginner: it plays the five beginner fish.
+//   - practice: it plays bots other coaches have entered in League, with
+//     beginner fish in the seats until enough other coaches have League
+//     bots. It never defends.
+//   - league: the same as practice, and for 7 days after the league
+//     accepts it, it also defends in other coaches' sessions if it is a
+//     six-seat build (a heads-up build can't start a session or defend in one). One bot per
+//     coach at any session table. A League entry can't be withdrawn.
+//
+// To choose differently, submit again: the same files are not uploaded twice.
+var Tracks = []string{"beginner", "practice", "league"}
+
+// Label is what a version's track is called: "Beginner", "Practice Bot"
+// or "League Bot". A version the league kept before tracks is a Beginner one.
+func (v BotVersion) Label() string {
+	switch v.Track {
+	case "practice":
+		return "Practice Bot"
+	case "league":
+		return "League Bot"
+	}
+	return "Beginner"
 }
 
 // String is the version on one line: "mybot v2  2026-11-27 03:10 UTC
-// wasm 5.1 MB 54917f724b73  data 1 file 1.07 GB".
+// wasm 5.1 MB 54917f724b73  data 1 file 1.07 GB  League Bot".
 func (v BotVersion) String() string {
 	sha := v.Wasm.SHA256
 	if len(sha) > 12 {
 		sha = sha[:12]
 	}
-	return fmt.Sprintf("%s v%d  %s  wasm %s %s  data %s %s", v.Name, v.Version,
-		time.Unix(v.CreatedAt, 0).UTC().Format("2006-01-02 15:04 UTC"), Bytes(v.Wasm.Size), sha, files(v.DataFiles), Bytes(v.DataBytes))
+	return fmt.Sprintf("%s v%d  %s  wasm %s %s  data %s %s  %s", v.Name, v.Version,
+		time.Unix(v.CreatedAt, 0).UTC().Format("2006-01-02 15:04 UTC"), Bytes(v.Wasm.Size), sha, files(v.DataFiles), Bytes(v.DataBytes),
+		v.Label())
+}
+
+// submitBody is a submission's request: its files, and its track if one
+// is given (the league's default otherwise).
+func submitBody(opt SubmitOptions, wasm FileHash, data []dataFile) map[string]any {
+	body := map[string]any{"name": opt.Name, "wasm": wasm, "data": data}
+	if opt.Track != "" {
+		body["track"] = opt.Track
+	}
+	return body
 }
 
 // FileHash is a file as the league knows it: its size and sha256.
@@ -56,6 +95,9 @@ type SubmitOptions struct {
 	Name    string // the bot's name: lowercase letters, digits and '-'
 	Wasm    string // the module's file
 	DataDir string // the data directory; "" for none
+	// Track is the track the version is submitted to, and keeps: "" (the
+	// league's default, league), or one of Tracks.
+	Track string
 	// Log, if not nil, is told each step in one plain line.
 	Log func(string)
 	// Upload is the client the files go through (to the upload URLs the
@@ -135,6 +177,10 @@ func (t *Table) SubmitBot(ctx context.Context, opt SubmitOptions) (BotVersion, e
 	if say == nil {
 		say = func(string) {}
 	}
+	if opt.Track != "" && !slices.Contains(Tracks, opt.Track) {
+		// Before hashing what may be gigabytes: the league would refuse it.
+		return BotVersion{}, fmt.Errorf("sdk: track %q: beginner, practice or league", opt.Track)
+	}
 	wasm, err := os.Stat(opt.Wasm)
 	if err != nil {
 		return BotVersion{}, err
@@ -176,7 +222,7 @@ func (t *Table) SubmitBot(ctx context.Context, opt SubmitOptions) (BotVersion, e
 		data = []dataFile{}
 	}
 	var sub submission
-	if err := api.call(ctx, "POST", "api/bots/submissions", map[string]any{"name": opt.Name, "wasm": wasmHash, "data": data}, &sub); err != nil {
+	if err := api.call(ctx, "POST", "api/bots/submissions", submitBody(opt, wasmHash, data), &sub); err != nil {
 		return BotVersion{}, err
 	}
 	if sub.State == "checking" {

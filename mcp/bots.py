@@ -557,8 +557,11 @@ class Bots:
         await self.store.transact([("bot-submissions", sid), ("account-bots", account), FINALIZE_QUEUE], end)
 
     async def list(self, account: str) -> dict:
+        """The account's versions, by name and version, each with its track
+        (one filed before tracks: Beginner), and its open submission."""
         index = await self._index(account)
-        return {"bots": sorted(index["versions"], key=lambda v: (v["name"], v["version"])), "open": index["open"]}
+        return {"bots": sorted(({**v, "track": division_pool.track_of(v)} for v in index["versions"]),
+                               key=lambda v: (v["name"], v["version"])), "open": index["open"]}
 
     async def version(self, account: str, name: str, version: int | None = None) -> dict | None:
         """The account's bot `name` at `version` (its newest if None), with

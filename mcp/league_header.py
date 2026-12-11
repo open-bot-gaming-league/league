@@ -15,7 +15,8 @@ SITE_PATH = "/table/site"
 SITE_STATIC = Path(__file__).parent / "site"
 MARK = Path(__file__).parent / "oauth" / "marks" / "o13.svg"  # the league's mark (marks/README.md)
 # What /table/site/<name> serves, by name.
-SITE_FILES = {"league.js": SITE_STATIC / "league.js", "league.css": SITE_STATIC / "league.css", "o13.svg": MARK}
+SITE_FILES = {"league.js": SITE_STATIC / "league.js", "league.css": SITE_STATIC / "league.css", "o13.svg": MARK,
+              "help.js": SITE_STATIC / "help.js", "help.css": SITE_STATIC / "help.css"}  # help: a (?) bubble, for any page
 # The Feedback box on a page of its own, for the pages without the header (feedback.py).
 FEEDBACK_PATH = "/table/feedback"
 FEEDBACK_PAGE = SITE_STATIC / "feedback.html"
