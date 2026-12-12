@@ -58,11 +58,11 @@ def test_the_sites_own_pages_get_the_sites_sign_in_not_a_third_partys():
     """The table and session pages sign in as SITE_CLIENT_ID: the page reads
     as the site's own sign-in, with no "<client> wants to play" line and no
     "you go back to"; any other client is still named, with where it goes."""
-    own = web.sign_in_page(_provider("github", "google"), "req", "Bot Poker table", "league.example", web.SITE_CLIENT_ID)
+    own = web.sign_in_page(_provider("github", "google"), "req", "Example Client", "league.example", web.SITE_CLIENT_ID)
     assert "<h1>Sign in</h1>" in own and f'<p class="who">{web.SITE_SIGN_IN}</p>' in own
-    assert "wants to" not in own and "go back to" not in own and "Bot Poker table" not in own
-    other = web.sign_in_page(_provider("github", "google"), "req", "Bot Poker table", "claude.ai", "a-registered-client")
-    assert "<strong>Bot Poker table</strong> wants to play Bot Poker for you" in other and "<strong>claude.ai</strong>" in other
+    assert "wants to" not in own and "go back to" not in own and "Example Client" not in own
+    other = web.sign_in_page(_provider("github", "google"), "req", "Example Client", "claude.ai", "a-registered-client")
+    assert "<strong>Example Client</strong> wants to play at Open Bot Gaming League for you" in other and "<strong>claude.ai</strong>" in other
     assert web.SITE_SIGN_IN not in other
     assert web.SITE_SIGN_IN == "Sign in to take advantage of the full range of features."
 

@@ -1,4 +1,4 @@
-# CLOUDRUN.md -- running Bot Poker's MCP connector on Cloud Run
+# CLOUDRUN.md -- running the Open Bot Gaming League's MCP connector on Cloud Run
 
 How to build, deploy and check the container in this directory. To run
 the same image tree on a machine without Docker, see
@@ -588,17 +588,18 @@ server.)
 
 3. The connector answers: run `deploy/local/smoke.py` as in "OAuth",
    "Check" for the sign-in page; then a person, signed in at claude.ai, has
-   Claude call `docs` with each of the six names, then with `nope` (expect an
+   Claude call `docs` with each of the names its description lists, then with `nope` (expect an
    error result that lists the valid names).
 
 4. A person, in claude.ai: in a brand-new chat with web search and
    fetch turned off and only the Open Bot Gaming League connector enabled, paste no URL
-   and ask: "How do you play Bot Poker with this connector? Then play
+   and ask: "How do you play poker with this connector? Then play
    one hand." Pass when the chat (a) answers from the connector (it
    calls `docs('agents')`), with no github.com fetch in its tool log,
-   (b) states the rules correctly (50 bb heads-up, stacks reset each
-   hand, any bet size from the minimum raise to all-in), and (c)
-   completes a hand. Repeat once with web access on and the prompt "Read
+   (b) states the rules correctly (six seats, blinds 50/100, a 200 bb
+   buy-in, stacks that carry from hand to hand up to 400 bb, any bet
+   size from the minimum raise to all-in), and (c) completes a hand at
+   the six-seat table. Repeat once with web access on and the prompt "Read
    https://obgl.truemirrorgames.com/docs/AGENTS.md and play".
 
 ## Tests

@@ -33,7 +33,7 @@ the six-seat table's (ring_web.py). A program over its rate
 (programs.py) gets 429 with Retry-After.
 
 Sign-in. The site is an OAuth client of this same server (registered
-here at start as "Bot Poker table", public, PKCE): /table/signin sends the
+here at start as "Open Bot Gaming League", public, PKCE): /table/signin sends the
 browser through the SDK's /authorize to the sign-in page every connector
 user sees (oauth/web.py), and the callback redeems the code in-process.
 The tokens go in two HttpOnly, SameSite=Lax cookies for the whole site
@@ -85,7 +85,7 @@ from oauth.web import SITE_CLIENT_ID, league_page
 from programs import ProgramTokens
 
 TABLE_CLIENT_ID = SITE_CLIENT_ID  # the sign-in page knows it as the site's own (oauth/web.py)
-TABLE_CLIENT_NAME = "Bot Poker table"
+TABLE_CLIENT_NAME = "Open Bot Gaming League"
 ACCESS_COOKIE = "obgl_table_at"
 REFRESH_COOKIE = "obgl_table_rt"
 SIGNIN_COOKIE = "obgl_table_signin"

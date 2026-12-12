@@ -14,7 +14,7 @@ venv with mcp==2.3.0). Checks, printing one line each:
            DIR/mcp/oauth_testing.py), used by every mcp step below
   mcp      (with OAuth: only with --sign-in) raw JSON-RPC `initialize` POST to /mcp (shows the protocol version
            and the Mcp-Session-Id header), then, with the MCP client: the tools
-           (none of the retired heads-up play tools), rules(), and ring_table()
+           (none of the retired heads-up tools), docs('rules'), and ring_table()
            where the six-seat table is on
   version  GET /version has "sha": SHA          (only if --sha)
   allowlist GET /version has "signin_allowlist": true / false  (only if --allowlist on|off)
@@ -155,8 +155,8 @@ def _client(base, token):
 
 
 async def play(base, token):
-    """The agent's tools: rules() answers, none of the retired heads-up play
-    tools is offered, and where the six-seat table is on (the ring tools are
+    """The agent's tools: none of the retired heads-up tools is offered,
+    docs('rules') gives the six-seat game's rules, and where the six-seat table is on (the ring tools are
     offered) ring_table() opens the account's table there."""
     def payload(res):
         assert not res.is_error, res.content
@@ -164,10 +164,11 @@ async def play(base, token):
 
     async with _client(base, token) as c:
         tools = {t.name for t in (await c.list_tools()).tools}
-        retired = tools & {"table", "state", "act", "next_hand", "score"}
-        assert not retired, f"heads-up play tools still offered: {sorted(retired)}"
-        rules = payload(await c.call_tool("rules", {}))
-        print(f"mcp      tools {sorted(tools)}; rules(): bots on offer {[b['id'] for b in rules['bots']]}")
+        retired = tools & {"table", "state", "act", "next_hand", "score", "rules"}
+        assert not retired, f"heads-up tools still offered: {sorted(retired)}"
+        rules = await c.call_tool("docs", {"name": "rules"})
+        assert not rules.is_error and "six seats" in rules.content[0].text, rules.content
+        print(f"mcp      tools {sorted(tools)}; docs('rules'): the six-seat game")
         if "ring_table" not in tools:
             print("mcp      ring tools absent (the six-seat table is off)")
             return

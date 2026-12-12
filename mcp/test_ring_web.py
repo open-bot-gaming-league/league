@@ -21,8 +21,16 @@ import pytest
 import oauth_testing as ot
 import programs
 from conftest import USER_A, USER_B, _site
-from test_e2e_http import _payload
 from oauth.store import MemoryStore
+
+
+def _payload(result):
+    """A tool result's JSON: its structured content, else its one text."""
+    assert not result.is_error, result.content
+    if result.structured_content is not None:
+        return result.structured_content
+    assert len(result.content) == 1
+    return json.loads(result.content[0].text)
 
 
 class FakeRing(BaseHTTPRequestHandler):

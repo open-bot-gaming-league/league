@@ -228,7 +228,7 @@ def sign_in_page(provider: LeagueOAuthProvider, request_id: str, client_name: st
         head = f'<h1>Sign in</h1>{invite}<p class="who">{html.escape(SITE_SIGN_IN)}</p>'
     else:
         who = html.escape(client_name) if client_name else "An app"
-        head = (f'<h1>Sign in to play</h1>{invite}<p class="who"><strong>{who}</strong> wants to play Bot Poker for you. '
+        head = (f'<h1>Sign in to play</h1>{invite}<p class="who"><strong>{who}</strong> wants to play at Open Bot Gaming League for you. '
                 f"After you choose, you go back to <strong>{html.escape(redirect_host)}</strong>.</p>")
     return (
         head

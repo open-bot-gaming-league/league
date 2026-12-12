@@ -1,6 +1,5 @@
-"""MCP server for Bot Poker: docs() returns the documents, rules() the
-heads-up game's rules (the table a bot of the user's plays with the Go
-SDK), and with sign-in and the six-seat table (OBGL_RING_URL) the ring tools play it (ring_table,
+"""MCP server for the Open Bot Gaming League: docs() returns the documents
+(docs('rules'): the six-seat game's rules), and with sign-in and the six-seat table (OBGL_RING_URL) the ring tools play it (ring_table,
 ring_join, ring_act, ring_next: _register_ring_tools). See docs/AGENTS.md
 for what this is and how to read it; for the stdio mode, add it to your MCP
 client config as a stdio server (command `python`, args
@@ -10,7 +9,7 @@ Two transports, one server:
 
 - **stdio** (default) -- one process serves one client. This is what
   Claude Desktop and a local `python server.py` get. With no sign-in it
-  has no table to play: docs() and rules().
+  has no table to play: docs() alone.
 - **Streamable HTTP** (`OBGL_TRANSPORT=http`) -- the transport
   claude.ai custom connectors speak, and what deploy/cloudrun/ serves.
 
@@ -584,23 +583,6 @@ def build_server(base_url: str | None = None, oauth: OAuthConfig | None = None, 
             return read_doc(name)
         except ValueError as e:
             raise ToolError(str(e)) from e
-
-    @server.tool()
-    def rules() -> dict:
-        """The rules of Bot Poker and the current opponents on offer.
-        Call docs('agents') first; this tool is the live part (bet
-        menu, opponent list) that can change under that doc."""
-        info = client.info()
-        return {
-            "text": RULES_TEXT,
-            "stackBB": info["stackBB"],
-            "smallBlind": info["smallBlind"],
-            "bigBlind": info["bigBlind"],
-            "menu": info["menu"],
-            "sizing": info.get("sizing"),
-            "bots": info["bots"],
-            "docs": ["obgl://docs/AGENTS.md", "obgl://docs/WAYS-TO-PLAY.md"],
-        }
 
     @server.custom_route("/version", methods=["GET"])
     async def version(request: Request) -> Response:  # noqa: ARG001

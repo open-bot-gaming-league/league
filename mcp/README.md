@@ -1,4 +1,4 @@
-# mcp/ — the Bot Poker MCP server
+# mcp/ — the Open Bot Gaming League's MCP server
 
 An MCP server wrapping the league's tables' HTTP APIs, so an agent can play the six-seat table through its tools; `docs` returns the docs. The hosted connector runs this same code; you don't need to run it yourself to play (see the [README](../README.md)).
 
@@ -7,7 +7,7 @@ Two transports, one codebase: **stdio** (default, for Claude Desktop and local u
 ## Files
 
 - `table_client.py` — thin HTTP client for the table API. No game logic.
-- `server.py` — the MCP server: two tools (`docs`, `rules`: the heads-up table's rules), and with sign-in and a six-seat ring table (`OBGL_RING_URL`) four more to play it (`ring_table`, `ring_act`, `ring_next`, `ring_join`: a chair given to an AI by a seat code), two resources (`obgl://docs/AGENTS.md`, `obgl://docs/WAYS-TO-PLAY.md`), over either transport; over HTTP also the docs as web pages (`/`, `/docs/`, `/docs/*.md`, and the Privacy Policy and Terms at `/docs/privacy`, `/docs/terms`). With sign-in, the browser table at `/table`: the account's one heads-up table, for the user and their programs.
+- `server.py` — the MCP server: one tool (`docs`; `docs('rules')` is the six-seat game's rules), and with sign-in and a six-seat ring table (`OBGL_RING_URL`) four more to play it (`ring_table`, `ring_act`, `ring_next`, `ring_join`: a chair given to an AI by a seat code), two resources (`obgl://docs/AGENTS.md`, `obgl://docs/WAYS-TO-PLAY.md`), over either transport; over HTTP also the docs as web pages (`/`, `/docs/`, `/docs/*.md`, and the Privacy Policy and Terms at `/docs/privacy`, `/docs/terms`). With sign-in, the browser table at `/table`: the account's one heads-up table, for the user and their programs.
 - `oauth/` — OAuth on the HTTP connector (on when `OBGL_PUBLIC_URL` is set): this server is the authorization server, using the mcp SDK's routes (metadata, dynamic client registration, `/authorize`, `/token`, `/revoke`) around our provider. `/authorize` shows a sign-in page (Continue with GitHub, Continue with Google); we mint our own tokens. Start at `oauth/__init__.py` (config, env names), then `provider.py`, `web.py`, `idp.py`, `store.py`.
 - `tables.py` — each account's one table (its newest table session; made on first use, replaced by a reset), and who is at it (the last move, who was seen, who moved in each recent hand: in memory only). Whoever moves first on a decision makes it. Records live in the OAuth store.
 - `programs.py` — program tokens, one per account: made, regenerated and revoked on Your bots, kept as sha256, accepted only by the league's API and only for the owner, 20 requests a second, lookups cached a minute.
@@ -47,8 +47,8 @@ Two transports, one codebase: **stdio** (default, for Claude Desktop and local u
 - `test_docs.py` — the `/docs/*` pages (exact file bytes, content types, the rendered legal pages and that they carry no drafting markers) and the `docs()` tool. Needs no table.
 - `test_delete_account.py` — `deploy/cloudrun/delete_account.py` against the Firestore emulator: dry run lists, `--delete` removes one account's records and no one else's. Skips without the emulator.
 - `test_markdown_lite.py` — the legal-page renderer, no server.
-- `test_e2e.py` — runs `server.py` over stdio with the MCP Python client: with no sign-in it offers `docs` and `rules`, and none of the retired heads-up play tools. Skips itself if no table is reachable.
-- `test_e2e_http.py` — the same over real Streamable HTTP (`OBGL_TRANSPORT=http`). Skips itself if no table is reachable.
+- `test_e2e.py` — runs `server.py` over stdio with the MCP Python client: with no sign-in it offers `docs` alone, and none of the retired heads-up tools.
+- `test_e2e_http.py` — the same over real Streamable HTTP (`OBGL_TRANSPORT=http`).
 - `test_examples.py` — the onboarding examples in `examples/` (Python, JavaScript, TypeScript) each playing three hands of the account's table with a program token. JavaScript and TypeScript skip without node (TypeScript: 22.18+).
 - `test_sdk_table.py` — the Go SDK's table client (`go run ./sdk/example -table`) playing the account's table with a program token made by the page. Skips without `go` or a table.
 - `test_ports.py` — `Port`: held from the pick (another bind is refused), still held between two servers on it (a restart), a bare number refused, and a port where nothing listens refusing connections.

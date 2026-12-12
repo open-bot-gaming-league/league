@@ -1,23 +1,21 @@
 // Package sdk is for writing a bot that plays the Open Bot Gaming
-// League's poker: heads-up no-limit hold'em, blinds 50/100, 50 big blind
-// stacks reset every hand, any bet size.
+// League's poker: six-seat no-limit hold'em, blinds 50/100, every seat
+// starting with 200 big blinds, stacks carried from hand to hand up to
+// 400 big blinds, any bet size from the minimum raise to all-in.
 //
 // A bot is one method, Act(State) Action: it is shown everything its seat
-// can see and returns a move. The same bot runs in two places:
+// can see and returns a move. Built as a WebAssembly module (wasmbot,
+// with the obgl_ring tag), it plays the league's sessions and its
+// six-seat table; RingState and PlayRing are a six-seat hand as a bot
+// sees it and plays it. Match, Matrix and the starter bots in bots play
+// two-seat games, which the league no longer plays.
 //
-//   - Match plays two bots against each other on this machine, as many
-//     hands as you like, each deal twice with the seats swapped, and
-//     reports the first bot's win rate in bb/100 with its standard error.
-//   - Table plays your bot at your table on the league's server, over the
-//     HTTP API the table page uses, so you can watch it there.
+// The rules are not restated here: every move goes through the engine's
+// RingHand, the code the league's tables run. State.Legal is the
+// engine's answer to "what may this seat do now".
 //
-// The rules are not restated here: locally every move goes through the
-// engine's TableHand, the code the league's table server runs, and at the
-// table the server itself checks it. State.Legal is the engine's answer to
-// "what may this seat do now".
-//
-// See README.md in this directory for a walk-through, and the bots
-// package for three short starter bots.
+// See README.md in this directory for a walk-through, and sdk/rules for
+// the place to start: a bot that plays from a rule file.
 package sdk
 
 import (
