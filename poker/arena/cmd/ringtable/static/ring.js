@@ -9,6 +9,7 @@
    when the page falls asleep still plays out. */
 import { Motion, cardElement } from './cardmotion.js';
 import { exact, onGrid, stops } from './sizing.js';
+import { recordingOf, replaySource } from './replay.js';
 
 const $ = id => document.getElementById(id);
 const SEATS = 6;
@@ -34,7 +35,14 @@ const esc = s => String(s).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;
 const signed = c => (c > 0 ? '+' : c < 0 ? '\u2212' : '') + bb(Math.abs(c));
 
 /* ---------- the server ---------- */
+// On the replay page, ?replay=<file>: one of the site's recordings, played back here with no server
+// (replay.js); only watched, and never remembered as this browser's table.
+const REPLAY = recordingOf(location);
+const replayed = REPLAY != null ? replaySource(REPLAY) : null;
+document.body.classList.toggle('replay', REPLAY != null);
+document.body.classList.toggle('framed', window.top !== window);
 async function call(method, path, body) {
+  if (replayed) return replayed(method, path, body);
   const r = await fetch(path, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
   let j;
   try { j = await r.json(); } catch {
@@ -57,7 +65,9 @@ function signIn(url) {
 }
 // The table this page shows, remembered here and in the address: the address is a link to it.
 function useTable(id) {
-  tableId = id; localStorage.setItem('ringtable', id);
+  tableId = id;
+  if (replayed) return;
+  localStorage.setItem('ringtable', id);
   const u = new URL(location.href);
   u.searchParams.set('table', id);
   history.replaceState(null, '', u.href);
@@ -97,6 +107,9 @@ let buttonAt = 0;
 function placeButton() { const p = G.btn[buttonAt]; if (p) $('dealer').style.transform = `translate(${p.x - 11}px,${p.y - 11}px)`; }
 
 /* ---------- sprites ---------- */
+// A card's name, as the table sends it: '2'-'9', T, J, Q, K or A, then s, h, d or c. Anything else is shown as
+// no card, never put into the page's markup.
+const CARD = /^[2-9TJQKA][shdc]$/;
 function cardFile(name) { return 'cards/' + name[0] + name[1].toUpperCase() + '.svg'; }
 function newCard(name, zone, who, i) {           // name '': a card the person cannot see, face down until it shows
   const el = cardElement('card');
@@ -195,7 +208,7 @@ function showPots(s) {
   if (!s || s.pots.length < 2) { el.innerHTML = ''; return; }
   el.innerHTML = s.pots.map((p, k) => `<span class="pot${k ? ' side' : ''}">${k ? 'Side pot' + (s.pots.length > 2 ? ' ' + k : '') : 'Main pot'}<b>${bb(p.amount)}</b></span>`).join('');
 }
-function cardSpan(c) { const suit = { s: '\u2660', h: '\u2665', d: '\u2666', c: '\u2663' }[c[1]]; return `<span class="cardname ${{ h: 'r', d: 'd', c: 'c' }[c[1]] || ''}">${c[0] === 'T' ? '10' : c[0]}${suit}</span>`; }
+function cardSpan(c) { if (!CARD.test(c)) return esc(c); const suit = { s: '\u2660', h: '\u2665', d: '\u2666', c: '\u2663' }[c[1]]; return `<span class="cardname ${{ h: 'r', d: 'd', c: 'c' }[c[1]] || ''}">${c[0] === 'T' ? '10' : c[0]}${suit}</span>`; }
 
 // What the page has queued of the hand in play, so that a state of the same hand adds only what is new: at a
 // table with a person, the hand comes a decision at a time.
@@ -204,7 +217,7 @@ const playing = () => st && st.you != null;
 
 function setFace(sp, name) {
   sp.name = name;
-  sp.el.querySelector('.front').innerHTML = name ? `<img alt="${name}" src="${cardFile(name)}">` : '';
+  sp.el.querySelector('.front').innerHTML = CARD.test(name) ? `<img alt="${name}" src="${cardFile(name)}">` : '';
 }
 function clearHand() {
   for (const sp of cards) M.remove(sp);
@@ -325,14 +338,14 @@ function showScore(s) {
   const rows = s.seats.map(x => ({ ...x, per: x.hands ? 100 * x.net / info.bigBlind / x.hands : 0 })).sort((a, b) => b.net - a.net);
   $('score').querySelector('tbody').innerHTML = rows.map(x => {
     const c = x.net > 0 ? 'pos' : x.net < 0 ? 'neg' : '';
-    return `<tr><td>${esc(x.name)}</td><td>${x.hands}</td><td class="${c}">${signed(x.net).replace(' bb', '')}</td><td class="${c}">${x.hands ? x.per.toFixed(0) : '\u2013'}</td></tr>`;
+    return `<tr><td>${esc(x.name)}</td><td>${esc(x.hands)}</td><td class="${c}">${signed(x.net).replace(' bb', '')}</td><td class="${c}">${x.hands ? x.per.toFixed(0) : '\u2013'}</td></tr>`;
   }).join('');
 }
 function addLog(s) {
   if (!s.hand) return;
   const ret = s.returned ? s.returned : { seat: -1, amount: 0 };
   const wins = s.seats.map((x, i) => ({ x, got: x.won - (i === ret.seat ? ret.amount : 0) })).filter(w => w.got > 0)
-    .map(w => `<b>${esc(w.x.name)}</b> wins ${bb(w.got)}` + (w.x.holds ? ` with ${w.x.holds} (${w.x.cards.map(cardSpan).join('')})` : ''));
+    .map(w => `<b>${esc(w.x.name)}</b> wins ${bb(w.got)}` + (w.x.holds ? ` with ${esc(w.x.holds)} (${w.x.cards.map(cardSpan).join('')})` : ''));
   const li = document.createElement('li');
   li.value = s.hand;
   li.innerHTML = wins.join('; ') + (s.board.length ? ' \u00b7 ' + s.board.map(cardSpan).join('') : '');
@@ -370,7 +383,7 @@ function take(s) {
   queue(s);
   if (s.done) $('hand-label').textContent = `Table ended after ${s.hand} hands`;
 }
-function showHand(n) { $('hand-label').innerHTML = `Hand <b id="hand-number">${n || '\u2013'}</b>`; }
+function showHand(n) { $('hand-label').innerHTML = `Hand <b id="hand-number">${esc(n || '\u2013')}</b>`; }
 // At a table with a person, the page also looks for moves made elsewhere: the user's agent plays the same
 // seat, and AIs given chairs play theirs. While a hand is in play (the person's decision, or an AI's), or
 // it is paused between hands, it asks for the table's state every POLL ms and plays out anything new,
@@ -704,7 +717,7 @@ async function newTable(play) {
 // Playing (a chair is the user's) or watching, and what the note under the table says of it.
 function showMode(s) {
   document.body.classList.toggle('playing', playing());
-  $('note').textContent = playing()
+  $('note').textContent = replayed ? 'A recorded table: every seat is a bot, and every seat\u2019s cards show.' : playing()
     ? 'You sit at the bottom; the other five seats are bots, or AIs you give a chair to. Change Player on any chair says who plays it: you, your agent, both of you, or a bot. You see your own cards, and the others\u2019 only at a showdown. If you or an AI run out of chips, you buy in again for 200 bb; a bot that runs out stands up and another sits down.'
     : owned()
       ? 'You are watching your own table. While every seat is a bot you see all their cards. Change Player on any chair sits you down there from the next hand, or gives it to your agent or a bot you pick; once you or an AI sit down, you see your own cards, and the others\u2019 only at a showdown.'
@@ -747,7 +760,7 @@ async function boot() {
   M.onIdle = idle;
   info = await call('GET', 'api/info');
   // A link's ?table= first, else the table this browser had; one that has closed gets a new table.
-  const want = new URLSearchParams(location.search).get('table') || localStorage.getItem('ringtable');
+  const want = replayed ? null : new URLSearchParams(location.search).get('table') || localStorage.getItem('ringtable');
   let s = null;
   if (want) {
     // Gone (404), not a table id (400), or its answer unreadable (0): go on as with no table remembered.

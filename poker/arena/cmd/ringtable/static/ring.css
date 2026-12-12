@@ -147,3 +147,9 @@ body.with-league-header #top .brand{display:none}
 #chair-choices button span{color:var(--muted);font-size:12px}
 #chair .pick{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 #chair .pick select{min-width:8em}
+/* a recorded table (replay.js): only watched, so no new table; framed in another page, no brand of its own */
+body.replay .newt{display:none}
+body.replay.framed #top .brand{display:none}
+/* framed, the table alone fills the frame: the score and the hands' log stay on the table's own page */
+body.replay.framed main{grid-template-columns:1fr}
+body.replay.framed #side{display:none}

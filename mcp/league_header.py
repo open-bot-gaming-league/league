@@ -16,7 +16,18 @@ SITE_STATIC = Path(__file__).parent / "site"
 MARK = Path(__file__).parent / "oauth" / "marks" / "o13.svg"  # the league's mark (marks/README.md)
 # What /table/site/<name> serves, by name.
 SITE_FILES = {"league.js": SITE_STATIC / "league.js", "league.css": SITE_STATIC / "league.css", "o13.svg": MARK,
-              "help.js": SITE_STATIC / "help.js", "help.css": SITE_STATIC / "help.css"}  # help: a (?) bubble, for any page
+              "help.js": SITE_STATIC / "help.js", "help.css": SITE_STATIC / "help.css",  # help: a (?) bubble, for any page
+              "fish-table.json": SITE_STATIC / "fish-table.json"}  # the landing page's recorded table (REPLAY_PATH)
+# A recorded table to replay, for any page to frame (the landing page): the six-seat table's own page
+# (poker/arena/cmd/ringtable/static, the image keeps it at the same path) played back from a recording
+# with no server behind it (its replay.js; ?replay= names the recording, one of SITE_FILES). Its files
+# by name, the cards' among them; REPLAY_PATH + "/" is the page.
+REPLAY_PATH = "/table/replay"
+RING_PAGE = Path(__file__).parent.parent / "poker" / "arena" / "cmd" / "ringtable" / "static"
+REPLAY_FILES = {name: RING_PAGE / name for name in ("index.html", "ring.js", "ring.css", "cardmotion.js", "sizing.js", "replay.js", "logo.svg")} \
+    | {"cards/" + p.name: p for p in sorted((RING_PAGE / "cards").glob("*.svg"))}
+# The table the landing page shows: six house bots, recorded (ringtable -record).
+LANDING_TABLE = "fish-table.json"
 # The Feedback box on a page of its own, for the pages without the header (feedback.py).
 FEEDBACK_PATH = "/table/feedback"
 FEEDBACK_PAGE = SITE_STATIC / "feedback.html"

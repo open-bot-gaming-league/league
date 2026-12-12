@@ -15,6 +15,12 @@
 //
 // The image does it when it is built, and its entrypoint passes -native,
 // so a new instance starts without compiling the house bots.
+//
+// With -record FILE it serves nothing: it plays -hands hands at one table
+// only watched, opened with -seed, and writes them to FILE as the page
+// reads them, for the page to play back with no server (record.go):
+//
+//	ringtable -record table.json -seed 7 -hands 40 -bot ...
 package main
 
 import (
@@ -57,6 +63,8 @@ func main() {
 	var bots botFlags
 	flag.Var(&bots, "bot", "a bot in the pool, Name=path or Name=path@datadir (repeat it)")
 	native := flag.String("native", "", "a directory the image owns with the pool's precompiled modules (ringtable precompile)")
+	recordTo := flag.String("record", "", "write a recording of one watched table to this file (-seed, -hands) instead of serving")
+	seed := flag.String("seed", "1", "with -record: the table's seed, a decimal string")
 	flag.Parse()
 	if len(bots) == 0 {
 		log.Fatal("ringtable: no -bot: the pool is empty")
@@ -80,6 +88,21 @@ func main() {
 	page, err := fs.Sub(static, "static")
 	if err != nil {
 		log.Fatal(err)
+	}
+	if *recordTo != "" {
+		n := 0
+		f, err := os.Create(*recordTo)
+		if err == nil {
+			n, err = record(s, page, *seed, *hands, f)
+			if cerr := f.Close(); err == nil {
+				err = cerr
+			}
+		}
+		if err != nil {
+			log.Fatal(err)
+		}
+		log.Printf("ringtable: recorded %d hands at seed %s to %s", n, *seed, *recordTo)
+		return
 	}
 	l, err := net.Listen("tcp", *addr) // the address bound, said below: with port 0, the one the system picked
 	if err != nil {

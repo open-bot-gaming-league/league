@@ -105,6 +105,9 @@ COPY mcp/league_header.py ./mcp/
 # The Feedback box's send (account_web.py): what is typed, filed with its rates.
 COPY mcp/feedback.py ./mcp/
 COPY mcp/site/ ./mcp/site/
+# The landing page's recorded table (league_header.WATCH_PATH): the six-seat table's own page, at the
+# path it has in the repo, played back with no server.
+COPY poker/arena/cmd/ringtable/static/ ./poker/arena/cmd/ringtable/static/
 # Submitted bots (mcp/bots.py; BOT-STORAGE.md): off until OBGL_BOT_STORE is set.
 COPY mcp/bots.py mcp/bot_web.py mcp/bot_files.py mcp/bot_files_gcs.py ./mcp/
 # The session pages (mcp/session_web.py): off unless OBGL_SESSIONS_DIR or

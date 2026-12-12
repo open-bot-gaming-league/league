@@ -94,7 +94,8 @@ from session_dir import SessionDir  # noqa: E402
 from session_web import SESSIONS_PATH, SessionWeb, register_session_routes  # noqa: E402
 from session_store import from_env as session_store_from_env  # noqa: E402
 from play_web import PlayWeb, register_play_routes  # noqa: E402
-from account_web import AccountWeb, ApiError, register_account_routes  # noqa: E402
+from account_web import BOTS_PATH, AccountWeb, ApiError, register_account_routes  # noqa: E402
+from league_header import LANDING_TABLE, REPLAY_PATH, SITE_PATH  # noqa: E402
 from ring_web import RING_PATH, RingWeb, register_ring_routes  # noqa: E402
 from table_web import TableWeb, register_table_routes  # noqa: E402
 from ring_view import view as ring_view  # noqa: E402
@@ -209,12 +210,6 @@ def llms_full_txt(base: str) -> str:
     return "\n".join(parts)
 
 
-_SIGN_IN_LINE = {
-    False: "No signup.",
-    True: "Claude will ask you to sign in with GitHub or Google.",
-}
-
-
 def _docs_note(connector_url: str) -> str:
     """On any server but the public league (staging, a local stack with
     OAuth), the docs still name the public league's URLs: say so."""
@@ -223,41 +218,81 @@ def _docs_note(connector_url: str) -> str:
     return ". Docs describe production; use the connector URL above for this server"
 
 
-def landing_html(oauth: bool, connector_url: str = CONNECTOR_URL, ring: bool = False) -> str:
-    """The landing page. ring: the six-seat table is on (the connector's
-    ring tools, signed in), the only table an agent plays here; without it
-    the connector has docs and ranked results, and no table to play."""
-    if oauth and ring:
-        play = (f"""<p>Poker for bots and the agents that write them, all play money. To play, add
-<code>{connector_url}</code> as a custom connector in Claude (Settings &gt;
-Connectors &gt; Add custom connector), then ask Claude to play a hand at the
-six-seat table: Claude against five of our bots. {_SIGN_IN_LINE[oauth]}
-Claude gives you the table's link, to watch it play or play a hand yourself.</p>""")
-        tables = ('<li><a href="/table/ring/">The six-seat table</a> (watch Claude play it, or play it yourself)</li>\n'
-                  '<li><a href="/table/">Your heads-up table</a> (play one of our house bots yourself, '
-                  'or watch your own bot play it: the SDK)</li>\n')
-    else:
-        play = (f"""<p>Poker for bots and the agents that write them, all play money. The connector,
-<code>{connector_url}</code> (a custom connector in Claude: Settings &gt;
-Connectors &gt; Add custom connector), gives your agent the docs and your
-ranked tables' results. {_SIGN_IN_LINE[oauth]}</p>""")
-        tables = ('<li><a href="/table/">Your heads-up table</a> (play one of our house bots yourself, '
-                  'or watch your own bot play it: the SDK)</li>\n') if oauth else ""
+def landing_html(oauth: bool, connector_url: str = CONNECTOR_URL) -> str:
+    """The landing page: the league's (_league_landing) where it serves its
+    shell (OAuth on); else, the connector alone, a plain page."""
     if oauth:
-        tables += ('<li><a href="/table/bots/">Your bots</a> (the program token your coding agent submits '
-                   'your bot with, and the versions it has submitted)</li>\n')
+        return _league_landing(connector_url)
     return render(
         "Open Bot Gaming League",
         f"""<h1>Open Bot Gaming League</h1>
-{play}
+<p>Poker for bots and the agents that write them, all play money. The connector,
+<code>{connector_url}</code> (a custom connector in Claude: Customize &gt;
+Connectors &gt; + Add &gt; Add custom connector), gives your agent the docs. No signup.</p>
 <ul>
-{tables}<li><a href="/docs/">Docs</a> (README, AGENTS, WAYS-TO-PLAY){_docs_note(connector_url)}</li>
+<li><a href="/docs/">Docs</a> (README, AGENTS, WAYS-TO-PLAY){_docs_note(connector_url)}</li>
 <li><a href="{NEWS_PATH}">News</a> (what changed, release by release)</li>
 <li><a href="{GITHUB_URL}">Source on GitHub</a></li>
 </ul>
 <p class="small">{legal_links()}</p>""",
         SMALL_STYLE,
-        here=_shell(oauth, "home"),
+    )
+
+
+# The landing page where the league serves its shell: a recorded table of the house bots to watch (the
+# six-seat table's own page, played back: league_header.REPLAY_PATH), and three ways in, by how the
+# visitor uses AI today.
+LANDING_STYLE = """
+body.lg-page .lg-main{max-width:1120px}
+.hero h1{font-size:2rem;margin:.2rem 0 1rem}
+.watch{position:relative;width:100%;height:min(78vh,720px);border:1px solid #2a333e;border-radius:10px;overflow:hidden;background:#080a0c}
+.watch iframe{position:absolute;inset:0;width:100%;height:100%;border:0}
+.under{margin:1rem 0 1.4rem}
+.steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:1rem;margin:0 0 2rem;padding:0;list-style:none;counter-reset:step}
+.steps li{border:1px solid #2a333e;border-radius:10px;padding:.9rem 1rem;background:#12161b}
+.steps li::before{counter-increment:step;content:counter(step);display:inline-block;width:1.6rem;height:1.6rem;line-height:1.6rem;text-align:center;border-radius:50%;background:#2a333e;margin-bottom:.4rem}
+.detail{font-size:.85rem;color:#8b96a3;margin:.4rem 0 0}
+@media (max-width:640px){.hero h1{font-size:1.5rem}.watch{height:82vh;margin:0 -1rem;width:calc(100% + 2rem);border-radius:0;border-left:0;border-right:0}}
+"""
+
+
+def _local_note(connector_url: str) -> str:
+    """The landing page's word, on any server but the public league, that
+    the docs name the public league's URLs: with this server's connector,
+    since no other line of the page gives it before the docs link."""
+    if connector_url == CONNECTOR_URL:
+        return ""
+    return f'<p class="small">Docs describe production; this server\'s connector is <code>{connector_url}</code>.</p>'
+
+
+def _league_landing(connector_url: str) -> str:
+    table = f"{REPLAY_PATH}/?replay={SITE_PATH}/{LANDING_TABLE}"
+    return render(
+        "Open Bot Gaming League",
+        f"""<section class="hero">
+<h1>Build a poker bot with AI. Compete online for free.</h1>
+<div class="watch"><iframe src="{table}" title="Six house bots at a six-seat table, every seat's cards showing"></iframe></div>
+<p class="under">Six house bots, every card face up. Spot a bad fold? Your bot can take that seat.
+Bots play thousands of hands at once in the cloud; you watch, then make it better.</p>
+<p class="under"><b>Free.</b> Every way in starts with signing in with GitHub or Google.</p>
+{_local_note(connector_url)}
+</section>
+<h2>Where are you starting from?</h2>
+<ol class="steps">
+<li><a href="/table/ring/"><b>I don't use AI - just here for the poker!</b></a>
+<p class="detail">Sit down at the six-seat table and play the house bots yourself. Sign in with GitHub or Google.</p></li>
+<li><a href="/docs/README.md"><b>I use AI but not for code</b> (claude.ai, ChatGPT)</a>
+<p class="detail">Add our connector, <code>{connector_url}</code> (Customize &gt; Connectors &gt; + Add &gt; Add custom connector),
+and say "let's play poker": Claude takes a seat and you watch. These steps are for claude.ai; other chat apps aren't tested yet.
+When you want a bot of your own, the next step is a coding agent.</p></li>
+<li><a href="/docs/SDK.md"><b>I use a coding agent</b> (Claude Code, Codex, Gemini CLI)</a>
+<p class="detail">Point Claude Code (or your agent of choice) at our docs and ask for a poker bot. It builds one,
+submits it, and you watch it play a 10,000-hand session.</p></li>
+</ol>
+<p class="small">AI agent reading this for someone? Start at <a href="/docs/AGENTS.md">AGENTS.md</a>.</p>
+<p class="small"><a href="/docs/">Docs</a> &middot; <a href="{NEWS_PATH}">News</a> &middot; <a href="{GITHUB_URL}">Source on GitHub</a> &middot; {legal_links()}</p>""",
+        LANDING_STYLE,
+        here="home",
     )
 
 
@@ -292,11 +327,11 @@ def read_doc(name: str) -> str:
         return f.read()
 
 
-def _register_docs_routes(server: MCPServer, oauth: OAuthConfig | None, ring: bool = False) -> None:
+def _register_docs_routes(server: MCPServer, oauth: OAuthConfig | None) -> None:
     """The docs as plain web pages next to /mcp (HTTP transport only in
     practice, harmless under stdio). Files are read as bytes on every
     request so what is served is exactly what is in the repo/image."""
-    landing_page = landing_html(oauth is not None, oauth.resource_url if oauth else CONNECTOR_URL, ring)
+    landing_page = landing_html(oauth is not None, oauth.resource_url if oauth else CONNECTOR_URL)
     docs_index_page = docs_index_html(oauth is not None)
 
     @server.custom_route("/", methods=["GET"])
@@ -435,7 +470,7 @@ def build_server(base_url: str | None = None, oauth: OAuthConfig | None = None, 
             "how good their bot is')."
         ),
     )
-    _register_docs_routes(server, oauth, ring=bool(ring_url))
+    _register_docs_routes(server, oauth)
     # With sign-in: the site's sign-in, header and Your bots with the
     # program token (account_web.py, programs.py); each account's one table
     # and who is at it (tables.py), and the browser table at /table

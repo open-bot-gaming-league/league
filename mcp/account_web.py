@@ -9,6 +9,7 @@ there, so they stay.
     GET  /table/bots/static/<file>   its files (bots.js, bots.css)
     GET  /table/site/<file>          the league's header (league.js, league.css), on every page of the site, and the help
                                      bubble (help.js, help.css) for any page that has one
+    GET  /table/replay/[<file>]      a recorded table to watch (the six-seat table's page, played back), for the landing page
     POST /table/site/api/feedback    {text, page}: the Feedback box (feedback.py), signed in or not: 204
     GET  /table/feedback/            the Feedback box on a page of its own (?from=<the page it was opened from>)
     GET  /table/site/api/header      for the header: {account: {name}, signOut, nav: {sessions, ring}[, credits]}:
@@ -78,7 +79,7 @@ import feedback
 import programs
 from credits import Credits
 from feedback import Feedback
-from league_header import FEEDBACK_PAGE, FEEDBACK_PATH, SITE_FILES, SITE_PATH
+from league_header import FEEDBACK_PAGE, FEEDBACK_PATH, REPLAY_FILES, REPLAY_PATH, SITE_FILES, SITE_PATH
 from oauth.provider import LeagueOAuthProvider, pkce_pair
 from oauth.web import SITE_CLIENT_ID, league_page
 from programs import ProgramTokens
@@ -534,6 +535,16 @@ def register_account_routes(server: MCPServer, web: AccountWeb) -> None:
             return Response(b"", status_code=404)
         return FileResponse(SITE_FILES[name], headers={"Cache-Control": "no-cache"})
 
+    async def replay_file(request: Request) -> Response:
+        # Public, like the site's files: a recorded table, framed by this site's pages only.
+        name = request.path_params.get("name") or "index.html"
+        if name not in REPLAY_FILES:
+            return Response(b"", status_code=404)
+        return FileResponse(REPLAY_FILES[name], headers={"Cache-Control": "no-cache",
+                                                       "Content-Security-Policy": "frame-ancestors 'self'"})
+
+    server.custom_route(REPLAY_PATH + "/", methods=["GET"])(replay_file)
+    server.custom_route(REPLAY_PATH + "/{name:path}", methods=["GET"])(replay_file)
     server.custom_route(SITE_PATH + "/api/header", methods=["GET"])(web.header)
     server.custom_route(SITE_PATH + "/api/feedback", methods=["POST"])(web.send_feedback)
     for path in (FEEDBACK_PATH, FEEDBACK_PATH + "/"):

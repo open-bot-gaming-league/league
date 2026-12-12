@@ -15,6 +15,25 @@ from test_ring_web import FakeRing, ring_site  # noqa: F401  (the ring_site fixt
 
 
 @pytest.mark.asyncio
+async def test_the_recorded_table_to_replay_is_public_and_framed_by_this_site_only(site):
+    """/table/replay/ (league_header.REPLAY_PATH): the six-seat table's own
+    page and files, the cards' too, and the landing page's recording, to
+    anyone; framed by this site's pages only; nothing else under it."""
+    async with httpx2.AsyncClient(base_url=site.base, timeout=10) as http:
+        page = await http.get("/table/replay/")
+        assert page.status_code == 200 and 'src="ring.js"' in page.text
+        assert page.headers["content-security-policy"] == "frame-ancestors 'self'"
+        for name in ("ring.js", "replay.js", "cardmotion.js", "ring.css", "cards/AS.svg", "cards/TD.svg"):
+            assert (await http.get(f"/table/replay/{name}")).status_code == 200, name
+        for path in ("/table/replay/API.md", "/table/replay/../server.go", "/table/replay/cards/..%2F..%2Fmain.go",
+                     "/table/replay/cards/", "/table/replay/nothing.js"):
+            assert (await http.get(path)).status_code == 404, path
+        rec = (await http.get("/table/site/fish-table.json")).json()
+        assert rec["info"]["bigBlind"] and rec["states"][0]["hand"] == 0 and len(rec["states"]) > 20
+        assert all(len(s["cards"]) == 2 for s in rec["states"][1]["seats"])  # watched: every seat's cards
+
+
+@pytest.mark.asyncio
 async def test_your_bots_needs_sign_in_but_its_files_do_not(site):
     async with httpx2.AsyncClient(base_url=site.base, timeout=10) as http:
         for path in ("/table/bots", "/table/bots/"):

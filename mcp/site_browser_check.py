@@ -9,9 +9,12 @@ Prints OK or FAIL per step; exit 0 when every step passes.
 Chrome: $OBGL_BROWSER_CHROME, else Playwright's own.
 """
 
+import json
 import os
 import re
 import sys
+import urllib.parse
+import urllib.request
 
 NAV = ["Sessions", "Six-seat table", "Heads-up table", "Your bots"]  # signed in
 
@@ -821,6 +824,96 @@ def main():
             page.locator("#league-feedback-cancel").click()  # Close: back to the page it came from
             page.wait_for_url(base + "/docs/", timeout=5000)
 
+        @step("LANDING: signed out, the landing page plays the recorded table in its frame, every seat's cards face up, "
+              "dealt on with no request to a table's API, then three ways in, inside the screen at 1280 and 390 px")
+        def _():
+            asked = []
+            page.on("request", lambda r: asked.append(r.url) if "/table/replay/" in r.frame.url and "/api/" in r.url else None)
+            for width in (1280, 390):
+                page.set_viewport_size({"width": width, "height": 844})
+                page.goto(base + "/")
+                routes = page.locator("ol.steps > li").evaluate_all(
+                    "els => els.map(e => { const r = e.getBoundingClientRect(); return [e.querySelector('a').getAttribute('href'), r.left, r.right, r.width]; })")
+                assert [h for h, *_ in routes] == ["/table/ring/", "/docs/README.md", "/docs/SDK.md"], routes  # three ways in
+                assert all(left >= 0 and right <= width + 0.5 and w > 0 for _, left, right, w in routes), (width, routes)
+                assert "[COPY" not in page.locator("body").inner_text()
+                frame = page.frame_locator("iframe[src^='/table/replay/']")
+                frame.locator("#hand-number").filter(has_text="3").wait_for(timeout=30000)  # two hands played, a third dealt
+                faces = frame.locator("#table .card .front img[src^='cards/']")
+                faces.nth(11).wait_for(timeout=10000)  # the third hand's deal: every seat's two, face up
+                assert frame.locator(".newt").is_hidden() and frame.locator("#side").is_hidden()
+                box = page.locator("iframe").bounding_box()
+                plates = frame.locator(".seat").evaluate_all(
+                    "els => els.map(e => { const r = e.getBoundingClientRect(); return [r.left, r.right, innerWidth]; })")
+                assert box["x"] >= 0 and box["x"] + box["width"] <= width, (width, box)
+                assert all(left >= 0 and right <= w + 0.5 for left, right, w in plates), (width, plates)
+                if shots:
+                    page.screenshot(path=os.path.join(shots, f"landing-{width}.png"))
+            assert not asked, asked
+            # A recorded table is never this browser's table: the six-seat table's page would open it again.
+            assert page.evaluate("() => localStorage.getItem('ringtable')") is None
+            page.set_viewport_size({"width": 1280, "height": 800})
+
+        @step("REPLAYSAFE: the replay page plays only the site's own recordings, fetched without following a redirect, "
+              "and shows what a recording says as text, never as markup; ?replay= means nothing off the replay page")
+        def _():
+            pwned = '<img src="x" onerror="document.title=\'PWNED\'">'
+            rec = json.loads(urllib.request.urlopen(base + "/table/site/fish-table.json").read())
+            for st in rec["states"]:
+                for x in st["seats"]:
+                    x["holds"] = pwned
+                    if x["cards"]:
+                        # A card that breaks out of its img's alt, and one that is not a string at all (its first
+                        # element is the whole payload): neither may become markup.
+                        x["cards"] = ['" onerror="document.title=\'PWNED\'" x="', [pwned]]
+            # By path: a pattern on the whole URL would also take the page itself, whose query names the recording.
+            def at(path):
+                return lambda url: urllib.parse.urlsplit(url).path == path
+            routes = {at("/table/site/fish-table.json"): lambda r: r.fulfill(json=rec),
+                      at("/table/site/moved.json"): lambda r: r.fulfill(status=302, headers={"Location": "/table/site/fish-table.json"})}
+            for pattern, fn in routes.items():
+                page.route(pattern, fn)
+            try:
+                page.goto(base + "/table/replay/?replay=/table/site/fish-table.json")
+                try:
+                    page.locator("#hand-number").filter(has_text="3").wait_for(timeout=30000)
+                except Exception as e:
+                    raise AssertionError(page.locator("#hand-label").inner_text() + " | " + "; ".join(errors[-3:])) from e
+                assert page.title() != "PWNED" and page.locator('img[src="x"]').count() == 0, page.title()
+                assert pwned in page.locator("#log").inner_text()  # said as text
+                got = page.evaluate("""async () => {
+  const r = await import('/table/replay/replay.js');
+  const at = u => r.recordingOf(new URL(u, location.href));
+  const refused = async f => { try { await r.replaySource(f)('GET', 'api/info'); return null; } catch (e) { return e.message; } };
+  return { ring: at('/table/ring/?replay=/table/site/fish-table.json'), here: at('/table/replay/?replay=/table/site/x.json'),
+           none: at('/table/replay/'),
+           refused: await Promise.all(['/authorize?client_id=c&redirect_uri=http://x', '/table/site/api/header',
+             location.origin + '/table/site/fish-table.json', '/table/site/fish-table.json?x=1', '/table/site/../oauth/a.json',
+             '/table/site/moved.json'].map(refused)) }; }""")
+                assert got["ring"] is None and got["here"] == "/table/site/x.json" and got["none"] is None, got
+                assert all(got["refused"]), got  # the last: a redirect, even to a recording of this site
+            finally:
+                for pattern in routes:
+                    page.unroute(pattern)
+
+        @step("WRAP: the replay page plays past a recording's last hand and on from its first again")
+        def _():
+            rec = json.loads(urllib.request.urlopen(base + "/table/site/fish-table.json").read())
+            rec["states"] = rec["states"][:3]  # the table before its deal, hand 1, hand 2
+            assert [s["hand"] for s in rec["states"]] == [0, 1, 2], [s["hand"] for s in rec["states"]]
+            fish = lambda url: urllib.parse.urlsplit(url).path == "/table/site/fish-table.json"
+            page.route(fish, lambda r: r.fulfill(json=rec))
+            try:
+                page.goto(base + "/table/replay/?replay=/table/site/fish-table.json")
+                for hand in ("2", "1", "2"):  # the last hand, the first again, and on
+                    try:
+                        page.locator("#hand-number").filter(has_text=re.compile(f"^{hand}$")).wait_for(timeout=30000)
+                    except Exception as e:
+                        raise AssertionError(f"waiting for hand {hand}: " + page.locator("#hand-label").inner_text()
+                                             + " | " + "; ".join(errors[-3:])) from e
+            finally:
+                page.unroute(fish)
+
         @step("PUBLIC: signed out, every public page has the league's header first (nav, Feedback, Sign in) on the dark shell, and fits a phone")
         def _():
             for path in PUBLIC:
@@ -836,6 +929,7 @@ def main():
            brand: h.querySelector('.lg-brand').getAttribute('href'), sessions: !!h.querySelector('nav a[href="/table/sessions/"]'),
            bg: getComputedStyle(document.body).backgroundColor }; }""")
                 assert got["sessions"] and got["brand"] == "/", (path, got)  # with Sessions on, signed out the brand still goes home
+                assert page.locator('header.league-header nav a[href="/table/"]').count() == 0, (path, "signed out, the heads-up table is linked")
                 assert got["first"] and got["feedback"] and got["signin"].startswith("/table/signin") and got["nav"] >= 1, (path, got)
                 assert got["bg"] == "rgb(13, 17, 23)", (path, got["bg"])  # the shell's dark page, not the plain white one
                 page.set_viewport_size({"width": 390, "height": 844})

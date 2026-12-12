@@ -8,8 +8,8 @@
 // It puts <header class="league-header"> first in the body and marks the body
 // "with-league-header" (a page lays itself out under the header with that). What it
 // shows: the league's mark, the nav (Sessions when the league has session
-// pages, the six-seat table when it has one, the heads-up table, and Your
-// bots when signed in, but not at a phone's width), the
+// pages, the six-seat table when it has one, and, signed in, the heads-up
+// table and Your bots, not at a phone's width), the
 // account's last 7 days and latest session (the session list's recent), who is
 // signed in, Feedback, and Sign out; signed out, the nav, Feedback and Sign
 // in. The script tag's data-here names the page it is on.
@@ -91,7 +91,7 @@
       '<span class="lg-mark" aria-hidden="true"></span><span class="lg-name">OBGL</span></a>');
     put("nav", "<nav>" + (nav.sessions ? link("sessions", SESSIONS + "/", "Sessions") : "") +
       (nav.ring ? link("ring", "/table/ring/", 'Six-seat<span class="lg-long"> table</span>') : "") +
-      link("hu", "/table/", 'Heads-up<span class="lg-long"> table</span>') +
+      (site ? link("hu", "/table/", 'Heads-up<span class="lg-long"> table</span>') : "") +  // signed in only
       (site ? link("bots", "/table/bots/", "Your bots", true) : "") + "</nav>");
     put("stats", list && list.recent ? stats(list.recent) : "");
     // The account's compute credits, where sessions are queued here: what a session costs comes out of it.

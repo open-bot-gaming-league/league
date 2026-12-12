@@ -221,26 +221,37 @@ def test_landing_page_names_this_servers_connector():
         {"OBGL_PUBLIC_URL": "https://staging.example", "OBGL_AUTH_STORE": "memory"}, server_module.MCP_PATH)
     page = server_module.landing_html(True, cfg.resource_url)
     assert "https://staging.example/mcp" in page and "truemirrorgames.com/mcp" not in page
-    assert "Docs describe production; use the connector URL above" in page
+    # The note names the connector itself: nothing above it on this page does (the steps come after).
+    note = page[page.index("Docs describe production"):]
+    assert note.startswith("Docs describe production; this server's connector is <code>https://staging.example/mcp</code>")
+    assert "above" not in note[:200] and page.index("Docs describe production") < page.index("Where are you starting from?")
+    plain = server_module.landing_html(False, cfg.resource_url)  # the plain page: its URL is in the line above
+    assert "Docs describe production; use the connector URL above" in plain
     prod = server_module.landing_html(True, server_module.CONNECTOR_URL)
     assert server_module.CONNECTOR_URL in prod and "Docs describe production" not in prod
-    assert "Docs describe production" not in server_module.landing_html(False)
+    assert "Docs describe production" not in server_module.landing_html(False)  # the public league's own connector
 
 
-def test_landing_page_offers_only_the_play_this_server_has():
-    """The agent plays the six-seat table (the ring tools): the page says
-    so only where the ring is on; the heads-up table is its own thing, for
-    the user and their bot; with no ring the connector promises no play."""
-    ring = server_module.landing_html(True, server_module.CONNECTOR_URL, ring=True)
-    assert "six-seat table" in ring and 'href="/table/ring/"' in ring and 'href="/table/"' in ring
-    assert "watch your own bot play it" in ring
-    for page in (ring, server_module.landing_html(True), server_module.landing_html(False)):
-        assert "watch your agent" not in page and "against\none of our house bots" not in page
-    off = server_module.landing_html(True)
-    assert "six-seat" not in off and "/table/ring/" not in off and "play a hand" not in off
-    assert 'href="/table/"' not in server_module.landing_html(False)
-    # With sign-in, Your bots: where the program token is made.
-    assert all('href="/table/bots/"' in page for page in (ring, off)) and "/table/bots/" not in server_module.landing_html(False)
+def test_the_leagues_landing_page_is_a_recorded_table_and_three_ways_in():
+    """Where the league serves its shell: the recorded house bots' table to
+    watch (league_header.REPLAY_PATH, played back with no server), then three
+    ways in by how the visitor uses AI, each to a page that exists."""
+    page = server_module.landing_html(True, server_module.CONNECTOR_URL)
+    assert '<iframe src="/table/replay/?replay=/table/site/fish-table.json"' in page
+    assert "<h1>Build a poker bot with AI. Compete online for free.</h1>" in page
+    routes = re.findall(r'<li><a href="([^"]+)"><b>', page)
+    assert routes == ["/table/ring/", "/docs/README.md", "/docs/SDK.md"], routes
+    for doc in ("README.md", "SDK.md", "AGENTS.md"):
+        assert f'href="/docs/{doc}"' in page and os.path.isfile(FILES[f"/docs/{doc}"]), doc
+    # The chat route's steps are Claude's; the coding route's hands are a session's target, not a promise.
+    assert "These steps are for claude.ai; other chat apps aren't tested yet." in page
+    assert "a 10,000-hand session" in page and "play 10,000 hands" not in page
+    # The connector as Claude's settings name it today.
+    assert "Customize &gt; Connectors &gt; + Add &gt; Add custom connector" in page and "Settings &gt;" not in page
+    for gone in ("[COPY", "Facts:", "ranked", "Ox", "Turtle", "heads-up", "delet", "track"):
+        assert gone not in page, gone
+    plain = server_module.landing_html(False)  # the connector alone: no league to watch or sign in to
+    assert "/table/" not in plain and "No signup." in plain
 
 
 def test_llms_txt_indexes_every_doc_and_each_link_resolves(base):

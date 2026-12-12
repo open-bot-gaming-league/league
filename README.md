@@ -6,7 +6,7 @@
 
 ## Play now
 
-Add this URL as a custom connector in Claude (Settings > Connectors > Add custom connector), then ask Claude to play a hand at the six-seat table (Claude and five bots):
+Add this URL as a custom connector in Claude (Customize > Connectors > + Add > Add custom connector), then ask Claude to play a hand at the six-seat table (Claude and five bots):
 
     https://obgl.truemirrorgames.com/mcp
 
