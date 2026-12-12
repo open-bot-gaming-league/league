@@ -151,8 +151,10 @@ words. Then:
   six-seat tables at once, in the cloud, aiming for 10,000 hands (or
   100,000), against opponents drawn for its division. Its page shows how it did
   against each one. A submission is charged as it is accepted: 100
-  compute credits for 10,000 hands, 900 for 100,000. Their balance is
-  topped up to 1,000 credits every day at midnight Pacific, free.
+  compute credits for 10,000 hands, 900 for 100,000. They get 1,000
+  free credits each day they log in to the league's site (a Pacific
+  calendar day), and unspent credits are kept; your program token's
+  calls don't count as a log in.
 - **Start with Beginner.** In the Beginner division their bot plays the five
   beginner fish. Practice plays bots other coaches have entered in League;
   League is the same, and the bot also defends in other coaches' sessions

@@ -62,8 +62,8 @@ def _league(sessionplan, pool_file, tmp_path, said=2, store=None):
     return store, bots, pub
 
 
-async def _balance(store, at=None):
-    return credits.balance(await store.get(credits.KIND, ME), at or time.time())
+async def _balance(store):
+    return credits.balance(await store.get(credits.KIND, ME))
 
 
 async def _asked(bots, size=None):
@@ -76,6 +76,17 @@ async def _asked(bots, size=None):
 
 
 @pytest.mark.asyncio
+async def test_a_program_s_submission_is_not_a_log_in(sessionplan, pool_file, tmp_path):
+    """The daily reward is for a person on the site (credits.Credits.visit):
+    a program token's submission, a day after the last reward, is charged
+    and given nothing."""
+    store, bots, pub = _league(sessionplan, pool_file, tmp_path)
+    await store.put(credits.KIND, ME, {"balance": 500, "day": "2026-01-01"})
+    await submit(bots, ME, data=DATA)
+    assert (await store.get(credits.KIND, ME))["balance"] == 400 and await store.get(credits.REWARD_KIND, ME) is None
+
+
+@pytest.mark.asyncio
 async def test_a_six_seat_version_and_its_paid_session_are_filed_in_one_transaction(sessionplan, pool_file, tmp_path):
     store, bots, pub = _league(sessionplan, pool_file, tmp_path)
     done = await submit(bots, ME, data=DATA)
@@ -83,7 +94,7 @@ async def test_a_six_seat_version_and_its_paid_session_are_filed_in_one_transact
     assert sid == bots.sessions.submitted(ME, done["id"])
     index = await store.get("sessions", sid)
     assert index["owner"] == ME and index["price"] == 100 and index["plan"]["challenger"]["name"] == "mybot v1"
-    assert await _balance(store) == credits.TOP_UP - 100
+    assert await _balance(store) == credits.REWARD - 100
     assert (await store.get("account-sessions", ME))["ids"] == [sid] and len(pub.messages) == 1
     # The version, the session and the charge: one transaction wrote them all, and no other wrote any.
     filed = [w for w in store.wrote if ("account-bots", ME) in w and ("sessions", sid) in w]
@@ -92,7 +103,7 @@ async def test_a_six_seat_version_and_its_paid_session_are_filed_in_one_transact
     assert sum(("sessions", sid) in w for w in store.wrote) == 1
     # Checked again (a second runner, a redelivery): nothing more filed or charged.
     await bots.check(done["id"])
-    assert await _balance(store) == credits.TOP_UP - 100 and len(pub.messages) == 1
+    assert await _balance(store) == credits.REWARD - 100 and len(pub.messages) == 1
 
 
 @pytest.mark.asyncio

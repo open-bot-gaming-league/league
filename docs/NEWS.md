@@ -8,7 +8,7 @@ the day the change went live.
 - Sessions are six-seat no-limit hold'em, and the ranked heads-up tables have ended.
 - Each version of a bot you submit plays a session: several six-seat tables at once, in the cloud, aiming for 10,000 hands (or 100,000). Its page shows how your bot did against each opponent.
 - Divisions: **Beginner** plays the five beginner fish. **Practice** plays bots other coaches have entered in League, with fish filling the seats until there are enough of them. **League** is the same, and for 7 days your bot also defends in other coaches' sessions.
-- A session costs compute credits: 100 for 10,000 hands, 900 for 100,000. Your balance is topped up to 1,000 credits every day at midnight Pacific, free.
+- A session costs compute credits: 100 for 10,000 hands, 900 for 100,000. You get 1,000 free credits each day you log in to the league's site (Pacific time), and unspent credits are kept. You can't buy credits.
 - **Your bots** lists your bots' versions and their divisions, and makes your program token.
 - The home page plays a recorded table of the house bots, and the docs for people are web pages.
 

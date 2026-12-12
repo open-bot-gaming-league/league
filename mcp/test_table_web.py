@@ -601,8 +601,9 @@ async def _feedback_ids(store):
 @pytest.mark.asyncio
 async def test_where_sessions_are_queued_the_header_has_the_accounts_credits(bot_site, info_table, monkeypatch):
     """Sessions cost credits (credits.py): where they are queued here, the
-    header shows the signed-in account's balance, read as the queue's
-    charge reads it (topped up at midnight Pacific; nothing written)."""
+    header shows the signed-in account's balance. Asking for it is a
+    signed-in visit, the daily log-in reward's: given once a Pacific day,
+    and a second ask that day writes nothing."""
     import session_blobs
     from conftest import Wiring
     from session_queue import SessionQueue
@@ -625,11 +626,16 @@ async def test_where_sessions_are_queued_the_header_has_the_accounts_credits(bot
     with bot_site(wiring, info_table) as site:
         async with site.browser(USER_A) as browser:
             header = (await browser.get("/table/site/api/header")).json()
-            assert header["credits"] == 1000 and header["account"] == {"name": "alice"}  # a new account's top-up
-            me = f"github:{USER_A['id']}"
-            assert await stores[0].get("credits", me) is None  # read, not written
-            await stores[0].put("credits", me, {"balance": 300, "day": credits.day(time.time())})
-            assert (await browser.get("/table/site/api/header")).json()["credits"] == 300
+            assert header["credits"] == 1000 and header["account"] == {"name": "alice"}  # a new account's first reward
+            me, today = f"github:{USER_A['id']}", credits.day(time.time())
+            assert await stores[0].get("credits", me) == {"balance": 1000, "day": today}
+            await stores[0].put("credits", me, {"balance": 300, "day": today})
+            assert (await browser.get("/table/site/api/header")).json()["credits"] == 300  # the day's reward was given
+            await stores[0].put("credits", me, {"balance": 300, "day": "2026-01-01"})
+            await stores[0].put("credits-reward", me, {"rewarded": "2026-01-01"})
+            assert (await browser.get("/table/site/api/header")).json()["credits"] == 1300  # a new day: given, banked
+            assert await stores[0].get("credits", me) == {"balance": 1300, "day": today}
+            assert await stores[0].get("credits-reward", me) == {"rewarded": today}
 
 
 def test_a_table_page_gets_the_league_header_once_in_its_head():

@@ -419,7 +419,7 @@ class AccountWeb:
                                 status_code=401, headers={"Cache-Control": "no-store"})
         body = {"account": await self.who(account), "signOut": TABLE_PATH + "/signout", "nav": dict(self.nav)}
         if self.credits is not None:
-            body["credits"] = await self.credits.balance(account)
+            body["credits"] = await self.credits.visit(account)  # a signed-in visit: the day's reward
         return self._finish(JSONResponse(body, headers={"Cache-Control": "no-store"}), fresh)
 
     async def send_feedback(self, request: Request) -> Response:

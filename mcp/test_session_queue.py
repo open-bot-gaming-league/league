@@ -125,7 +125,7 @@ async def test_a_balance_short_of_the_price_files_nothing(sessionplan):
     with pytest.raises(NotEnoughCredits) as e:
         await q.add(ME, MINE, POOL, tables=1, session_id="s-1")
     assert str(e.value) == ("A session costs 100 credits and you have 40. "
-                            "Your balance tops up to 1,000 credits at midnight Pacific time.")
+                            "You get 1,000 free credits each day you log in to the league's site (Pacific time).")
     assert isinstance(e.value, QueueError)
     for kind, key in (("sessions", "s-1"), ("session-secrets", "s-1"), ("account-sessions", ME), ("session-sweep", "open")):
         assert await store.get(kind, key) is None, kind
@@ -138,11 +138,13 @@ async def test_a_balance_short_of_the_price_files_nothing(sessionplan):
 
 
 @pytest.mark.asyncio
-async def test_a_spent_balance_is_topped_up_after_midnight_pacific(sessionplan):
+async def test_a_spent_balance_stays_spent_past_midnight_pacific(sessionplan):
+    """No top-up at midnight: only a log in adds credits (credits.Credits.visit)."""
     store = MemoryStore()
     await store.put("credits", ME, {"balance": 0, "day": "2001-09-07"})
-    await queue(sessionplan, store).add(ME, MINE, POOL, tables=1, session_id="s-1")
-    assert await store.get("credits", ME) == {"balance": 900, "day": "2001-09-08"}
+    with pytest.raises(NotEnoughCredits):
+        await queue(sessionplan, store).add(ME, MINE, POOL, tables=1, session_id="s-1")
+    assert await store.get("credits", ME) == {"balance": 0, "day": "2001-09-07"}
 
 
 @pytest.mark.asyncio

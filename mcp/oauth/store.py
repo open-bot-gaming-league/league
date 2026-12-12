@@ -87,7 +87,7 @@ KINDS = (
     "signin-allowlist",
     "session-secrets", "sessions", "account-sessions", "session-sweep", "session-tables", "session-progress", "bot-peaks",
     "division-pool",
-    "credits",
+    "credits", "credits-reward",
     "feedback", "feedback-rate",
 )
 

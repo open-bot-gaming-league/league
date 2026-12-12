@@ -434,7 +434,7 @@ class SessionQueue:
                 raise QueueError(f"session {sid} is already queued")
             paid = credits.charged(got[(credits.KIND, owner)], index["queued_at"], price)
             if paid is None:
-                raise NotEnoughCredits(credits.short(got[(credits.KIND, owner)], index["queued_at"], price))
+                raise NotEnoughCredits(credits.short(got[(credits.KIND, owner)], price))
             mine = got[(ACCOUNTS, owner)] or {}
             out = {(credits.KIND, owner): paid,
                    (SECRETS, sid): {"secret": secret, "plan_sha": plan_sha, "owner": owner} | ({"open": True} if progress else {}),

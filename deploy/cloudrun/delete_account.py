@@ -56,6 +56,9 @@ def find(db, account):
     # Its feedback rate for this hour (feedback.py), if it sent any lately.
     if db.collection("oauth_feedback-rate").document("account:" + account).get().exists:
         refs.append(("oauth_feedback-rate", "account:" + account))
+    # The day its daily reward was last given (credits.py), if it ever logged in since the reward.
+    if db.collection("oauth_credits-reward").document(account).get().exists:
+        refs.append(("oauth_credits-reward", account))
     # The balance goes last, after the sessions: a session marked failed
     # while this runs is refunded only into a balance that is still there.
     if db.collection("oauth_credits").document(account).get().exists:

@@ -153,7 +153,7 @@ def test_a_lightweight_session_seats_five_defenders_the_pool_first_and_fish_fill
         assert len(seats) == 5 and len(set(seats)) == 5
         assert sum(s in FISH for s in seats) == max(0, 5 - n)  # coaches first; fish fill what they leave
     # Only the challenger pays.
-    assert asyncio.run(w.store.get("credits", ME))["balance"] == credits.TOP_UP - credits.PRICE
+    assert asyncio.run(w.store.get("credits", ME))["balance"] == credits.REWARD - credits.PRICE
     assert all(asyncio.run(w.store.get("credits", f"github:{10 + i}")) is None for i in range(n))
 
 

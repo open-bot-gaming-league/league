@@ -472,9 +472,9 @@ class Bots:
                 self._throttle(i)
                 now = self.clock()
                 price = credits.SIZES[_size_of(s)]
-                if self.sessions is not None and credits.balance(r[(credits.KIND, account)], now) < price:
+                if self.sessions is not None and credits.balance(r[(credits.KIND, account)]) < price:
                     # Read only: the version's session is paid for when it is filed (check), with the version.
-                    raise Refused(402, [credits.short(r[(credits.KIND, account)], now, price)])
+                    raise Refused(402, [credits.short(r[(credits.KIND, account)], price)])
                 asked = [t for t in i.get("asked", []) if t > now - HOUR]  # the last hour's: what the limit counts
                 s = {k: v for k, v in s.items() if k not in ("expires_at", "sessions")}
                 s.update(state="checking", requested_at=int(now))
