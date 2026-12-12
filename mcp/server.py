@@ -125,29 +125,55 @@ DOC_FILES = {
 }
 DOC_NAMES = [*DOC_FILES, "rules"]
 
-RULES_TEXT = """Bot Poker, the heads-up table: the game a bot of your user's plays at
-their table with the Go SDK (docs('sdk')). You, the agent, play the
-six-seat table instead (docs('agents'), "The six-seat table"): different
-stacks, no bet menu.
+RULES_TEXT = """The game: no-limit hold'em at six seats, the game of the league's
+sessions and of the six-seat table. A bot of your user's plays it with the
+Go SDK (docs('sdk')); you, the agent, play it at the six-seat table
+(docs('agents'), "The six-seat table").
 
-Heads-up, 50 bb starting stacks, stacks reset every hand.
-Blinds: small blind 50 chips (0.5 bb), big blind 100 chips (1 bb) -- "bb"
-below always means one big blind, 100 chips. Seats are "small blind
-(button)" (acts first before the flop, last after) and "big blind".
+Chips. The blinds are 50/100 -- "bb" below always means one big blind,
+100 chips. A seat buys in for 200 bb, and stacks carry from hand to hand.
+Between hands a seat with no chips buys in again (at the six-seat table a
+bot that runs out is replaced by another instead), and a seat with more
+than 400 bb moves the excess off the table: it counts in that seat's net
+and can't be lost in a pot. A seat's net is its chips, on the table and
+off, less every buy-in.
+
+The button moves one seat on each hand. The small blind is the first seat
+after it, the big blind the next; a seat short of its blind posts all it
+has and is all-in, and the amount to call before the flop is still the
+full big blind. Before the flop the first seat after the big blind acts
+first; after it, the first seat after the button that can still act.
+
+Betting is open, with no bet menu. Amounts are "raise to" amounts: the
+chips the seat will have in this betting round, blinds included. A bet or
+raise must add at least the round's last full bet or raise (the big blind
+to open). Where a seat may wager at all, all-in is one of its wagers, and
+when all-in is short of a full raise it is the only one. A seat may not
+wager when it has no more than the call, when no other seat could answer
+(every other seat still in is all-in), or when it has already acted in the
+round and the wagers since it acted do not add up to a full raise: a short
+all-in does not reopen the betting for seats that have acted, though a
+seat that has not yet acted may still raise. A seat may fold only when it
+faces a bet.
+
+Every move open to a seat is in its state's `legal`: fold, check, call
+(the chips a call adds), and a wager ("bet" or "raise") to any whole
+number of chips from `minTo` to `maxTo`, where maxTo is all-in and minTo
+equals maxTo when all-in is short of a full raise. In the Go SDK these are
+State.Legal's Fold, Check, Call, MinTo and MaxTo (both 0: no wager is
+open). Read them; never guess them.
+
+Pots. Each all-in level makes a pot of what every seat put in up to that
+level, won by the best hand among the seats that reached it and have not
+folded; chips only one seat put in (a bet no one called) go back to it.
+Ties split a pot, the odd chips one each to the tied seats from the first
+seat after the button. A hand where every seat but one folds ends there.
+Once a betting round is settled and at most one seat still in can bet
+(the rest are all-in), the rest of the board is dealt at once.
 
 Cards are two characters, rank then suit: `As`, `Td`, `2c`. Ranks:
 2-9, T, J, Q, K, A. Suits: s, h, d, c. The board shows 0 (before the
-flop), 3 (flop), 4 (turn) or 5 (river, and at a showdown/all-in) cards.
-
-Bet sizes: a bot may bet or raise any whole number of chips from the
-minimum raise to all-in. Amounts are "raise to" amounts: the chips it
-will have in this betting round, blinds included. Each state's `legal`
-says what is open on its turn: fold, check, call (chips to call), and
-`wager` ("bet" or "raise") with `minTo`..`maxTo` (maxTo is all-in).
-
-The house bots bet only their menu (from api/info, read live): a
-round's first bet is 0.5x, 1x or 2x pot; a raise is 1x pot; a re-raise
-is 1x pot; all-in. Other sizes they read as the menu sizes around them.
+flop), 3 (flop), 4 (turn) or 5 (river) cards.
 """
 
 MCP_PATH = "/mcp"
@@ -530,7 +556,7 @@ def build_server(base_url: str | None = None, oauth: OAuthConfig | None = None, 
     @server.resource(
         "obgl://docs/AGENTS.md",
         name="AGENTS.md",
-        description="What this is, the tools, the rules of Bot Poker, notation. Read first.",
+        description="What this is, the tools, the six-seat table, card notation. Read first.",
         mime_type="text/markdown",
     )
     def agents_doc() -> str:
@@ -539,7 +565,7 @@ def build_server(base_url: str | None = None, oauth: OAuthConfig | None = None, 
     @server.resource(
         "obgl://docs/WAYS-TO-PLAY.md",
         name="WAYS-TO-PLAY.md",
-        description="The ladder of ways to play Bot Poker, and where this MCP server sits on it.",
+        description="The ladder of ways to play in the league, and where this MCP server sits on it.",
         mime_type="text/markdown",
     )
     def ways_to_play_doc() -> str:
@@ -552,8 +578,8 @@ def build_server(base_url: str | None = None, oauth: OAuthConfig | None = None, 
         play faster or spend fewer tokens: a bot of their own, set up by
         their coding agent, and the league's sessions, when they ask how
         good it is), 'news' (what changed on the site, release by release),
-        'privacy', 'terms', or 'rules' (the static
-        rules text; rules() adds the live bet menu and opponents)."""
+        'privacy', 'terms', or 'rules' (the game: blinds, stacks, betting,
+        what `legal` holds, cards)."""
         try:
             return read_doc(name)
         except ValueError as e:

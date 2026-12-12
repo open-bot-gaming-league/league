@@ -21,11 +21,13 @@ import (
 //     after the flop the first seat after the button that can still act.
 //     Heads-up that makes the button first preflop and last after.
 //   - Raises. A raise must add at least the last full bet or raise of the
-//     round (the big blind to open). All-in is always a legal wager when the
-//     seat has more than the call; short of a full raise it is the only one
-//     (MinTo == MaxTo). A short all-in does not reopen the betting: a seat
-//     that has already acted in the round may then only call or fold, unless
-//     the wagers since it last acted add up to a full raise. An all-in
+//     round (the big blind to open). Where wagering is open to a seat (it
+//     has more than the call, another seat can still bet, and the betting
+//     is open to it: below), all-in is always one of its wagers; short of
+//     a full raise it is the only one (MinTo == MaxTo). A short all-in does
+//     not reopen the betting: a seat that has already acted in the round
+//     may then only call or fold, unless the wagers since it last acted add
+//     up to a full raise; a seat yet to act may still raise. An all-in
 //     opening bet below the big blind is raised by at least a big blind:
 //     over a 30 all-in at 50/100 the smallest raise is to 130. These are
 //     the league's choices, taken from Robert's Rules of Poker as published

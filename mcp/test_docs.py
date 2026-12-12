@@ -166,6 +166,26 @@ async def test_docs_tool_rules_is_the_servers_rules_text(base):
     assert result.content[0].text == server_module.RULES_TEXT
 
 
+
+def test_the_rules_are_the_six_seat_games_as_the_code_plays_it():
+    """docs('rules') is the game sessions and the six-seat table play: its
+    blinds, buy-in and cap are the session package's, and nothing of the
+    heads-up game is left in it."""
+    with open(os.path.join(REPO, "poker", "arena", "session", "table.go"), encoding="utf-8") as f:
+        go = f.read()
+    const = {k: int(v) for k, v in re.findall(r"^\t(SmallBlind|BigBlind) += (\d+)$", go, re.M)}
+    buy_in = int(re.search(r"^\tBuyIn += (\d+) \* BigBlind$", go, re.M).group(1))
+    cap = int(re.search(r"^\tCap = (\d+) \* BuyIn$", go, re.M).group(1))
+    text = " ".join(server_module.RULES_TEXT.split())  # as read, whatever the wrapping
+    for phrase in (f"blinds are {const['SmallBlind']}/{const['BigBlind']}", f"{const['BigBlind']} chips",
+                   f"buys in for {buy_in} bb", f"more than {cap * buy_in} bb", "six seats", "`minTo`", "`maxTo`",
+                   "State.Legal", "docs('sdk')", "docs('agents')"):
+        assert phrase in text, phrase
+    for gone in ("heads-up", "Heads-up", "Bot Poker", "50 bb", "menu)", "house bots bet", "reset every hand",
+                 "ranked", "table_results"):
+        assert gone not in text, gone
+
+
 @pytest.mark.asyncio
 async def test_docs_tool_unknown_name_is_a_clear_error(base):
     from mcp import Client
@@ -251,6 +271,21 @@ def test_landing_page_names_this_servers_connector():
     assert server_module.CONNECTOR_URL in prod and "Docs describe production" not in prod
     assert "Docs describe production" not in server_module.landing_html(False)  # the public league's own connector
 
+
+def test_every_page_and_doc_names_the_connector_path_claude_shows():
+    """Claude's settings add a connector at Customize > Connectors > + Add >
+    Add custom connector: the README a person follows and the page without
+    the shell say so, and no doc a person or agent reads names the old
+    Settings path."""
+    with open(FILES["/docs/README.md"], encoding="utf-8") as f:
+        readme = f.read()
+    assert "open **Customize > Connectors**, click **+ Add**, then **Add custom connector**" in readme
+    plain = " ".join(server_module.landing_html(False, server_module.CONNECTOR_URL).split())
+    assert "Customize &gt; Connectors &gt; + Add &gt; Add custom connector" in plain
+    for path in (FILES["/docs/README.md"], FILES["/docs/AGENTS.md"], FILES["/docs/SDK.md"], FILES["/docs/CODING-AGENT.md"]):
+        with open(path, encoding="utf-8") as f:
+            text = " ".join(f.read().split())
+        assert "Settings > Connectors" not in text and "Settings &gt; Connectors" not in text, path
 
 def test_the_leagues_landing_page_is_a_recorded_table_and_three_ways_in():
     """Where the league serves its shell: the recorded house bots' table to

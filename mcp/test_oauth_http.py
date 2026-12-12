@@ -100,7 +100,7 @@ async def test_sign_in_then_tools(oauth_server):
     with start():
         _, tok = await ot.sign_in_tokens(base)
         async with ot.mcp_client(f"{base}/mcp", tok["access_token"]) as mcp:
-            assert "Bot Poker" in (await mcp.call_tool("docs", {"name": "rules"})).content[0].text
+            assert "no-limit hold'em at six seats" in (await mcp.call_tool("docs", {"name": "rules"})).content[0].text
 
 
 @pytest.mark.asyncio
@@ -183,7 +183,7 @@ async def test_a_standard_mcp_oauth_client_finds_its_own_way(oauth_server):
     with start():
         async with httpx2.AsyncClient(auth=auth, timeout=30) as http:
             async with Client(streamable_http_client(f"{base}/mcp", http_client=http)) as mcp:
-                assert "Bot Poker" in (await mcp.call_tool("docs", {"name": "rules"})).content[0].text
+                assert "no-limit hold'em at six seats" in (await mcp.call_tool("docs", {"name": "rules"})).content[0].text
     assert storage.tokens.access_token.startswith("obgl_at_")
 
 
@@ -214,7 +214,7 @@ async def test_tokens_survive_a_restart(oauth_server):
     # Server stopped; a new process on the same port and the same store.
     with start():
         async with ot.mcp_client(f"{base}/mcp", tok["access_token"]) as mcp:
-            assert "Bot Poker" in (await mcp.call_tool("docs", {"name": "rules"})).content[0].text
+            assert "no-limit hold'em at six seats" in (await mcp.call_tool("docs", {"name": "rules"})).content[0].text
         async with httpx2.AsyncClient() as http:
             r = await ot.refresh(http, base, client, tok["refresh_token"])
             assert r.status_code == 200, r.text

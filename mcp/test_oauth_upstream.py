@@ -106,7 +106,7 @@ async def test_sign_in_with_upstream_idp(upstream):
     async with ot.mcp_client(f"{base}/mcp", tok["access_token"]) as mcp:
         r = await mcp.call_tool("docs", {"name": "rules"})
         assert not r.is_error
-        assert "Bot Poker" in r.content[0].text
+        assert "no-limit hold'em at six seats" in r.content[0].text
 
 
 @pytest.mark.asyncio
