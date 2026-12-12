@@ -359,7 +359,7 @@ def main():
         def _():
             wait(lambda: page.locator("#actions button[data-key=F]").count() == 1, 5, "no Fold button at the person's decision")
             n = len(Fake.acts)
-            assert press_on_header(page) == "Your bots", "the header link did not keep the focus"
+            assert press_on_header(page) == "Docs", "the header link did not keep the focus"
             page.wait_for_timeout(500)
             assert len(Fake.acts) == n, ("a key on the header sent a move", Fake.acts[n:])
             assert page.locator("#actions button[data-key=F]").count() == 1, "the decision went away"

@@ -16,7 +16,31 @@ import sys
 import urllib.parse
 import urllib.request
 
-NAV = ["Sessions", "Six-seat table", "Heads-up table", "Your bots"]  # signed in
+NAV = ["Sessions", "Six-seat table", "Heads-up table", "Your bots", "Docs"]  # signed in
+WAYS = ["/table/ring/", "/docs/readme", "/docs/sdk"]  # the landing page's ways in: its cards, and its table's buttons
+# The window shapes the landing page must fit (FOLD): a phone both ways, a tablet, laptops, 1080p, ultrawide, short-wide.
+SHAPES = [("phone-portrait", 390, 844), ("phone-landscape", 844, 390), ("tablet", 768, 1024), ("small-laptop", 1024, 600),
+          ("laptop", 1366, 768), ("fhd", 1920, 1080), ("ultrawide", 2560, 1080), ("short-wide", 1600, 560)]
+# What is whole on screen at a window of [w, h], at its top: the table's buttons (inside the frame and the window, and drawn),
+# the three cards, every plate inside the frame, the frame inside the window's width, and any sideways scroll.
+FOLD = """([W, H]) => {
+  const f = document.querySelector('.watch iframe'), F = f.getBoundingClientRect(), d = f.contentDocument;
+  const whole = (r, x0, y0, x1, y1) => r.width > 0 && r.left >= x0 - 0.5 && r.top >= y0 - 0.5 && r.right <= x1 + 0.5 && r.bottom <= y1 + 0.5;
+  const inWin = r => whole(r, 0, 0, W, H), inFrame = r => whole(r, 0, 0, F.width, F.height);
+  const shift = r => ({ left: r.left + F.left, top: r.top + F.top, right: r.right + F.left, bottom: r.bottom + F.top, width: r.width });
+  const drawn = (doc, a, x, y) => { for (let e = a; e; e = e.parentElement) { const s = doc.defaultView.getComputedStyle(e); if (s.display === 'none' || s.visibility !== 'visible' || +s.opacity === 0) return false; }
+    const hit = doc.elementFromPoint(x, y); return !!hit && a.contains(hit); };
+  const centre = r => [(r.left + r.right) / 2, (r.top + r.bottom) / 2];
+  const items = [...document.querySelectorAll('ul.ways > li')], cards = items.map(e => e.getBoundingClientRect());
+  // A way shows when it is drawn: no box up its tree hidden, see-through or not displayed, and the point at its centre
+  // hits it, in the frame and on the page (nothing covers it or the frame). A card the same, on the page.
+  const seen = a => { const [x, y] = centre(a.getBoundingClientRect()); return drawn(d, a, x, y) && drawn(document, f, x + F.left, y + F.top); };
+  const links = [...d.querySelectorAll('#ways a.way')], ways = links.map(a => a.getBoundingClientRect());
+  return { ways: ways.length === 3 && ways.every(r => inFrame(r) && inWin(shift(r))) && links.every(seen), cards: cards.length === 3 && cards.every(inWin) && items.every(e => drawn(document, e, ...centre(e.getBoundingClientRect()))),
+           plates: [...d.querySelectorAll('.seat')].every(e => inFrame(e.getBoundingClientRect())),
+           frame_in: F.left >= -0.5 && F.right <= W + 0.5, scrolls_x: document.documentElement.scrollWidth > W,
+           frame: [Math.round(F.width), Math.round(F.height)] };
+}"""
 
 
 # The page's width, the outermost elements past the screen's right edge (not inside a box that scrolls),
@@ -92,7 +116,7 @@ def header(page):
 HEADER_KEYS = ["Enter", "r", "f", "c", "k", " "]
 
 # The site's public pages (no sign-in): each in the league's shell.
-PUBLIC = ["/", "/news", "/docs/", "/docs/privacy", "/docs/terms", "/table/feedback/"]
+PUBLIC = ["/", "/news", "/docs/", "/docs/privacy", "/docs/terms", "/docs/readme", "/docs/coding-agent", "/docs/sdk", "/table/feedback/"]
 
 
 def press_on_header(page):
@@ -176,7 +200,7 @@ def main():
             got = header(page)
             want = {"first": True, "who": "alice", "latest": "/table/sessions/alices",
                     "nav": [["Sessions", "/table/sessions/", True], ["Six-seat table", "/table/ring/", False],
-                            ["Heads-up table", "/table/", False], ["Your bots", "/table/bots/", False]]}
+                            ["Heads-up table", "/table/", False], ["Your bots", "/table/bots/", False], ["Docs", "/docs/", False]]}
             assert got == want, got
             # The league's mark, O13, served beside the header and drawn by it.
             mark = page.evaluate("""async () => { const m = getComputedStyle(document.querySelector('header.league-header .lg-mark'));
@@ -776,14 +800,14 @@ def main():
             focus = page.evaluate("() => document.activeElement.id")
             assert focus == "league-feedback-open", focus
 
-        @step("PHONE: at 390 wide the header's nav, Feedback and Sign out are wholly on screen; the balance goes, as the stats do, and Your bots")
+        @step("PHONE: at 390 wide the header's nav, Docs included, Feedback and Sign out are wholly on screen; the balance goes, as the stats do, and Your bots")
         def _():
             page.set_viewport_size({"width": 390, "height": 844})
             page.wait_for_timeout(300)
             assert not page.locator("#league-credits").is_visible()
-            # Your bots is left out of a phone's nav (no room); every other link stays.
+            # Your bots is left out of a phone's nav (no room); every other link stays, Docs too.
             shown = page.evaluate("() => [...document.querySelectorAll('header.league-header nav a')].filter(a => a.getClientRects().length).map(a => a.textContent)")
-            assert shown == NAV[:-1], shown
+            assert shown == [n for n in NAV if n != "Your bots"], shown
             inside = page.evaluate("""() => [...document.querySelectorAll('header.league-header nav a:not(.lg-wide), #league-feedback-open, #league-signout')].every(e => {
   const r = e.getBoundingClientRect(); return r.width > 0 && r.left >= 0 && r.right <= innerWidth && r.top >= 0; })""")
             assert inside, ("the header's nav, Feedback or Sign out is off a phone's screen", page.evaluate("""() => [...document.querySelectorAll('header.league-header nav a, #league-feedback-open, #league-signout')].map(e => { const r = e.getBoundingClientRect(); return [e.textContent, Math.round(r.left), Math.round(r.right), Math.round(r.top)]; }).concat([[innerWidth, document.querySelector('header.league-header').scrollWidth]])"""))
@@ -824,23 +848,34 @@ def main():
             page.wait_for_url(base + "/docs/", timeout=5000)
 
         @step("LANDING: signed out, the landing page plays the recorded table in its frame, every seat's cards face up, "
-              "dealt on with no request to a table's API, then three ways in, inside the screen at 1280 and 390 px")
+              "dealt on with no request to a table's API, the ways in under its bottom seat (leaving the frame), "
+              "then what the league is, the news, and the same three ways in as cards, inside the screen at 1280 and 390 px")
         def _():
             asked = []
             page.on("request", lambda r: asked.append(r.url) if "/table/replay/" in r.frame.url and "/api/" in r.url else None)
             for width in (1280, 390):
                 page.set_viewport_size({"width": width, "height": 844})
                 page.goto(base + "/")
-                routes = page.locator("ol.steps > li").evaluate_all(
+                routes = page.locator("ul.ways > li").evaluate_all(
                     "els => els.map(e => { const r = e.getBoundingClientRect(); return [e.querySelector('a').getAttribute('href'), r.left, r.right, r.width]; })")
-                assert [h for h, *_ in routes] == ["/table/ring/", "/docs/README.md", "/docs/SDK.md"], routes  # three ways in
+                assert [h for h, *_ in routes] == WAYS, routes  # three ways in
                 assert all(left >= 0 and right <= width + 0.5 and w > 0 for _, left, right, w in routes), (width, routes)
                 assert "[COPY" not in page.locator("body").inner_text()
+                assert page.locator(".news li").count() == 2 and page.locator("h1").inner_text() == "Build a poker bot with AI. Compete online for free."
                 frame = page.frame_locator("iframe[src^='/table/replay/']")
-                frame.locator("#hand-number").filter(has_text="3").wait_for(timeout=30000)  # two hands played, a third dealt
+                frame.locator("#hand-number").filter(has_text="3").wait_for(state="attached", timeout=30000)  # two hands played, a third dealt (its bar hidden here)
                 faces = frame.locator("#table .card .front img[src^='cards/']")
                 faces.nth(11).wait_for(timeout=10000)  # the third hand's deal: every seat's two, face up
-                assert frame.locator(".newt").is_hidden() and frame.locator("#side").is_hidden()
+                assert frame.locator(".newt").is_hidden() and frame.locator("#side").is_hidden() and frame.locator("#top").is_hidden()
+                ways = frame.locator("#ways a.way").evaluate_all(
+                    "els => els.map(a => [a.getAttribute('href'), a.target, a.querySelector('.way-icon').className, a.lastElementChild.textContent])")
+                assert [w[0] for w in ways] == WAYS and all(w[1] == "_top" for w in ways), ways
+                assert [w[3] for w in ways] == ["Take this seat", "Play with my AI", "Build a Bot"], ways
+                # The ways sit under the bottom seat, inside the table.
+                under = frame.locator("#table").evaluate("""t => { const T = t.getBoundingClientRect(), s = t.querySelectorAll('.seat')[0].getBoundingClientRect(),
+  w = t.querySelector('#ways').getBoundingClientRect();
+  return [s.bottom <= w.top + 0.5, w.bottom <= T.bottom + 0.5, w.left >= T.left - 0.5, w.right <= T.right + 0.5]; }""")
+                assert all(under), (width, under)
                 box = page.locator("iframe").bounding_box()
                 plates = frame.locator(".seat").evaluate_all(
                     "els => els.map(e => { const r = e.getBoundingClientRect(); return [r.left, r.right, innerWidth]; })")
@@ -852,6 +887,51 @@ def main():
             # A recorded table is never this browser's table: the six-seat table's page would open it again.
             assert page.evaluate("() => localStorage.getItem('ringtable')") is None
             page.set_viewport_size({"width": 1280, "height": 800})
+
+        @step("FOLD: at every window shape, the table fits its frame (every plate whole) and the frame the window's width, "
+              "and either the ways under the table's bottom seat or the three cards are whole on screen without scrolling")
+        def _():
+            seen = {}
+            for name, w, h in SHAPES:
+                page.set_viewport_size({"width": w, "height": h})
+                page.goto(base + "/")
+                frame = page.frame_locator("iframe[src^='/table/replay/']")
+                frame.locator("#hand-number").filter(has_text="1").wait_for(state="attached", timeout=30000)
+                page.wait_for_timeout(300)  # the frame's ResizeObserver has laid the table out
+                got = page.evaluate(FOLD, [w, h])
+                seen[name] = got
+                assert got["plates"] and got["frame_in"] and not got["scrolls_x"], (name, got)
+                assert got["ways"] or got["cards"], (name, got)
+                if shots:
+                    page.screenshot(path=os.path.join(shots, f"fold-{name}-{w}x{h}.png"))
+            print("     ", {n: ("ways" if g["ways"] else "") + ("+cards" if g["cards"] else "") for n, g in seen.items()}, flush=True)
+            page.set_viewport_size({"width": 1280, "height": 800})
+
+        @step("STILL: on the landing page, with the window left alone, nothing snaps the table's cards and chips home in play: "
+              "a plate resizing as its stack changes only moves the slots")
+        def _():
+            def counted(route):  # the served cardmotion.js, counting each snapAll in the frame's window
+                body = route.fetch().text()
+                assert body.count("  snapAll() {\n") == 1, "cardmotion.js has no snapAll to count"
+                route.fulfill(body=body.replace("  snapAll() {\n", "  snapAll() { window.__snaps = (window.__snaps || 0) + 1;\n"),
+                              headers={"Content-Type": "text/javascript"})
+            page.route("**/table/replay/cardmotion.js*", counted)
+            try:
+                page.set_viewport_size({"width": 1100, "height": 520})
+                page.goto(base + "/")
+                frame = page.frame_locator("iframe[src^='/table/replay/']")
+                frame.locator("#hand-number").filter(has_text="1").wait_for(state="attached", timeout=30000)
+                page.wait_for_timeout(2000)  # laid out, its stylesheet in
+                inner = next(f for f in page.frames if "/table/replay/" in f.url)
+                before = inner.evaluate("() => [window.__snaps, document.getElementById('hand-number').textContent]")
+                page.wait_for_timeout(12000)
+                after = inner.evaluate("() => [window.__snaps, document.getElementById('hand-number').textContent]")
+                assert before[0], ("the counted cardmotion.js was not the frame's", before)
+                assert after[1] != before[1], ("the table did not play on", before, after)
+                assert after[0] == before[0], ("cards and chips snapped home in play", before, after)
+            finally:
+                page.unroute("**/table/replay/cardmotion.js*")
+                page.set_viewport_size({"width": 1280, "height": 800})
 
         @step("REPLAYSAFE: the replay page plays only the site's own recordings, fetched without following a redirect, "
               "and shows what a recording says as text, never as markup; ?replay= means nothing off the replay page")

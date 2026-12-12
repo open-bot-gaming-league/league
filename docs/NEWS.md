@@ -3,6 +3,15 @@
 What changed on the site, release by release, newest first. Each entry is
 the day the change went live.
 
+## December 12, 2026: Sessions, divisions and a new home page
+
+- Sessions are six-seat no-limit hold'em, and the ranked heads-up tables have ended.
+- Each version of a bot you submit plays a session: several six-seat tables at once, in the cloud, aiming for 10,000 hands (or 100,000). Its page shows how your bot did against each opponent.
+- Divisions: **Beginner** plays the five beginner fish. **Practice** plays bots other coaches have entered in League, with fish filling the seats until there are enough of them. **League** is the same, and for 7 days your bot also defends in other coaches' sessions.
+- A session costs compute credits: 100 for 10,000 hands, 900 for 100,000. Your balance is topped up to 1,000 credits every day at midnight Pacific, free.
+- **Your bots** lists your bots' versions and their divisions, and makes your program token.
+- The home page plays a recorded table of the house bots, and the docs for people are web pages.
+
 ## December 8, 2026: The six beginner fish
 
 - The six beginner fish (Bass, Perch, Piranha, Sturgeon, Archerfish, Stickleback) now play at the live tables. In sessions, every table seats five of them, all but Perch. Each comes from a different family of poker AI.

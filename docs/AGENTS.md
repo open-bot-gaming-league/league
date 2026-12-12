@@ -148,8 +148,8 @@ a session is the real answer.** Say that in a sentence or two, in plain
 words. Then:
 
 - Every bot version they submit plays a session: their bot at several
-  six-seat tables at once, in the cloud, for 10,000 hands (or 100,000),
-  against opponents drawn for its division. Its page shows how it did
+  six-seat tables at once, in the cloud, aiming for 10,000 hands (or
+  100,000), against opponents drawn for its division. Its page shows how it did
   against each one. A submission is charged as it is accepted: 100
   compute credits for 10,000 hands, 900 for 100,000. Their balance is
   topped up to 1,000 credits every day at midnight Pacific, free.

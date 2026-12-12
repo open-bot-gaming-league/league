@@ -9,6 +9,25 @@
 export const PAGE = '/table/replay/';
 const RECORDING = /^\/table\/site\/[a-z0-9-]+\.json$/;
 
+// The landing page frames its recording with ?landing: the bottom seat then carries the ways into the league, as
+// the landing page's own cards do below it (the same links, icons and the site's ways.css; links leave the frame).
+export const WAYS = [
+  { href: '/table/ring/', icon: 'ace', label: 'Take this seat' },
+  { href: '/docs/readme', icon: 'chat', label: 'Play with my AI' },
+  { href: '/docs/sdk', icon: 'code', label: 'Build a Bot' },
+];
+export const WAYS_CSS = '/table/site/ways.css';
+export function landingOf(loc) { return recordingOf(loc) != null && new URLSearchParams(loc.search).has('landing'); }
+export function waysHTML() {
+  return WAYS.map(w => `<a class="way" target="_top" href="${w.href}">${ICONS[w.icon]}<span>${w.label}</span></a>`).join('');
+}
+// Each way's icon (ways.css draws them): the same markup as the landing page's (server.py WAY_ICONS).
+const ICONS = {
+  ace: '<span class="way-icon way-ace" aria-hidden="true"><b>A</b><i></i></span>',
+  chat: '<span class="way-icon way-chat" aria-hidden="true"></span>',
+  code: '<span class="way-icon way-code" aria-hidden="true">code:</span>',
+};
+
 // The recording the page at loc is to play back: null where there is none (not the replay page, or no
 // ?replay=); else the file named, which replaySource checks.
 export function recordingOf(loc) {

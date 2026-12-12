@@ -30,4 +30,4 @@ Follow Anthropic's own steps: [Set up Claude Code](https://code.claude.com/docs/
 
 ## What happens next
 
-You tell it how your bot should play ("steal the blinds more from the button"); it changes the bot, tries it on your computer, and submits it to the **Beginner** division. Each version you submit plays a session in the cloud: 10,000 hands against the five beginner fish, for 100 of your free daily credits. Claude Code gives you the session's page, where you see how your bot did. [SDK.md](https://obgl.truemirrorgames.com/docs/SDK.md) has the rest.
+You tell it how your bot should play ("steal the blinds more from the button"); it changes the bot, tries it on your computer, and submits it to the **Beginner** division. Each version you submit plays a session in the cloud: aiming for 10,000 hands against the five beginner fish, for 100 of your free daily credits. Claude Code gives you the session's page, where you see how your bot did. [SDK.md](https://obgl.truemirrorgames.com/docs/SDK.md) has the rest.

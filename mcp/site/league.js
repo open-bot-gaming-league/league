@@ -92,7 +92,7 @@
     put("nav", "<nav>" + (nav.sessions ? link("sessions", SESSIONS + "/", "Sessions") : "") +
       (nav.ring ? link("ring", "/table/ring/", 'Six-seat<span class="lg-long"> table</span>') : "") +
       (site ? link("hu", "/table/", 'Heads-up<span class="lg-long"> table</span>') : "") +  // signed in only
-      (site ? link("bots", "/table/bots/", "Your bots", true) : "") + "</nav>");
+      (site ? link("bots", "/table/bots/", "Your bots", true) : "") + link("docs", "/docs/", "Docs") + "</nav>");  // Your bots: a phone's nav has no room for it
     put("stats", list && list.recent ? stats(list.recent) : "");
     // The account's compute credits, where sessions are queued here: what a session costs comes out of it.
     put("credits", site && site.credits != null ? '<div class="lg-stat lg-credits" title="Your compute credits"><span class="lg-k">Credits</span>' +
@@ -101,7 +101,8 @@
       (open() ? "true" : "false") + '" aria-controls="league-feedback"><span class="lg-fb-icon" aria-hidden="true"></span>' +
       '<span class="lg-fb-word">Feedback</span></button>');
     put("me", site ? '<span class="lg-who" title="' + esc(who) + '">' + esc(who) + "</span>" +
-      '<button type="button" id="league-signout" data-key="signout" data-href="' + esc(site.signOut) + '">Sign out</button>' :
+      '<button type="button" id="league-signout" data-key="signout" aria-label="Sign out" title="Sign out" data-href="' + esc(site.signOut) + '">' +
+      '<span class="lg-out-icon" aria-hidden="true"></span><span class="lg-out-word">Sign out</span></button>' :
       guest && guest.signIn ? '<a class="lg-signin" id="league-signin" data-key="signin" href="' + esc(guest.signIn) + '">Sign in</a>' : "");
   }
 

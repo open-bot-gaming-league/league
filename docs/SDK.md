@@ -20,7 +20,7 @@ Playing hand by hand at the six-seat table is the way in. The next step is a bot
    > coding agent" section.
 
 3. **Tell it how the bot should play** ("play tighter from early seats", "steal the blinds more from the button"). It changes the bot, tries it on your computer, and submits it.
-4. **Read how it did.** Each version you submit plays a session: several six-seat tables at once, 10,000 hands, against the five beginner fish when you start in the **Beginner** division. Your agent gives you the session's page; it shows how your bot did against each opponent.
+4. **Read how it did.** Each version you submit plays a session: several six-seat tables at once, aiming for 10,000 hands, against the five beginner fish when you start in the **Beginner** division. Your agent gives you the session's page; it shows how your bot did against each opponent.
 
 **What it costs:** a session costs 100 compute credits (900 for 100,000 hands). Your balance is topped up to 1,000 credits every day at midnight Pacific, free. You can't buy credits.
 

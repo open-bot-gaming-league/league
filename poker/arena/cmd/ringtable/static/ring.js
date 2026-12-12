@@ -9,7 +9,7 @@
    when the page falls asleep still plays out. */
 import { Motion, cardElement } from './cardmotion.js';
 import { exact, onGrid, stops } from './sizing.js';
-import { recordingOf, replaySource } from './replay.js';
+import { WAYS_CSS, landingOf, recordingOf, replaySource, waysHTML } from './replay.js';
 
 const $ = id => document.getElementById(id);
 const SEATS = 6;
@@ -41,6 +41,9 @@ const REPLAY = recordingOf(location);
 const replayed = REPLAY != null ? replaySource(REPLAY) : null;
 document.body.classList.toggle('replay', REPLAY != null);
 document.body.classList.toggle('framed', window.top !== window);
+// Framed by the landing page (?landing): the table fills the frame, with the ways into the league under the bottom seat.
+const LANDING = landingOf(location);
+document.body.classList.toggle('landing', LANDING);
 async function call(method, path, body) {
   if (replayed) return replayed(method, path, body);
   const r = await fetch(path, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
@@ -81,16 +84,34 @@ function layout() {
   G.docked = docked();
   const spots = G.w < G.h ? TALL : G.docked ? DOCKED : WIDE;
   G.seat = spots.map(([x, y]) => ({ x: x * G.w, y: y * G.h }));
+  if (LANDING) landingSeats();
   G.c = { x: CENTER[0] * G.w, y: CENTER[1] * G.h };
   G.cw = Math.max(26, Math.min(G.w * (G.w >= G.h ? 0.052 : 0.088), G.h * 0.105)); G.ch = G.cw * 1.4;
   const toward = (p, f) => ({ x: p.x + (G.c.x - p.x) * f, y: p.y + (G.c.y - p.y) * f });
   G.hole = G.seat.map(p => toward(p, G.w >= G.h ? .36 : .46));   // on a tall table, clear of the seat plates
   G.bet = G.seat.map(p => toward(p, .55));
   G.btn = G.seat.map(p => { const q = toward(p, .42); return { x: q.x + G.cw * .9, y: q.y }; });
+  if (LANDING) {   // a short frame: the bottom seat's cards just above its plate, its bet above them
+    G.hole[0].y = Math.min(G.hole[0].y, G.top0 - G.ch * .41 - 4);
+    G.bet[0].y = Math.min(G.bet[0].y, G.hole[0].y - G.ch * .41 - 16);
+    G.btn[0].y = Math.min(G.btn[0].y, G.hole[0].y);
+  }
   G.deck = { x: G.c.x, y: G.c.y - G.ch * 1.25 };
   G.pot = { x: G.c.x, y: G.c.y + G.ch * .95 };
   G.seat.forEach((p, i) => { plates[i].el.style.left = p.x + 'px'; plates[i].el.style.top = p.y + 'px'; });
   placeButton();
+}
+// On the landing page the bottom seat sits just above the ways (#ways), and every plate stays whole inside a
+// table that may be shorter than the page's own (the frame's height is the landing page's budget).
+function landingSeats() {
+  const ph = plates[0].el.offsetHeight || 56, pw = plates[0].el.offsetWidth || 150, ways = $('ways').offsetHeight;
+  G.seat[0].y = G.h - 10 - ways - 8 - ph / 2;
+  G.top0 = G.seat[0].y - ph / 2;   // the bottom plate's top: its cards and bet stay above it (layout)
+  G.seat.forEach((p, i) => {   // each plate by its own size (names differ); a plate resizing lays the table out again
+    const w = plates[i].el.offsetWidth || pw, h = plates[i].el.offsetHeight || ph;
+    p.x = Math.min(Math.max(p.x, w / 2 + 4), G.w - w / 2 - 4);
+    p.y = Math.min(Math.max(p.y, h / 2 + 4), G.seat[0].y);
+  });
 }
 function slot(sp) {
   switch (sp.zone) {
@@ -752,10 +773,24 @@ async function open(play) {
 let M;
 async function boot() {
   buildSeats();
+  if (LANDING) {
+    const css = document.createElement('link');
+    css.rel = 'stylesheet'; css.href = WAYS_CSS;
+    document.head.appendChild(css);
+    const ways = document.createElement('nav');
+    ways.id = 'ways'; ways.setAttribute('aria-label', 'Ways into the league');
+    ways.innerHTML = waysHTML();
+    $('table').appendChild(ways);
+    css.onload = () => { layout(); M.snapAll(); };   // the ways' height is the stylesheet's
+  }
   M = new Motion($('table'), slot);
   M.rm = matchMedia('(prefers-reduced-motion: reduce)').matches;
   layout();
-  new ResizeObserver(() => { layout(); M.snapAll(); }).observe($('table'));
+  // The table's own resize snaps every sprite to its slot. A plate that resizes in play (its name and stack set its
+  // width) only moves the slots: sprites in flight spring to them, since Motion.step reads each slot every frame.
+  const ro = new ResizeObserver(entries => { layout(); if (entries.some(e => e.target === $('table'))) M.snapAll(); });
+  ro.observe($('table'));
+  if (LANDING) plates.forEach(p => ro.observe(p.el));
   M.start();
   M.onIdle = idle;
   info = await call('GET', 'api/info');

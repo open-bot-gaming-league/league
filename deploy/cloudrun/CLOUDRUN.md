@@ -555,6 +555,9 @@ a client that cannot reach GitHub still learns to play:
   Service as HTML pages (`text/html`), rendered from `docs/PRIVACY.md` and
   `docs/TERMS.md` by `mcp/markdown_lite.py`. These are the URLs for the
   sign-in providers' consent screens.
+- `GET /docs/readme`, `/docs/coding-agent` and `/docs/sdk`: the docs a
+  person reads, as HTML pages rendered the same way, each opening with
+  this server's address for the document, to give to their AI.
 - MCP tool `docs(name)` with name `readme`, `agents`, `ways-to-play`,
   `privacy`, `terms` or `rules`; the server instructions tell the agent to call `docs('agents')`
   first.

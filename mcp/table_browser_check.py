@@ -515,7 +515,7 @@ def main():
                     page.wait_for_selector("#actions button[data-key=F]:not([disabled])", timeout=10000)
                     moves = []
                     page.on("request", lambda r: moves.append(r.url) if r.method == "POST" and r.url.endswith("/api/act") else None)
-                    assert press_on_header(page) == "Your bots", "the header link did not keep the focus"
+                    assert press_on_header(page) == "Docs", "the header link did not keep the focus"
                     page.wait_for_timeout(500)
                     assert not moves, ("a key on the header sent a move", moves)
                     before = check_score(page)[0]
@@ -755,7 +755,9 @@ def main():
                     fresh.set_viewport_size({"width": 390, "height": 844})
                     settle(fresh)
                     assert within_viewport(fresh, "#league-signout, header.league-header nav a:not(.lg-wide)"), "the league's header is off the phone's screen"
-                    assert fresh.locator("header.league-header nav a.lg-wide").is_hidden(), "Your bots is in a phone's nav"
+                    wide = fresh.locator("header.league-header nav a.lg-wide")
+                    assert wide.count() == 1 and wide.nth(0).is_hidden(), "Your bots is in a phone's nav"
+                    assert fresh.locator("header.league-header nav a", has_text="Docs").is_visible(), "Docs is not in a phone's nav"
                     assert not overlaps(fresh, "header.league-header", "#felt"), "the league's header covers the felt on a phone"
                     shot(fresh, "header-390")
                     fresh.set_viewport_size({"width": 1280, "height": 800})

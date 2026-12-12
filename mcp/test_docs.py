@@ -264,7 +264,7 @@ def test_landing_page_names_this_servers_connector():
     # The note names the connector itself: nothing above it on this page does (the steps come after).
     note = page[page.index("Docs describe production"):]
     assert note.startswith("Docs describe production; this server's connector is <code>https://staging.example/mcp</code>")
-    assert "above" not in note[:200] and page.index("Docs describe production") < page.index("Where are you starting from?")
+    assert "above" not in note[:200] and page.index("Docs describe production") < page.index("How do you want to play?")
     plain = server_module.landing_html(False, cfg.resource_url)  # the plain page: its URL is in the line above
     assert "Docs describe production; use the connector URL above" in plain
     prod = server_module.landing_html(True, server_module.CONNECTOR_URL)
@@ -287,26 +287,81 @@ def test_every_page_and_doc_names_the_connector_path_claude_shows():
             text = " ".join(f.read().split())
         assert "Settings > Connectors" not in text and "Settings &gt; Connectors" not in text, path
 
-def test_the_leagues_landing_page_is_a_recorded_table_and_three_ways_in():
+def test_the_leagues_landing_page_is_a_recorded_table_what_it_is_the_news_and_three_ways_in():
     """Where the league serves its shell: the recorded house bots' table to
-    watch (league_header.REPLAY_PATH, played back with no server), then three
-    ways in by how the visitor uses AI, each to a page that exists."""
+    watch (league_header.REPLAY_PATH, played back with no server, the ways in
+    under its bottom seat), what the league is beside the latest news, then
+    the same three ways in as cards, each to a page that exists."""
     page = server_module.landing_html(True, server_module.CONNECTOR_URL)
-    assert '<iframe src="/table/replay/?replay=/table/site/fish-table.json"' in page
-    assert "<h1>Build a poker bot with AI. Compete online for free.</h1>" in page
-    routes = re.findall(r'<li><a href="([^"]+)"><b>', page)
-    assert routes == ["/table/ring/", "/docs/README.md", "/docs/SDK.md"], routes
-    for doc in ("README.md", "SDK.md", "AGENTS.md"):
-        assert f'href="/docs/{doc}"' in page and os.path.isfile(FILES[f"/docs/{doc}"]), doc
+    assert '<iframe src="/table/replay/?replay=/table/site/fish-table.json&landing"' in page
+    # The headline above the table; the blurb's bold first line under it.
+    assert server_module.HEADLINE == "Build a poker bot with AI. Compete online for free."
+    assert f'<h1 class="hero">{server_module.HEADLINE}</h1>' in page and page.count("<h1") == 1
+    assert page.index("<h1") < page.index("<iframe") < page.index('<p class="lead"><b>A gaming league for you and AI</b></p>')
+    # The blurb as ruled, bold as marked.
+    for line in ("<p>Play with our AI, your AI, or bots you build with AI.</p>",
+                 "<p>Play no-limit hold'em against other players' bots. Run thousands of hands. Revise your strategy.</p>",
+                 f'<p><b>Free. Play money only. <a href="{server_module.GITHUB_URL}">Source on GitHub</a>.</b></p>'):
+        assert line in page, line
+    assert page.index('class="lead"') < page.index('<aside class="news"') < page.index("How do you want to play?")
+    news = re.findall(r'<li><a href="/news">([^<]+)</a><span class="date">([^<]+)</span></li>', page)
+    assert news == [(t, d) for d, t in server_module.latest_news()] and len(news) == server_module.NEWS_ON_LANDING, news
+    assert news[0] == ("Sessions, divisions and a new home page", "December 12, 2026")
+    # The ways in: one card each, with its icon, no number; the recorded table's buttons go to the same pages.
+    cards = re.findall(r'<li><a class="way-title" href="([^"]+)"><span class="way-icon way-([a-z]+)"', page)
+    assert cards == [("/table/ring/", "ace"), ("/docs/readme", "chat"), ("/docs/sdk", "code")], cards
+    assert "<ol" not in page and "counter" not in page and "Where are you starting from?" not in page
+    with open(os.path.join(REPO, "poker", "arena", "cmd", "ringtable", "static", "replay.js"), encoding="utf-8") as f:
+        replay = f.read()
+    assert re.findall(r"\{ href: '([^']+)', icon: '([a-z]+)'", replay) == cards
+    for icon, markup in server_module.WAY_ICONS.items():
+        assert f"{icon}: '{markup}'" in replay, icon  # one markup for both, drawn by ways.css
+    assert f'href="{server_module.DOC_PAGES["coding-agent"][0]}"' in page and 'href="/docs/AGENTS.md"' in page
     # The chat route's steps are Claude's; the coding route's hands are a session's target, not a promise.
     assert "These steps are for claude.ai; other chat apps aren't tested yet." in page
     assert "a 10,000-hand session" in page and "play 10,000 hands" not in page
     # The connector as Claude's settings name it today.
     assert "Customize &gt; Connectors &gt; + Add &gt; Add custom connector" in page and "Settings &gt;" not in page
-    for gone in ("[COPY", "Facts:", "ranked", "Ox", "Turtle", "heads-up", "delet", "track"):
+    for gone in ("[COPY", "Facts:", "ranked", "Ox", "Turtle", "heads-up", "delet", "track", "open source", "Open Source",
+                 "sign in with GitHub or Google. <", "class=\"under\""):
         assert gone not in page, gone
     plain = server_module.landing_html(False)  # the connector alone: no league to watch or sign in to
     assert "/table/" not in plain and "No signup." in plain
+
+
+@pytest.mark.parametrize("name", list(server_module.DOC_PAGES))
+def test_the_docs_a_person_reads_are_pages_opening_with_the_address_to_give_their_ai(base, name):
+    """README, CODING-AGENT and SDK as web pages in the shell (the raw
+    markdown stays at /docs/<FILE>.md for agents): each opens, under its
+    title, with this server's address for the doc, never prod's from
+    another server; links to a doc that is a page go to the page."""
+    path, who = server_module.DOC_PAGES[name]
+    filename = server_module.DOC_FILES[name][0]
+    status, ctype, body = _get(base + path)
+    page = body.decode()
+    assert status == 200 and ctype.startswith("text/html"), (status, ctype)
+    lead = page[page.index("</h1>"):page.index("</h1>") + 400]
+    assert lead.startswith(f'</h1>\n<p class="ai-first"><b>The easy way: point {who} at this page.</b> Give it <code>{base}/docs/{filename}</code>'), lead
+    assert "truemirrorgames.com/docs/" + filename not in lead and f"<code>{base}/docs/</code>" in lead
+    assert f'href="/docs/{filename}">markdown</a>' in page
+    # Without sign-in (this server) the plain page; where the league serves its shell, in it, its nav at Docs.
+    assert "league.js" not in page and 'data-here="docs"' in server_module.doc_page_html(name, base, True)
+    raw_status, raw_ctype, raw = _get(base + "/docs/" + filename)
+    with open(server_module.DOC_FILES[name][1], "rb") as f:
+        assert raw_status == 200 and raw_ctype.startswith("text/markdown") and raw == f.read()
+    assert 'href="https://obgl.truemirrorgames.com/docs/SDK.md"' not in page and 'href="https://obgl.truemirrorgames.com/docs/CODING-AGENT.md"' not in page
+    if name != "sdk":
+        assert 'href="/docs/sdk"' in page
+
+
+def test_a_docs_link_goes_to_its_page_where_there_is_one():
+    assert server_module.page_href("https://obgl.truemirrorgames.com/docs/SDK.md") == "/docs/sdk"
+    assert server_module.page_href("/docs/README.md") == "/docs/readme"
+    assert server_module.page_href("https://obgl.truemirrorgames.com/docs/NEWS.md") == "/news"
+    assert server_module.page_href("https://obgl.truemirrorgames.com/docs/PRIVACY.md") == "/docs/privacy"
+    for kept in ("https://obgl.truemirrorgames.com/docs/AGENTS.md", "https://example.com/docs/SDK.md",
+                 "https://obgl.truemirrorgames.com/table/bots/"):
+        assert server_module.page_href(kept) == kept
 
 
 def test_llms_txt_indexes_every_doc_and_each_link_resolves(base):

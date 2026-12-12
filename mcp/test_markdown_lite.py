@@ -12,6 +12,9 @@ import pytest
 from markdown_lite import render_markdown
 
 
+DOCS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+
+
 def test_headings_paragraphs_and_the_title():
     title, body = render_markdown("# The *Title*\n\n## 1. Part\n\nOne\ntwo.\n\nThree.")
     assert title == "The Title"
@@ -40,7 +43,42 @@ def test_markup_in_text_cannot_inject_html():
     assert "<script>" not in body and "<a " not in body
 
 
-@pytest.mark.parametrize("text", ["1. one", "> quote", "```\ncode\n```", "| a | b |", "- a\n  - nested", "# h\ntext"])
+@pytest.mark.parametrize("text", ["| a | b |", "# h\ntext", "- a\n# h", "1. a\nb", "```\nnever closed", "\tcode", "  stray"])
 def test_unsupported_markdown_is_refused_not_misrendered(text):
     with pytest.raises(ValueError):
         render_markdown(text)
+
+
+def test_numbered_list_with_nested_bullets_a_quote_and_code():
+    _, body = render_markdown("1. **One:** x\n   - a\n   - b\n2. Two:\n\n   > said\n   > here\n\n       go run .\n\n   After.")
+    assert body == ("<ol>\n<li><p><strong>One:</strong> x</p>\n<ul>\n<li>a</li>\n<li>b</li>\n</ul></li>\n"
+                    "<li><p>Two:</p>\n<blockquote>\n<p>said here</p>\n</blockquote>\n<pre><code>go run .</code></pre>\n<p>After.</p></li>\n</ol>")
+
+
+def test_a_tight_list_keeps_its_items_bare():
+    _, body = render_markdown("1. one\n2. two")
+    assert body == "<ol>\n<li>one</li>\n<li>two</li>\n</ol>"
+
+
+def test_code_blocks_fenced_or_indented_are_text():
+    _, body = render_markdown("Run:\n\n```yaml\n  - a: <b> **x**\n```\n\n    $ echo *y*\n\nDone.")
+    assert body == ("<p>Run:</p>\n<pre><code>  - a: &lt;b&gt; **x**</code></pre>\n<pre><code>$ echo *y*</code></pre>\n<p>Done.</p>")
+
+
+def test_bare_addresses_are_links_without_their_trailing_punctuation():
+    _, body = render_markdown("See https://e.com/a/ (or https://e.com/b). Not `https://e.com/c`.")
+    assert '<a href="https://e.com/a/">https://e.com/a/</a> (or <a href="https://e.com/b">https://e.com/b</a>).' in body
+    assert "<code>https://e.com/c</code>" in body
+
+
+def test_links_can_be_mapped():
+    to = {"https://e.com/docs/SDK.md": "/docs/sdk"}
+    _, body = render_markdown("[SDK](https://e.com/docs/SDK.md) and https://e.com/docs/SDK.md", lambda h: to.get(h, h))
+    assert body == '<p><a href="/docs/sdk">SDK</a> and <a href="/docs/sdk">https://e.com/docs/SDK.md</a></p>'
+
+
+@pytest.mark.parametrize("name", ["README.md", "docs/CODING-AGENT.md", "docs/SDK.md", "docs/PRIVACY.md", "docs/TERMS.md", "docs/NEWS.md"])
+def test_every_document_shown_as_a_page_renders(name):
+    with open(os.path.join(DOCS, name), encoding="utf-8") as f:
+        title, body = render_markdown(f.read())
+    assert title and body.startswith("<h1>")
