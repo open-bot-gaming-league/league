@@ -241,7 +241,11 @@ It prints what the sandbox saw of your bot: faults, decisions played for
 it (illegal moves, errors), fuel, memory, output, and its result at the
 table. It exits 1 if your bot stopped or any decision was played for it:
 fix that first. Its result is one table: far too few hands to tell
-whether a change helped. Piranha's and Sturgeon's data are separate
+whether a change helped. `-hands` is an upper bound: the table also stops
+after 60 s of play (`-clock`), and try prints which stopped it. On a slow
+or busy computer it plays fewer hands, so the same seed can give a
+different result; `-clock 0` turns the clock off and plays every hand.
+Piranha's and Sturgeon's data are separate
 files; without them (`-fish-data`, a folder holding `piranha/` and
 `sturgeon/`) they are left out and their chairs drawn from the other
 fish. `poker/arena` builds with cgo

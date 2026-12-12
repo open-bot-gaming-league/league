@@ -10,6 +10,12 @@
 //	GOTOOLCHAIN=go1.27.3 go run ./cmd/try mybot.wasm
 //	GOTOOLCHAIN=go1.27.3 go run ./cmd/try mybot.wasm -hands 2000 -seed 7 -data ./mydata -fish-data ./fishdata
 //
+// The table stops at -hands or after -clock of play (60 s if not given),
+// whichever comes first, and says which. The clock makes the number of
+// hands depend on the machine's speed, so the same seed can play fewer
+// hands, and a different result, on a busy machine; -clock 0 turns it off
+// and plays every hand asked for.
+//
 // Piranha's and Sturgeon's data are a download: -fish-data is a folder
 // holding piranha/ and sturgeon/ with their files. A fish that does not
 // start (its data missing, say) is left out, and its chairs drawn from
@@ -42,6 +48,7 @@ import (
 	"time"
 
 	"github.com/open-bot-gaming-league/league/poker/arena"
+	"github.com/open-bot-gaming-league/league/poker/arena/session"
 	"github.com/open-bot-gaming-league/league/poker/engine/sdk"
 	"github.com/open-bot-gaming-league/league/poker/engine/sdk/bots"
 )
@@ -64,6 +71,7 @@ func run(args []string, w io.Writer) error {
 	seed := fs.Uint64("seed", 1, "seed: the same seed plays the same cards and the same random choices")
 	data := fs.String("data", "", "the bot's data directory, mounted read-only at /data")
 	fishData := fs.String("fish-data", "", "a folder holding the beginner fish's data: piranha/ and sturgeon/")
+	clock := fs.Duration("clock", session.TableSeconds*time.Second, "the six-seat table stops after this much play (whole seconds with a unit: 60s, 2m), if -hands haven't all been played; 0: no clock, every hand is played")
 	// The file may come before the flags or after them.
 	var path string
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
@@ -75,7 +83,7 @@ func run(args []string, w io.Writer) error {
 	if path == "" && fs.NArg() == 1 {
 		path = fs.Arg(0)
 	} else if path == "" || fs.NArg() > 0 {
-		return errors.New("usage: try bot.wasm [-hands n] [-seed n] [-data dir] [-fish-data dir] | try bot.wasm -seats 2 [-vs ids] [-hands n] [-seed n] [-data dir]")
+		return errors.New("usage: try bot.wasm [-hands n] [-clock 60s] [-seed n] [-data dir] [-fish-data dir] | try bot.wasm -seats 2 [-vs ids] [-hands n] [-seed n] [-data dir]")
 	}
 	given := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
@@ -84,11 +92,15 @@ func run(args []string, w io.Writer) error {
 		return errors.New("-vs is for heads-up matches: give -seats 2 with it")
 	case *seats == 2 && given["fish-data"]:
 		return errors.New("-fish-data is for the six-seat table: drop -seats 2")
+	case *seats == 2 && given["clock"]:
+		return errors.New("-clock is for the six-seat table: drop -seats 2")
+	case *seats == 6 && (*clock < 0 || *clock%time.Second != 0):
+		return fmt.Errorf("-clock %v: whole seconds, or 0 for no clock", *clock)
 	case *seats == 6:
 		if !given["hands"] {
 			*hands = 1_000
 		}
-		return ring(w, path, *data, *fishData, *hands, *seed)
+		return ring(w, path, *data, *fishData, *hands, int(*clock/time.Second), *seed)
 	case *seats != 2:
 		return fmt.Errorf("-seats %d: 6 or 2", *seats)
 	case !given["hands"]:

@@ -34,7 +34,7 @@ const you = "You"
 
 // ring plays the bot in path (its data in data, "" for none) as a
 // session plays it: the challenger at a six-seat table of up to hands
-// hands, under a ring seat's limits and the session's minute of play,
+// hands or seconds of play (0: no clock), under a ring seat's limits,
 // the beginner fish in the other five chairs (session.NewPlan and
 // session.Run, the code a league session runs). A fish that does not
 // start here (Piranha's and Sturgeon's data are a download) is left out,
@@ -42,7 +42,10 @@ const you = "You"
 // all five, each sits once. It prints what the sandbox saw of
 // the bot, and refuses it, with an error, if it stopped (a fault) or any
 // of its decisions was played for it (an illegal move or an error).
-func ring(w io.Writer, path, data, fishData string, hands int, seed uint64) error {
+// tryClock is the table's clock: nil, the wall clock; a test's otherwise.
+var tryClock session.Clock
+
+func ring(w io.Writer, path, data, fishData string, hands, seconds int, seed uint64) error {
 	if hands < 1 {
 		return fmt.Errorf("-hands %d", hands)
 	}
@@ -81,7 +84,7 @@ func ring(w io.Writer, path, data, fishData string, hands int, seed uint64) erro
 	if err != nil {
 		return err
 	}
-	p.HandCap = hands
+	p.HandCap, p.Seconds = hands, seconds
 	var names []string
 	for _, e := range p.Table[0].Seats {
 		if e < 0 {
@@ -91,12 +94,16 @@ func ring(w io.Writer, path, data, fishData string, hands int, seed uint64) erro
 		}
 	}
 	l := session.Limits().Filled()
-	fmt.Fprintf(w, "%s (sha256 %.12s), a six-seat table of up to %d hands (or %d s of play), seed %d\n", path, mine.Module, hands, p.Seconds, seed)
+	clock := "no clock"
+	if seconds > 0 {
+		clock = fmt.Sprintf("or %d s of play", seconds)
+	}
+	fmt.Fprintf(w, "%s (sha256 %.12s), a six-seat table of up to %d hands (%s), seed %d\n", path, mine.Module, hands, clock, seed)
 	fmt.Fprintf(w, "chairs: %s\n", strings.Join(names, ", "))
 	fmt.Fprintf(w, "limits: %d MiB memory; %.3g fuel a decision, banked, at most %.3g in one; %v a decision; load %.3g fuel, %v\n\n",
 		l.MemoryBytes>>20, float64(l.FuelPerDecision), float64(l.DecisionFuel), l.DecisionTimeout, float64(l.StartFuel), l.StartTimeout)
 	seat := func(_ int, e session.Entrant) (sdk.Bot, error) { return mods[e.Name].Start() }
-	recs, err := session.Run(context.Background(), p, session.Options{Seat: seat, Sink: discard{}})
+	recs, err := session.Run(context.Background(), p, session.Options{Seat: seat, Sink: discard{}, Clock: tryClock})
 	if err != nil {
 		return err
 	}
@@ -106,6 +113,9 @@ func ring(w io.Writer, path, data, fishData string, hands int, seed uint64) erro
 		return err
 	}
 	fmt.Fprintf(w, "%d hands (stopped: %s), %+.1f ± %.1f bb/100\n", rec.Hands, rec.Stop, res.BB100, res.SE)
+	if rec.Stop == session.StopClock {
+		fmt.Fprintf(w, "  the clock stopped the table before -hands %d: the hands played depend on this machine's speed, so a rerun can differ; -clock 0 plays them all\n", hands)
+	}
 	var me *session.EntryRecord
 	for i, e := range rec.Entries {
 		if e.Challenger {

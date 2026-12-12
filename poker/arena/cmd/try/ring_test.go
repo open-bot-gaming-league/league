@@ -6,7 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/open-bot-gaming-league/league/poker/arena"
 	"github.com/open-bot-gaming-league/league/poker/arena/session"
@@ -122,6 +124,53 @@ func TestTryRingLeavesOutFishThatDoNotStart(t *testing.T) {
 	}
 }
 
+// ticking is a table clock that moves a second each time it is read.
+type ticking struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *ticking) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.t = c.t.Add(time.Second)
+	return c.t
+}
+
+// The table stops at -hands or after -clock of play, 60 s if not given, and
+// says which; -clock 0 plays every hand.
+func TestTryClock(t *testing.T) {
+	dir := ringBuilt(t, "../../guests/dove", "../../guests/shark")
+	in := func(n string) string { return filepath.Join(dir, n+".wasm") }
+	withFish(t, []fish{{"Dove", in("dove"), ""}})
+	tryClock = &ticking{t: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
+	t.Cleanup(func() { tryClock = nil })
+	var out bytes.Buffer
+	for _, c := range []struct {
+		args       []string
+		want       []string
+		clockStops bool
+	}{
+		{[]string{"-hands", "500"}, []string{"up to 500 hands (or 60 s of play)"}, true},
+		{[]string{"-hands", "500", "-clock", "5s"}, []string{"up to 500 hands (or 5 s of play)"}, true},
+		{[]string{"-hands", "500", "-clock", "0"}, []string{"up to 500 hands (no clock)", "500 hands (stopped: cap)"}, false},
+	} {
+		out.Reset()
+		if err := run(append([]string{in("shark")}, c.args...), &out); err != nil {
+			t.Fatalf("%v: %v\n%s", c.args, err, out.String())
+		}
+		s := out.String()
+		for _, w := range c.want {
+			if !strings.Contains(s, w) {
+				t.Errorf("%v: no %q in\n%s", c.args, w, s)
+			}
+		}
+		if got := strings.Contains(s, "(stopped: clock)") && strings.Contains(s, "-clock 0 plays them all"); got != c.clockStops {
+			t.Errorf("%v: stopped by the clock, with its note: %v, want %v\n%s", c.args, got, c.clockStops, s)
+		}
+	}
+}
+
 // chairsOf is the chairs try printed, "a, b, ...".
 func chairsOf(s string) string {
 	i := strings.Index(s, "chairs: ")
@@ -145,6 +194,9 @@ func TestTryFlags(t *testing.T) {
 		{[]string{"bot.wasm", "-seats", "2", "-fish-data", "x"}, "-fish-data is for the six-seat table"},
 		{[]string{"bot.wasm", "-seats", "3"}, "-seats 3: 6 or 2"},
 		{[]string{"bot.wasm", "-hands", "0"}, "-hands 0"},
+		{[]string{"bot.wasm", "-clock", "-1s"}, "-clock -1s: whole seconds"},
+		{[]string{"bot.wasm", "-clock", "1500ms"}, "-clock 1.5s: whole seconds"},
+		{[]string{"bot.wasm", "-seats", "2", "-clock", "5s"}, "-clock is for the six-seat table"},
 	} {
 		if err := run(c.args, &out); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%v: error %v, want %q", c.args, err, c.want)

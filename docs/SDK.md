@@ -70,6 +70,7 @@ The league's game is **six-seat no-limit hold'em**: blinds 50/100 chips, 200 big
        cd ../arena && GOTOOLCHAIN=go1.27.3 go run ./cmd/try ../engine/mybot.wasm -hands 2000
 
    `try` exits 1 if the bot stopped or any of its decisions was played for it: fix that first. Its result is one table: far too few hands to tell whether a change helped.
+   `-hands` is an upper bound: the table also stops after 60 s of play (`-clock`), and `try` prints which stopped it. On a slow or busy computer it plays fewer hands, so the same seed can give a different result; `-clock 0` turns the clock off and plays every hand.
    Piranha and Sturgeon need data files the league publishes separately (see `sdk/bots/piranha/README.md`). Without them, `try` leaves those two out and fills their chairs from the other three fish. With them, pass `-fish-data DIR`, a folder holding `piranha/` and `sturgeon/`.
 6. **Submit it: one command.** From `poker/engine`:
 
