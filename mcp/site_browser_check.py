@@ -309,6 +309,59 @@ def main():
             finally:
                 page.unroute(one, waves)
 
+        @step("DEFENSE: a defending coach's row is marked Defense with its versions vs the challenger; its page is titled from its seat, with a seat picker that asks the boards for that seat")
+        def _():
+            lst, one, stats = "**/table/sessions/api/list", "**/table/sessions/api/s/alices", "**/table/sessions/api/s/alices/stats*"
+            asked = []
+
+            def as_list(route):
+                body = route.fetch().json()
+                body["sessions"][0].update(defense=True, seats=["Badger", "Cheetah"])
+                route.fulfill(json=body)
+
+            seen = []
+
+            def as_one(route):
+                body = route.fetch().json()
+                seen.append(body)
+                body.update(defense=True, seats=["Badger", "Cheetah"])
+                body["row"].update(defense=True, seats=["Badger", "Cheetah"])
+                route.fulfill(json=body)
+
+            def as_stats(route):  # Alice's own boards stand in for a seat's: the page only needs boards back
+                asked.append(route.request.url)
+                route.fulfill(response=route.fetch(url=route.request.url.split("?")[0]))
+
+            page.route(lst, as_list)
+            page.route(one, as_one)
+            page.route(stats, as_stats)
+            try:
+                page.goto(base + "/table/sessions/")
+                page.wait_for_selector("#content tr.row", timeout=10000)
+                cell = page.locator("#content tr.row td").nth(2).inner_text()
+                assert cell == "Defense Badger, Cheetah vs Jaguar", cell
+                page.goto(base + "/table/sessions/alices")
+                page.wait_for_selector("#content .summary", timeout=10000)
+                assert page.locator("#content h1").inner_text().startswith("Defense Badger against Jaguar"), page.locator("#content h1").inner_text()
+                assert asked and asked[-1].endswith("/stats"), asked
+                page.click('#content a[href="?seat=Cheetah"]')
+                try:
+                    page.wait_for_selector("#content h1:has-text('Defense Cheetah against Jaguar')", timeout=10000)
+                except Exception as e:
+                    raise AssertionError(f"after the seat picker: {page.url} {page.locator('#content').inner_text()[:300]!r}") from e
+                assert asked[-1].endswith("/stats?seat=Cheetah"), asked
+                assert page.locator("#content .sub b").inner_text() == "Cheetah"
+                # The Tables board counts the seat's version, not the challenger: its header says whose net, table 0's cell is Cheetah's there.
+                tables = page.locator('#content [data-scroll="tables"]')
+                assert "Cheetah\u2019s net bb" in tables.locator("thead").inner_text(), tables.locator("thead").inner_text()
+                want = sum(e["net"] for e in seen[-1]["session"]["tables"][0]["entries"] if e["name"] == "Cheetah") / 100
+                got = tables.locator("tbody tr").first.locator("td").nth(2).inner_text()
+                assert got.replace("\u2212", "-").lstrip("+") == f"{want:.1f}", (got, want)
+            finally:
+                page.unroute(lst, as_list)
+                page.unroute(one, as_one)
+                page.unroute(stats, as_stats)
+
         @step("STOPWORDS: a session played in waves says what its scheduler stopped it for, in words, and names only its tables' other reasons")
         def _():
             one = "**/table/sessions/api/s/alices"

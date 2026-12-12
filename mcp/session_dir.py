@@ -53,7 +53,7 @@ class SessionDir:
         self.root = Path(root)
         self.clock = clock
         self._lock = threading.Lock()
-        self._cache: dict[str, _Kept] = {}
+        self._cache: dict[tuple[str, str | None], _Kept] = {}
 
     def _dir(self, session_id: str) -> Path | None:
         if not _ID.match(session_id):
@@ -95,11 +95,12 @@ class SessionDir:
 
     def owned(self, account: str) -> tuple[list[str], dict[str, float]]:
         """The account's sessions' ids, the newest first: those whose plan
-        names it as owner; and when each started (its plan written)."""
+        names it as owner or seats its versions (seats); and when each
+        started (its plan written)."""
         out, at = [], {}
         for i in self.ids():
             s = self.session(i)
-            if s is not None and s["plan"].get("owner") == account:
+            if s is not None and seats(s, account):
                 out.append(i)
                 at[i] = (self.root / i / "plan.json").stat().st_mtime
         return out, at
@@ -136,27 +137,28 @@ class SessionDir:
 
         return chunks()
 
-    def stats(self, session_id: str, points: int = 120) -> dict | None:
-        """The after-action boards (Boards), from the hand logs. A session's
-        boards are kept between reads, and each read adds only the lines
-        appended since (the logs only grow); a log that shrank or was
-        replaced is read again from the start."""
+    def stats(self, session_id: str, points: int = 120, focus: str | None = None) -> dict | None:
+        """The after-action boards (Boards), from the hand logs, from the
+        challenger's seat or focus's (a defender's name in the plan). A
+        session's boards are kept between reads, and each read adds only
+        the lines appended since (the logs only grow); a log that shrank or
+        was replaced is read again from the start."""
         d = self._dir(session_id)
         if d is None:
             return None
         with self._lock:
-            kept = self._cache.get(session_id)
+            kept = self._cache.get((session_id, focus))
             if kept is None or kept.dir != d:
-                kept = self._cache[session_id] = _Kept(d)
+                kept = self._cache[(session_id, focus)] = _Kept(d, focus)
             return kept.read(self.session(session_id)["tables"], points)
 
 
 class _Kept:
     """One session's boards and how far into each hand log they have read."""
 
-    def __init__(self, d: Path) -> None:
-        self.dir = d
-        self.boards = Boards([])
+    def __init__(self, d: Path, focus: str | None = None) -> None:
+        self.dir, self.focus = d, focus
+        self.boards = Boards([], focus)
         self.at: dict[str, tuple[int, int]] = {}  # log name: (inode, bytes read)
         self.out: tuple[tuple, dict] | None = None
 
@@ -164,7 +166,7 @@ class _Kept:
         logs = sorted((self.dir / "hands").glob("*.jsonl"))
         stats = {f.name: f.stat() for f in logs}
         if any(n not in stats or stats[n].st_ino != ino or stats[n].st_size < at for n, (ino, at) in self.at.items()):
-            self.boards, self.at, self.out = Boards([]), {}, None
+            self.boards, self.at, self.out = Boards([], self.focus), {}, None
         self.boards.records(records)
         for f in logs:
             if not self.boards.knows(int(f.stem)):
@@ -209,6 +211,37 @@ def summary_row(s: dict, boards: dict | None) -> dict:
             row.update(place=place(result["net_bb"], result["hands"], boards["opponents"]), players=1 + len(boards["opponents"]))
     elif hands:
         row["bb_per_100"] = net / BIG_BLIND / hands * 100
+    return row
+
+
+def seats(s: dict, account: str) -> list[str]:
+    """The names `account` has in session s: the challenger's if it owns
+    the session; else its versions defending there that have played (a
+    Lightweight session's league: each a coach's version with its account;
+    played = at least one hand in its tables' records); [] if neither, and
+    it has no part in it. A version drawn into the plan that has not sat,
+    or never sits, gives its coach nothing: games are visible to the
+    coaches whose bots played in them (docs/PRIVACY.md)."""
+    plan = s["plan"]
+    if plan.get("owner") == account:
+        return [plan["challenger"]["name"]]
+    played = {e["name"] for r in s["tables"] for e in r.get("entries", []) if e["to"] >= e["from"]}
+    return [e["name"] for e in plan.get("pool", []) if e.get("account") == account and e["name"] in played]
+
+
+def defense_row(s: dict, names: list[str]) -> dict:
+    """A defending coach's row of a session (summary_row's, without the
+    challenger's numbers): its versions' hands and net, from the table
+    records' entries named by them (no hand log read), marked defense.
+    A version drawn into the session that never sat has 0 hands."""
+    row = summary_row(s, None)
+    hands = net = 0
+    for r in s["tables"]:
+        for e in r.get("entries", []):
+            if e["name"] in names:  # one that never played a hand has to = from - 1 (record.go): 0 hands
+                hands, net = hands + e["to"] - e["from"] + 1, net + e["net"]
+    row.update(defense=True, seats=list(names), hands=hands, net_bb=_bb(net), place=None, players=None,
+               bb_per_100=net / BIG_BLIND / hands * 100 if hands else None, se_bb_per_100=None, opponents=[], chips=[])
     return row
 
 
@@ -343,10 +376,13 @@ class Boards:
 
     It knows a table's challenger from the table's records, given first and
     again as they change (a hand line names its seats' entries). A store
-    of sessions can feed it the same records and lines.
+    of sessions can feed it the same records and lines. With a focus (a
+    defender's name in the plan) the boards are from that bot's seat: it
+    is "the challenger" above, and the challenger is one of its opponents.
     """
 
-    def __init__(self, records: list[dict]) -> None:
+    def __init__(self, records: list[dict], focus: str | None = None) -> None:
+        self.focus = focus
         self.chal: dict[int, set[int]] = {}
         self.records(records)
         self.nets: dict[int, list[int]] = {}
@@ -358,7 +394,8 @@ class Boards:
 
     def records(self, records: list[dict]) -> None:
         for r in records:
-            self.chal[r["table"]] = {i for i, e in enumerate(r.get("entries", [])) if e.get("challenger")}
+            self.chal[r["table"]] = {i for i, e in enumerate(r.get("entries", []))
+                                     if (e.get("challenger") if self.focus is None else e["name"] == self.focus)}
 
     def knows(self, table: int) -> bool:
         return bool(self.chal.get(table))

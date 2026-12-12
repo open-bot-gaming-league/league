@@ -40,12 +40,27 @@ def _respell(b: bytes, sid: str, sha: str | None) -> bytes:
     return one(b) + b"\n"
 
 
-def directory(root: Path, sid: str, owner: str | None) -> Path:
-    """The fixture copied as session sid of owner (None: no owner)."""
+def directory(root: Path, sid: str, owner: str | None, defenders: dict[str, str] | None = None,
+              unseated: dict[str, str] | None = None, idle: dict[str, str] | None = None) -> Path:
+    """The fixture copied as session sid of owner (None: no owner); with
+    defenders ({pool name: account}), those pool bots are coaches' versions
+    (a Lightweight session's league); with unseated ({name: account}), more
+    coaches' versions in the plan's pool that no table seats; with idle,
+    ones seated at a table that played no hand there."""
     d = root / sid
     shutil.copytree(FIXTURE, d)
     plan = json.loads((d / "plan.json").read_text())
     plan["session"] = sid
+    for e in plan["pool"]:
+        if e["name"] in (defenders or {}):
+            e.update(account=defenders[e["name"]], version=1)
+    for name, account in (unseated or {}).items():
+        plan["pool"].append({**plan["pool"][0], "name": name, "account": account, "version": 1})
+    for name, account in (idle or {}).items():  # seated at table 0, where it played no hand (to = from - 1)
+        plan["pool"].append({**plan["pool"][0], "name": name, "account": account, "version": 1})
+        rec = json.loads((d / "tables" / "0.json").read_text())
+        rec["entries"].append({**rec["entries"][0], "name": name, "from": 41, "to": 40, "net": 0})
+        (d / "tables" / "0.json").write_text(json.dumps(rec, indent=2) + "\n")
     if owner is None:
         plan.pop("owner")
     else:
@@ -88,15 +103,16 @@ def queue(run, store, d: Path, queued_at: float = 1.0e9) -> None:
     plan = json.loads((d / "plan.json").read_bytes())
     sid, owner = plan["session"], plan.get("owner")
     sha = hashlib.sha256((d / "plan.json").read_bytes()).hexdigest()
-    keys = [("session-secrets", sid), ("sessions", sid)] + ([("account-sessions", owner)] if owner else [])
+    lists = ([owner] if owner else []) + sorted({e["account"] for e in plan["pool"] if e.get("account")})
+    keys = [("session-secrets", sid), ("sessions", sid)] + [("account-sessions", a) for a in lists]
 
     def change(got):
         out = {("session-secrets", sid): {"secret": SECRET, "plan_sha": sha, "owner": owner},
                ("sessions", sid): {"owner": owner, "state": "queued", "plan": plan, "plan_sha": sha,
                                    "queued_at": queued_at}}
-        if owner:
-            ids = (got[("account-sessions", owner)] or {}).get("ids", [])
-            out[("account-sessions", owner)] = {"ids": [sid, *ids]}
+        for a in lists:  # the owner's list, and each defending coach's
+            ids = (got[("account-sessions", a)] or {}).get("ids", [])
+            out[("account-sessions", a)] = {"ids": [sid, *ids]}
         return out
 
     run(store.transact(keys, change))
@@ -171,6 +187,30 @@ def test_a_done_sessions_boards_need_no_hand_logs(world):
         cloud.download("s-1")
 
 
+
+def test_a_done_sessions_boards_from_a_defenders_seat_say_when_the_hand_logs_are_gone(world):
+    """Boards from a defender's seat (focus) are read from the hand logs,
+    which go after 14 days: with them gone the boards say expired (and
+    partial); read while they are there, neither. Too many bytes is partial
+    only."""
+    store, blobs, d, cloud = world
+    file_all(asyncio.run, store, blobs, d)
+    st = cloud.stats("s-1", focus="Badger")
+    assert st["hands"] > 0 and "partial" not in st and "expired" not in st
+    blobs.objects.clear()  # 14 days on
+    cloud2 = CloudSessions(store, blobs)  # a fresh instance: nothing kept from the read before
+    st = cloud2.stats("s-1", focus="Badger")
+    assert st["partial"] is True and st["expired"] is True
+
+
+def test_boards_cut_at_the_ceiling_are_not_called_expired(world, monkeypatch):
+    store, blobs, d, cloud = world
+    file_all(asyncio.run, store, blobs, d, last=False, playing=True)
+    sizes = sorted(len(b) for b in blobs.objects.values())
+    monkeypatch.setattr(session_store, "LIVE_MAX_BYTES", sum(sizes[:3]))
+    st = cloud.stats("s-1")
+    assert st["partial"] is True and "expired" not in st
+
 def test_live_boards_are_the_directorys_and_read_each_chunk_once(world):
     store, blobs, d, cloud = world
     file_all(asyncio.run, store, blobs, d, last=False, playing=True)
@@ -218,7 +258,7 @@ def test_live_boards_are_kept_for_a_few_sessions(tmp_path, monkeypatch):
     for i in range(3):
         file_all(asyncio.run, store, blobs, directory(tmp_path, f"s-{i}", "github:1001"), last=False, playing=True)
         cloud.stats(f"s-{i}")
-    assert list(cloud._live) == ["s-1", "s-2"]
+    assert list(cloud._live) == [("s-1", None), ("s-2", None)]
 
 
 def test_a_new_run_rebuilds_the_live_boards(world):
@@ -388,7 +428,7 @@ def test_eviction_does_not_split_a_sessions_read_lock(monkeypatch):
     monkeypatch.setattr(session_store._Live, "read", read)
     cloud.stats("s-a")
     early.clear()  # that read was before any lock was held
-    cloud._reading["s-a"] = [HeldLock(), 0]  # as a first reader leaves it
+    cloud._reading[("s-a", None)] = [HeldLock(), 0]  # as a first reader leaves it
     with ThreadPoolExecutor(2) as pool:
         first = pool.submit(cloud.stats, "s-a")
         try:
@@ -413,7 +453,7 @@ def test_a_rows_boards_are_never_a_past_attempts(monkeypatch):
     monkeypatch.setattr(cloud, "_index", lambda sid: ix)
     kept = session_store._Live((1, 1))
     kept.out = ((), {"chips": {"total": [[1, 5.0]]}, "opponents": [{"name": "Old", "net": 0, "seat_hands": 1}]})
-    cloud._live["s-1"] = kept
+    cloud._live[("s-1", None)] = kept
     row = cloud.summary("s-1")
     assert row["opponents"] == ["Old"] and row["chips"] == [[1, 5.0]]  # the same run: its boards
     ix.update(attempt=2, started=7)

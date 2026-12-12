@@ -43,7 +43,7 @@ import anyio
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 
-from session_dir import SESSION_STOPS, STOPS, run_log, started_iso
+from session_dir import SESSION_STOPS, STOPS, defense_row, run_log, seats, started_iso
 from session_queue import QueueError
 from session_start import SessionStarter
 from session_store import Expired, SessionStore
@@ -83,14 +83,24 @@ class SessionWeb:
             return Response(b"", status_code=404)
         return FileResponse(STATIC / name, headers={"Cache-Control": "no-cache"})
 
-    def _mine(self, account: str, session_id: str) -> bool:
+    def _seats(self, account: str, session_id: str) -> list[str]:
+        """The account's names in the session (session_dir.seats): [] if it
+        has no part in it (neither its owner nor a coach whose version played there)."""
         s = self.dir.session(session_id)
-        return s is not None and s["plan"].get("owner") == account
+        return seats(s, account) if s is not None else []
 
     def _row(self, account: str, session_id: str) -> dict | None:
-        """The session's row in the list, if it is the account's: one read."""
+        """The session's row in the list, if the account has a part in it:
+        the owner's, or a defending coach's from its versions' seats
+        (defense_row). One read."""
         got = self.dir.read(session_id)
-        return got[1] if got is not None and got[0]["plan"].get("owner") == account else None
+        if got is None:
+            return None
+        s, row = got
+        if s["plan"].get("owner") == account:
+            return row
+        names = seats(s, account)
+        return defense_row(s, names) if names else None
 
     def list(self, account: str, request: Request) -> dict:
         """A page of the account's sessions, newest first: PAGE rows after
@@ -148,22 +158,34 @@ class SessionWeb:
 
     def one(self, account: str, request: Request) -> dict:
         sid = request.path_params["id"]
-        got = self.dir.read(sid)  # one read, the owner's check included: the page's lines and the list's agree
-        if got is None or got[0]["plan"].get("owner") != account:
+        got = self.dir.read(sid)  # one read, the part's check included: the page's lines and the list's agree
+        names = seats(got[0], account) if got is not None else []
+        if not names:
             raise ApiError(404, "no such session")
         s, row = got
-        s = {**s, "plan": public_plan(s["plan"], account)}
-        return {"session": s, "log": run_log(s), "row": row, "stops": {"tables": STOPS, "session": SESSION_STOPS}}
+        if s["plan"].get("owner") != account:
+            row = defense_row(s, names)
+        s = {**s, "plan": public_plan(s["plan"], account), "tables": public_tables(s, account)}
+        return {"session": s, "log": run_log(s), "row": row, "seats": names, "defense": bool(row.get("defense")),
+                "stops": {"tables": STOPS, "session": SESSION_STOPS}}
 
     def stats(self, account: str, request: Request) -> dict:
+        """The session's boards from one of the account's seats: ?seat=
+        names it (the first if none); a seat not the account's is no
+        session of its (404). The owner's are the challenger's boards; a
+        defending coach's are from its version's seat (Boards focus)."""
         sid = request.path_params["id"]
-        st = self.dir.stats(sid) if self._mine(account, sid) else None
+        names = self._seats(account, sid)
+        seat = request.query_params.get("seat", names[0] if names else "")
+        st = None
+        if seat in names:
+            st = self.dir.stats(sid) if self.dir.session(sid)["plan"].get("owner") == account else self.dir.stats(sid, focus=seat)
         if st is None:
             raise ApiError(404, "no such session")
         return st
 
     async def hands(self, request: Request) -> Response:
-        """The session's hand logs, one .jsonl.gz, for its owner only."""
+        """The session's hand logs, one .jsonl.gz, for its owner and its defending coaches (every seat's cards: each sees all)."""
         headers = {"Cache-Control": "no-store"}
         account, fresh, party = await self.web.caller(request)
         sid = request.path_params["id"]
@@ -171,7 +193,7 @@ class SessionWeb:
             response = Response("sign in first", status_code=401, headers=headers)
         else:
             def find():
-                return self.dir.download(sid) if self._mine(account, sid) else None
+                return self.dir.download(sid) if self._seats(account, sid) else None
             try:
                 chunks = await anyio.to_thread.run_sync(find)
             except Expired:
@@ -241,11 +263,49 @@ def register_session_routes(server, sessions: SessionWeb) -> None:
 
 def public_plan(plan: dict, account: str) -> dict:
     """The plan as `account` sees it: a coach's version defending shows its
-    label and version, not the account it is of (an account id is never in
-    the page's JSON but its own)."""
-    if "pool" not in plan:
-        return plan
-    return {**plan, "pool": [{k: v for k, v in e.items() if k != "account" or v == account} for e in plan["pool"]]}
+    label and version, not the account it is of, and a defending coach
+    sees no owner (an account id is never in the page's JSON but its own)."""
+    out = {k: v for k, v in plan.items() if k != "owner" or v == account}
+    if "pool" in plan:
+        out["pool"] = [{k: v for k, v in e.items() if k != "account" or v == account} for e in plan["pool"]]
+    return out
+
+
+DIAGNOSTICS = ("output", "first_error")  # a bot's raw output and its first error, in its entries
+HIDDEN_ERROR = "a bot at this table failed (its error is its coach's to read)"
+HIDDEN_FAULT = "its bot failed (the detail is its coach's to read)"  # an entry's fault can carry the bot's last words
+
+
+def _public_entry(e: dict) -> dict:
+    """Another coach's bot's entry, for a reader who is not its coach: no
+    raw output or first error, and its fault (the bot's own words can be in
+    it) said generically; that it stood up stays."""
+    e = {k: v for k, v in e.items() if k not in DIAGNOSTICS}
+    if e.get("fault"):
+        e["fault"] = HIDDEN_FAULT
+    return e
+
+
+def public_tables(s: dict, account: str) -> list[dict]:
+    """The session's table records as `account` sees them: the entries of
+    another coach's bot (a defending version not the account's, or the
+    challenger when the account does not own the session) lose their raw
+    output and first error, and its fault is said generically; its own
+    bots' and the house fish's keep them.
+    A failed table's error, which can carry a seated bot's own error text,
+    is said generically to a reader when another coach's bot sat there."""
+    plan = s["plan"]
+    others = {e["name"] for e in plan.get("pool", []) if e.get("account") and e["account"] != account}
+    if plan.get("owner") != account:
+        others.add(plan["challenger"]["name"])
+    out = []
+    for r in s["tables"]:
+        entries = r.get("entries", [])
+        r = {**r, "entries": [_public_entry(e) if e["name"] in others else e for e in entries]}
+        if r.get("error") and any(e["name"] in others for e in entries):  # its text may be that bot's own error
+            r["error"] = HIDDEN_ERROR
+        out.append(r)
+    return out
 
 
 def _start(started: str) -> float:

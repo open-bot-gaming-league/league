@@ -53,7 +53,7 @@ class SessionStore(Protocol):
     def session(self, session_id: str) -> dict | None: ...
     def summary(self, session_id: str) -> dict | None: ...
     def read(self, session_id: str) -> tuple[dict, dict] | None: ...
-    def stats(self, session_id: str, points: int = 120) -> dict | None: ...
+    def stats(self, session_id: str, points: int = 120, focus: str | None = None) -> dict | None: ...
     def download(self, session_id: str) -> Iterator[bytes] | None: ...
 
 
@@ -66,8 +66,8 @@ class CloudSessions:
                  clock: Callable[[], float] = time.time) -> None:
         self.store, self.blobs, self.call, self.clock = store, blobs, call, clock
         self._lock = threading.Lock()  # the cache's dicts only; never held while chunks are read
-        self._live: collections.OrderedDict[str, _Live] = collections.OrderedDict()
-        self._reading: dict[str, list] = {}  # session -> [lock, readers holding or waiting for it]; gone at 0
+        self._live: collections.OrderedDict[tuple[str, str | None], _Live] = collections.OrderedDict()  # by (session, focus)
+        self._reading: dict[tuple[str, str | None], list] = {}  # (session, focus) -> [lock, readers holding or waiting]; gone at 0
 
     def _index(self, session_id: str) -> dict | None:
         if not _ID.match(session_id):
@@ -78,8 +78,9 @@ class CloudSessions:
         return ix
 
     def owned(self, account: str) -> tuple[list[str], dict[str, float]]:
-        """The account's session ids, the newest first, and when each was
-        queued; a session filed before its list kept the time has none."""
+        """The account's session ids (its own, and those its versions
+        defend in), the newest first, and when each was queued; a session
+        filed before its list kept the time has none."""
         rec = self.call(self.store.get, ACCOUNTS, account) or {}
         return list(rec.get("ids", [])), dict(rec.get("queued", {}))
 
@@ -100,31 +101,35 @@ class CloudSessions:
             boards = ix["stats"]
         else:  # the list builds no boards: a live session's are what its view last built
             with self._lock:
-                kept = self._live.get(session_id)
+                kept = self._live.get((session_id, None))
                 boards = kept.out[1] if kept is not None and kept.out is not None and kept.run == _run(ix) else None  # not a past attempt's
         s = _view(session_id, ix, self.clock())
         return s, summary_row(s, boards)
 
-    def stats(self, session_id: str, points: int = 120) -> dict | None:
+    def stats(self, session_id: str, points: int = 120, focus: str | None = None) -> dict | None:
+        """The session's boards from the challenger's seat (the index keeps
+        them once done), or from focus's (a defender's name in the plan):
+        those are read from the hand logs, kept as a live session's are."""
         ix = self._index(session_id)
         if ix is None:
             return None
-        if ix.get("stats") is not None:
+        key = (session_id, focus)
+        if ix.get("stats") is not None and focus is None:
             with self._lock:
-                self._live.pop(session_id, None)
+                self._live.pop(key, None)
             return ix["stats"]
         with self._lock:
-            entry = self._reading.setdefault(session_id, [threading.Lock(), 0])
+            entry = self._reading.setdefault(key, [threading.Lock(), 0])
             entry[1] += 1
         try:
             with entry[0]:  # one read of a session's chunks at a time; other sessions' views go on meanwhile
                 with self._lock:
-                    kept = self._live.pop(session_id, None)
+                    kept = self._live.pop(key, None)
                 if kept is None or kept.run != _run(ix):
-                    kept = _Live(_run(ix))
+                    kept = _Live(_run(ix), focus)
                 out = kept.read(session_id, ix, self.blobs, points)  # if it raises, kept is let go: it may hold part of a read
                 with self._lock:
-                    self._live[session_id] = kept
+                    self._live[key] = kept
                     while len(self._live) > LIVE_KEPT:
                         self._live.popitem(last=False)
                 return out
@@ -132,7 +137,7 @@ class CloudSessions:
             with self._lock:
                 entry[1] -= 1
                 if entry[1] == 0:
-                    del self._reading[session_id]
+                    del self._reading[key]
 
     def download(self, session_id: str) -> Iterator[bytes] | None:
         """The run's hand logs as one .jsonl.gz: its chunks (each a gzip
@@ -183,12 +188,13 @@ class _Live:
     """One playing session's boards, and how many of each table's chunks
     they have read."""
 
-    def __init__(self, run: tuple[int, int]) -> None:
+    def __init__(self, run: tuple[int, int], focus: str | None = None) -> None:
         self.run = run
-        self.boards = Boards([])
+        self.boards = Boards([], focus)
         self.at: dict[int, int] = {}
         self.bytes = 0
         self.partial = False
+        self.expired = False
         self.out: tuple[tuple, dict] | None = None
 
     def read(self, session_id: str, ix: dict, blobs: Blobs, points: int) -> dict:
@@ -202,6 +208,7 @@ class _Live:
                 body = blobs.get(chunk_name(session_id, self.run, t, at))
                 if body is None or self.bytes + len(body) > LIVE_MAX_BYTES:
                     self.partial = True
+                    self.expired = self.expired or body is None  # a chunk the index lists, gone: the logs' 14 days are up
                     break
                 self.bytes += len(body)
                 for line in gzip.decompress(body).splitlines():
@@ -213,6 +220,8 @@ class _Live:
             out = self.boards.done(points)
             if self.partial:
                 out["partial"] = True
+            if self.expired:
+                out["expired"] = True
             self.out = (key, out)
         return self.out[1]
 

@@ -18,7 +18,9 @@ It then files, in one store transaction,
                               plan, plan_sha, queued_at, size, price, division,
                               left_out (if any: coaches' versions drawn, left out)}
     store "account-sessions"  the owner's session ids, newest first, and
-                              each one's queued_at (queued: by id)
+                              each one's queued_at (queued: by id); a
+                              defending coach's too (a Lightweight session
+                              whose plan seats its versions)
     store "session-sweep"     the sessions open, for the sweep (session_sweep.py)
     store "credits"           the owner's balance, less the session's price
                               (credits.py); a balance short of it files nothing
@@ -369,8 +371,9 @@ class SessionQueue:
         secret = self.secret()
         index = {"owner": owner, "state": "queued", "plan": plan, "plan_sha": plan_sha, "queued_at": self.clock(),
                  "size": size, "price": price, "division": division} | ({"left_out": list(left_out)} if left_out else {})
+        defending = sorted({e["account"] for e in plan["pool"] if e.get("account")})  # its coaches' lists get it too
         keys = [(SECRETS, sid), (SESSIONS, sid), (ACCOUNTS, owner), (session_sweep.KIND, session_sweep.OPEN),
-                (credits.KIND, owner)]
+                (credits.KIND, owner), *((ACCOUNTS, a) for a in defending)]
         progress = None
         if self.runner is not None:
             sizes = {s.data_sha: s.data_bytes for s in [*pool, challenger] if s.data_sha}
@@ -402,6 +405,10 @@ class SessionQueue:
                 if got[(session_open.PROGRESS, sid)] is not None:
                     raise QueueError(f"session {sid} is already queued")
                 out[(session_open.PROGRESS, sid)] = progress
+            for a in defending:  # a defense session: its versions' seats are in the plan (session_dir.seats)
+                theirs = got[(ACCOUNTS, a)] or {}
+                out[(ACCOUNTS, a)] = {**theirs, "ids": [sid, *theirs.get("ids", [])],
+                                      "queued": {**theirs.get("queued", {}), sid: index["queued_at"]}}
             return out
 
         await self.store.transact(keys, file)

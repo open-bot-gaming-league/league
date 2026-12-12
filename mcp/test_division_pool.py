@@ -415,3 +415,20 @@ def test_a_data_file_two_coaches_share_counts_in_both():
                      {"name": "b1", "data_sha": "s", "account": "B", "version": 1}] + [{"name": n} for n in FISH]}
     f = session_run.field_of(plan, {"c": 1 << 20, "x": 10 << 30, "s": 8 << 30})
     assert f.data(1) == (1 << 20) + (18 << 30)
+
+
+def test_a_defense_session_is_in_each_defending_coachs_list(sessionplan, fish_file, tmp_path):
+    """The filing transaction puts the session in the list of every coach
+    whose version the plan seats, with its queued time (the header's
+    week), and in no one else's; only the owner is charged."""
+    w = World(sessionplan, fish_file, tmp_path)
+    _league(w, 2)
+    w.submit("github:30", track="practice")  # plays the pool, never defends
+    w.submit(ME)
+    started, ix = w.start()
+    sid = started["session"]
+    for a in ("github:10", "github:11", ME):
+        got = asyncio.run(w.store.get("account-sessions", a))
+        assert got["ids"] == [sid] and got["queued"] == {sid: ix["queued_at"]}, a
+    assert asyncio.run(w.store.get("account-sessions", "github:30")) is None
+    assert asyncio.run(w.store.get("credits", "github:10")) is None

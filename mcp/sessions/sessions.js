@@ -198,7 +198,8 @@
       '" aria-label="' + (open ? "Hide" : "Show") + ' its summary">' + CHEVRON + "</button></td>" +
       "<td>" + (live ? '<span class="dot"></span>' : "") + '<a class="open" data-key="open-' + esc(s.id) + '" href="' + BASE + "/" +
       encodeURIComponent(s.id) + '">' + esc(when(s.started)) + "</a></td>" +
-      "<td>" + esc(s.challenger) + "</td>" +
+      "<td>" + (s.defense ? '<span class="chip defense" title="your version defended in another coach\u2019s session; its numbers are your seat\u2019s">Defense</span> ' +
+        esc(s.seats.join(", ")) + " vs " : "") + esc(s.challenger) + "</td>" +
       '<td class="num">' + num(s.tables) + "</td>" +
       '<td class="num">' + num(s.hands) + (live ? ' <span class="note">' + Math.round(100 * s.progress) + "%</span>" : "") + "</td>" +
       '<td class="num ' + (s.bb_per_100 == null ? "" : cls(s.bb_per_100)) + '">' + (s.bb_per_100 == null ? "\u2014" : signed(s.bb_per_100, 1)) +
@@ -254,10 +255,16 @@
 
   // ---- one session ----
 
-  function tableCard(r, done) {
+  // A table's net for the page's seat: the challenger's, or (focus) the defending version's entries summed there.
+  function tableNet(r, focus) {
+    if (!focus) return r.chal ? r.chal.net : 0;
+    return (r.entries || []).reduce(function (n, e) { return e.name === focus ? n + e.net : n; }, 0);
+  }
+
+  function tableCard(r, done, focus) {
     var chip = r.state === "done" ? '<span class="chip done">' + stopWord(r.stop_reason) + "</span>"
       : r.state === "failed" ? '<span class="chip failed">failed</span>' : '<span class="chip playing">' + esc(r.state) + "</span>";
-    var net = (r.chal ? r.chal.net : 0) / 100;
+    var net = tableNet(r, focus) / 100;
     return '<div class="tcard"><div class="top"><span>Table ' + r.table + "</span>" + chip + "</div>" +
       '<div class="hzv">' + num(r.wall ? r.wall.hz : 0) + " <small>Hz</small></div>" +
       '<div class="top"><span>' + num(r.hands) + " / " + num(r.hand_cap) + ' hands</span><span class="' + cls(net) + '">' + signed(net, 1) + " bb</span></div>" +
@@ -280,7 +287,7 @@
     return "<td>" + (b ? pct(a, b) + ' <span class="note">/' + num(b) + "</span>" : "\u2014") + "</td>";
   }
 
-  function boards(s, st) {
+  function boards(s, st, focus) {
     // Boards filed before together_net, or before the continuation bets, have no such columns at all: their page reads as it did.
     var rate = st.opponents.some(function (o) { return o.together_net != null; });
     var cb = st.opponents.some(function (o) { return o.cbet_chances != null; });
@@ -307,7 +314,7 @@
         '</td><td class="' + cls(p.net_bb) + '">' + (p.hands ? signed(p.net_bb / p.hands * 100, 1) : "\u2014") + "</td></tr>";
     }).join("");
     var tabs = s.tables.map(function (r) {
-      var net = r.chal.net / 100;
+      var net = tableNet(r, focus) / 100;
       return "<tr><td>Table " + r.table + "</td><td>" + num(r.hands) + '</td><td class="' + cls(net) + '">' + signed(net, 1) +
         "</td><td>" + num(r.wall.hz) + "</td><td>" + num(r.wall.load_ms / 1000, 1) + " s</td><td>" + num(r.wall.replace_ms / 1000, 1) +
         " s</td><td>" + stopWord(r.stop_reason) + (r.error ? ': <span class="error">' + esc(r.error) + "</span>" : "") + "</td></tr>";
@@ -325,7 +332,7 @@
       (made ? '<div class="panel"><h2>Your results by hand</h2><table class="board"><thead><tr><th>Best hand</th><th>Hands</th><th>Net bb</th><th>bb/100</th></tr></thead><tbody>' +
         made + '</tbody></table><p class="note">By the best hand your two cards made with the board as dealt when the hand ended for you (a fold on the flop sees the flop only); the board\u2019s own cards count as yours, a pair on it included. Two pair or better takes in three of a kind, straights, flushes and up. Hands you folded before the flop are not counted here.</p></div>' : "") +
       "</div>" +
-      '<div class="panel" data-scroll="tables"><h2>Tables</h2><table class="board"><thead><tr><th>Table</th><th>Hands</th><th>Net bb</th><th>Hz</th><th>Load</th>' +
+      '<div class="panel" data-scroll="tables"><h2>Tables</h2><table class="board"><thead><tr><th>Table</th><th>Hands</th><th>' + (focus ? esc(focus) + "\u2019s net bb" : "Net bb") + '</th><th>Hz</th><th>Load</th>' +
       "<th>Replacements</th><th>Stopped by</th></tr></thead><tbody>" + tabs + "</tbody></table></div>";
   }
 
@@ -350,9 +357,11 @@
   function sessionPage() {
     var main = document.getElementById("content");
     var id = decodeURIComponent(location.pathname.slice(BASE.length + 1).replace(/\/$/, ""));
+    var seat = new URLSearchParams(location.search).get("seat");  // a defending coach's version, if it has more than one here
     function draw(list, one, st) {
       header(list);
       var s = one.session, plan = s.plan, res = s.result, live = playing(s);
+      var focus = one.defense ? seat || one.seats[0] : null;  // a defender's page counts its version's net, not the challenger's
       STOPS = one.stops.tables;
       SESSION_STOPS = one.stops.session;
       var hands = res ? res.hands : s.tables.reduce(function (a, r) { return a + r.hands; }, 0);
@@ -367,18 +376,25 @@
           (s.compute.stop ? " " + esc("Stopped by " + (SESSION_STOPS[s.compute.stop] || s.compute.stop) + ".") : "");
       redraw(main,
         '<a class="back" data-key="back" href="' + BASE + '/">\u2190 Sessions</a>' +
-        "<h1>" + (live ? '<span class="dot"></span>' : "") + esc(plan.challenger.name) + tableText + "</h1>" +
+        "<h1>" + (live ? '<span class="dot"></span>' : "") +
+        (one.defense ? '<span class="chip defense">Defense</span> ' + esc(seat || one.seats[0]) + " against " : "") +
+        esc(plan.challenger.name) + tableText + "</h1>" +
+        (one.defense && one.seats.length > 1 ? '<p class="sub">Your seat: ' + one.seats.map(function (n) {
+          return n === (seat || one.seats[0]) ? "<b>" + esc(n) + "</b>"
+            : '<a data-key="seat-' + esc(n) + '" href="?seat=' + encodeURIComponent(n) + '">' + esc(n) + "</a>";
+        }).join(" \u00B7 ") + "</p>" : "") +
         '<p class="sub">' + esc(when(s.started)) + " \u00B7 " + handText + " \u00B7 against " +
         esc(plan.pool.map(function (e) { return e.name; }).join(", ")) +
         (s.state === "unpublished" ? ' \u00B7 <span class="error">its tables stopped and no result was published</span>' : "") + "</p>" +
         (one.row ? lines(one.row, false) : "") + (status ? '<p class="note" id="status">' + status + "</p>" : "") +
         '<p class="note" id="download"><a data-key="download" href="' + BASE + "/api/s/" + encodeURIComponent(s.id) + '/hands.jsonl.gz" download>Download hand logs</a> · Hand logs are kept for 14 days; download them to keep them.' +
-        (st.partial ? (s.state === "failed" ? " The boards cover the hand logs received before the session was given up."
+        (st.expired ? " This session\u2019s hand logs were kept for 14 days and have been deleted, so the boards from your seat cover only the hands read before then."
+          : st.partial ? (s.state === "failed" ? " The boards cover the hand logs received before the session was given up."
           : " The live boards stop at the hands read so far; the whole boards come with the result.") : "") + "</p>" +
-        (live ? '<div class="panel"><h2>Tables</h2><div class="tgrid">' + s.tables.map(function (r, i) { return tableCard(r, s.table_progress[i]); }).join("") + "</div></div>" : "") +
+        (live ? '<div class="panel"><h2>Tables</h2><div class="tgrid">' + s.tables.map(function (r, i) { return tableCard(r, s.table_progress[i], focus); }).join("") + "</div></div>" : "") +
         '<div class="panel"><h2>Your chips over hands</h2>' + (st.hands ? chart(st.chips) + '<p class="note">The bold line is your total at each table\u2019s hand 1, 2, 3\u2026; the faint lines are the tables, which ran at different speeds.</p>' : '<p class="empty">No hands yet.</p>') + "</div>" +
         computePanel(s.compute, live) +
-        (live ? "" : boards(s, st)) +
+        (live ? "" : boards(s, st, focus)) +
         logPanel(one.log, live));
       // Only waves are sealed on failure; a fixed run can still publish its result.
       if (s.state === "done" || (s.state === "failed" && !plan.tables)) return 0;
@@ -392,7 +408,7 @@
       return out;
     }
     function tick() {
-      Promise.all([get("/list"), get("/s/" + encodeURIComponent(id)), get("/s/" + encodeURIComponent(id) + "/stats")])
+      Promise.all([get("/list"), get("/s/" + encodeURIComponent(id)), get("/s/" + encodeURIComponent(id) + "/stats" + (seat ? "?seat=" + encodeURIComponent(seat) : ""))])
         .then(function (a) { return keep(function () { return draw(a[0], a[1], a[2]); }); })
         .then(function (delay) { if (delay) setTimeout(tick, delay); },
           function (e) { redraw(main, '<a class="back" data-key="back" href="' + BASE + '/">\u2190 Sessions</a><p class="error">' + esc(e.status === 404 ? "No such session." : e.message) + "</p>"); });

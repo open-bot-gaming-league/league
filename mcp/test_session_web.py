@@ -269,7 +269,7 @@ class _Sessions:
         k = int(sid[1:])
         iso = datetime.datetime.fromtimestamp(self.started(sid), datetime.UTC).isoformat()
         row = {"id": sid, "started": iso, "state": "running" if k % 5 == 0 else "done", "hands": 100, "net_bb": float(k)}
-        return {"plan": {"owner": "bob" if k % 3 == 0 else "alice"}}, row
+        return {"plan": {"owner": "bob" if k % 3 == 0 else "alice"}, "tables": []}, row
 
 
 def _page(web, after=None):
@@ -530,3 +530,182 @@ def test_an_unread_start_just_short_of_a_second_is_judged_as_its_row_would_be(no
     got = _page(SessionWeb(None, _cut(n, now, started), clock=lambda: now))["recent"]
     whole = _whole(_cut(n, now, started), now)
     assert whole["hands"] == got["hands"] + 100 and got["partial"] is True
+
+
+@pytest.fixture(params=["dir", "cloud"])
+def defense_site(request, serve_asgi, free_port, monkeypatch, tmp_path):
+    """Alice's Lightweight session, in which Bob's version Badger defends."""
+    from test_session_store import directory, file_all
+    store = MemoryStore()
+    d = directory(tmp_path, "alices", f"github:{USER_A['id']}", {"Badger": f"github:{USER_B['id']}"})
+    if request.param == "dir":
+        monkeypatch.setenv("OBGL_SESSIONS_DIR", str(tmp_path))
+    else:
+        import session_blobs
+        blobs = session_blobs.MemoryBlobs()
+        file_all(asyncio.run, store, blobs, d)
+        monkeypatch.delenv("OBGL_SESSIONS_DIR", raising=False)
+        monkeypatch.setenv("OBGL_SESSION_HANDS_BUCKET", "hands")
+        monkeypatch.setattr(session_blobs, "GcsBlobs", lambda bucket: blobs)
+    with _site(serve_asgi, free_port, store) as s:
+        yield s
+
+
+
+@pytest.fixture(params=[(p, k) for p in ("dir", "cloud") for k in ("unseated", "idle")], ids=lambda p: "-".join(p))
+def unseated_site(request, serve_asgi, free_port, monkeypatch, tmp_path):
+    """Alice's Lightweight session, in whose plan Bob's version Pangolin is
+    drawn but no table seats it (unseated), or a table seats it and plays
+    no hand with it (idle)."""
+    from test_session_store import directory, file_all
+    store = MemoryStore()
+    where, how = request.param
+    d = directory(tmp_path, "alices", f"github:{USER_A['id']}", **{how: {"Pangolin": f"github:{USER_B['id']}"}})
+    if where == "dir":
+        monkeypatch.setenv("OBGL_SESSIONS_DIR", str(tmp_path))
+    else:
+        import session_blobs
+        blobs = session_blobs.MemoryBlobs()
+        file_all(asyncio.run, store, blobs, d)
+        monkeypatch.delenv("OBGL_SESSIONS_DIR", raising=False)
+        monkeypatch.setenv("OBGL_SESSION_HANDS_BUCKET", "hands")
+        monkeypatch.setattr(session_blobs, "GcsBlobs", lambda bucket: blobs)
+    with _site(serve_asgi, free_port, store) as s:
+        yield s, store
+
+
+@pytest.mark.asyncio
+async def test_a_coach_whose_version_never_played_sees_nothing_of_the_session(unseated_site):
+    """Games are visible to the coaches whose bots played in them: Bob's
+    version is in the plan's pool but sat at no table, so the session is
+    not in his list, and its page, boards and hand logs are 404 to him,
+    even with its id in his account's list (as the filing puts it)."""
+    site, store = unseated_site
+    from session_queue import ACCOUNTS
+    bob_id = f"github:{USER_B['id']}"
+    listed = await store.get(ACCOUNTS, bob_id)
+    if listed is not None:  # the cloud filing indexes every pool account: the reads must still refuse
+        assert "alices" in json.dumps(listed)
+    async with site.browser(USER_B) as bob:
+        assert (await bob.get("/table/sessions/api/list")).json()["sessions"] == []
+        assert (await bob.get("/table/sessions/api/s/alices")).status_code == 404
+        assert (await bob.get("/table/sessions/api/s/alices/stats")).status_code == 404
+        assert (await bob.get("/table/sessions/api/s/alices/stats?seat=Pangolin")).status_code == 404
+        assert (await bob.get("/table/sessions/api/s/alices/hands.jsonl.gz")).status_code == 404
+    async with site.browser(USER_A) as alice:
+        assert (await alice.get("/table/sessions/api/s/alices")).status_code == 200
+
+
+def test_another_coachs_raw_output_and_first_error_are_left_out_of_the_tables():
+    """A bot's raw output, first error and fault detail are its coach's: the owner keeps
+    its challenger's and the house fish's but not a defending coach's; a
+    defending coach keeps its own version's but not the challenger's or
+    another coach's."""
+    from session_web import public_tables
+    diag = {"output": "printed", "first_error": "oops", "fault": "trap: unreachable; last words: secret"}
+    s = {"plan": {"owner": "github:1", "challenger": {"name": "Jaguar"},
+                  "pool": [{"name": "Badger", "account": "github:2"}, {"name": "Okapi", "account": "github:3"}, {"name": "Bass"}]},
+         "tables": [{"table": 0, "entries": [{"name": n, "net": 0, **diag} for n in ("Jaguar", "Badger", "Okapi", "Bass")]}]}
+
+    def kept(account):
+        return {e["name"] for e in public_tables(s, account)[0]["entries"] if "output" in e or "first_error" in e}
+    assert kept("github:1") == {"Jaguar", "Bass"}
+    assert kept("github:2") == {"Badger", "Bass"}
+    assert all(e["net"] == 0 for e in public_tables(s, "github:2")[0]["entries"])  # only the diagnostics go
+    faults = {e["name"]: e["fault"] for e in public_tables(s, "github:1")[0]["entries"]}
+    assert faults["Jaguar"] == faults["Bass"] == diag["fault"]  # its own coach's and the fish's: the detail
+    assert faults["Badger"] == faults["Okapi"] != diag["fault"] and "secret" not in faults["Okapi"]  # stood up, said generically
+    assert "output" in s["tables"][0]["entries"][1]  # the stored records are not changed
+    s["tables"][0]["error"] = "session: hand 3, seat 1: Badger's secret"
+    assert public_tables(s, "github:2")[0]["error"] != s["tables"][0]["error"]  # Jaguar and Okapi sat there
+    assert public_tables(s, "github:1")[0]["error"] != s["tables"][0]["error"]  # Badger and Okapi
+    s["plan"]["pool"] = [{"name": "Bass"}]  # only the owner's bot and house fish: the owner reads the text
+    s["tables"][0]["entries"] = [e for e in s["tables"][0]["entries"] if e["name"] in ("Jaguar", "Bass")]
+    assert public_tables(s, "github:1")[0]["error"] == "session: hand 3, seat 1: Badger's secret"
+
+def _badger(table_dir):
+    """Badger's hands and net in the fixture's records, as a defense row counts them."""
+    hands = net = 0
+    for f in sorted(table_dir.glob("*.json")):
+        for e in json.loads(f.read_text())["entries"]:
+            if e["name"] == "Badger" and e["to"] >= e["from"]:
+                hands, net = hands + e["to"] - e["from"] + 1, net + e["net"]
+    return hands, round(net / 100, 2)
+
+
+@pytest.mark.asyncio
+async def test_a_defending_coach_sees_the_session_from_its_versions_seat(defense_site):
+    """Bob's version defends in Alice's session: it is in Bob's list,
+    marked defense, with Badger's hands and net (and in his header's week);
+    its page, its boards from Badger's seat and its hand logs are his to
+    read; a seat not his is refused; Alice's row and header are as they were."""
+    hands, net = _badger(FIXTURE / "tables")
+    result = json.loads((FIXTURE / "result.json").read_text())
+    async with defense_site.browser(USER_A) as alice:
+        mine = (await alice.get("/table/sessions/api/list")).json()
+        assert mine["sessions"][0]["net_bb"] == result["net_bb"] and "defense" not in mine["sessions"][0]
+        a_stats = (await alice.get("/table/sessions/api/s/alices/stats")).json()
+        one = (await alice.get("/table/sessions/api/s/alices")).json()
+        assert one["seats"] == ["Jaguar"] and one["defense"] is False
+        assert not any("account" in e for e in one["session"]["plan"]["pool"])  # Bob's account is not in Alice's JSON
+    async with defense_site.browser(USER_B) as bob:
+        listed = (await bob.get("/table/sessions/api/list")).json()
+        row = listed["sessions"][0]
+        assert row["id"] == "alices" and row["defense"] is True and row["seats"] == ["Badger"]
+        assert (row["hands"], row["net_bb"]) == (hands, net) and hands > 0 and net != result["net_bb"]
+        one = (await bob.get("/table/sessions/api/s/alices")).json()
+        assert one["seats"] == ["Badger"] and one["defense"] is True and one["row"] == row
+        st = (await bob.get("/table/sessions/api/s/alices/stats")).json()
+        assert st == (await bob.get("/table/sessions/api/s/alices/stats?seat=Badger")).json()
+        # From Badger's seat: the challenger is an opponent. (The fixture is from before one coach a table, so
+        # Badger sits twice at table 1: the other copy is an opponent too, as a second copy of a house bot is.)
+        assert "Jaguar" in {o["name"] for o in st["opponents"]} and st != a_stats
+        for seat in ("Jaguar", "Cheetah", "nobody"):
+            assert (await bob.get(f"/table/sessions/api/s/alices/stats?seat={seat}")).status_code == 404, seat
+        r = await bob.get("/table/sessions/api/s/alices/hands.jsonl.gz")
+        assert r.status_code == 200 and gzip.decompress(r.content)  # all seats' cards: the same file as Alice's
+
+
+def test_a_defense_moves_the_defenders_week_and_not_the_challengers(tmp_path):
+    """League defenses count toward a defending coach's header (its
+    versions' hands and net); the challenger's week is its own as before."""
+    from types import SimpleNamespace
+    from session_dir import SessionDir
+    from session_web import SessionWeb, _start
+    from test_session_store import directory
+    directory(tmp_path, "alices", "alice", {"Badger": "bob"})
+    store = SessionDir(tmp_path)
+    started = _start(store.read("alices")[1]["started"])
+    hands, net = _badger(FIXTURE / "tables")
+    result = json.loads((FIXTURE / "result.json").read_text())
+    for when, bobs, alices in ((started + 60, (hands, net), (result["hands"], result["net_bb"])),
+                               (started + 8 * 86400, (0, 0.0), (0, 0.0))):  # a week on: in neither
+        web = SessionWeb(None, store, clock=lambda: when)
+        for who, want in (("bob", bobs), ("alice", alices)):
+            got = web.list(who, SimpleNamespace(query_params={}))["recent"]
+            assert (got["hands"], got["net_bb"]) == want and got["partial"] is False, (who, when)
+    assert web.list("carol", SimpleNamespace(query_params={}))["sessions"] == []  # no part in it: not listed
+
+
+def test_a_version_drawn_that_never_sat_has_no_hands():
+    from session_dir import defense_row
+    s = {"id": "s", "state": "done", "started": "2026-01-01T00:00:00+00:00", "plan": {"challenger": {"name": "c"}},
+         "tables": [{"table": 0, "hands": 9, "entries": [{"name": "late", "from": 10, "to": 9, "net": 0},
+                                                         {"name": "sat", "from": 1, "to": 9, "net": 300}]}],
+         "result": None, "progress": 1, "compute": {"jobs": 0, "waves": 0, "runtime": 0, "total": 0, "total_bound": 0}}
+    assert (defense_row(s, ["late"])["hands"], defense_row(s, ["sat", "late"])["hands"]) == (0, 9)
+
+
+@pytest.mark.asyncio
+async def test_no_other_account_id_in_anything_a_defender_or_the_owner_reads(defense_site):
+    """Every response each side can read, whole, names no other account:
+    Bob's (defending) page, list, stats, stats?seat= and hand logs carry no
+    Alice id, and Alice's none of Bob's."""
+    alice, bob = f"github:{USER_A['id']}", f"github:{USER_B['id']}"
+    for user, other, seat in ((USER_B, alice, "Badger"), (USER_A, bob, "Jaguar")):
+        async with defense_site.browser(user) as b:
+            for path in ("/table/sessions/api/list", "/table/sessions/api/s/alices", "/table/sessions/api/s/alices/stats",
+                         f"/table/sessions/api/s/alices/stats?seat={seat}", "/table/sessions/api/s/alices/hands.jsonl.gz"):
+                r = await b.get(path)
+                body = gzip.decompress(r.content) if path.endswith(".gz") else r.content
+                assert r.status_code == 200 and other.encode() not in body, (user["login"], path)
