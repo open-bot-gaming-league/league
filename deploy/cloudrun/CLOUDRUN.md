@@ -434,7 +434,9 @@ python deploy/local/smoke.py --url $B --repo . --sha <deployed sha> --require oa
 ```
 
 Against a revision deployed with `--no-traffic --tag cand`, set `B` to
-the tagged URL and add `--stay-on-base` to the smoke command. The
+the tagged URL and add `--stay-on-base --docs-origin <the service's public URL>`
+to the smoke command: its docs name the service's public URL, not the tagged one
+(`https://obgl.truemirrorgames.com` for the league, staging's own URL for staging). The
 revision's issuer is still `https://obgl.truemirrorgames.com` (the
 metadata lines show it); the flag keeps the table check's sign-in
 redirects on `$B`, so every request reaches the revision under test.
@@ -550,7 +552,9 @@ a client that cannot reach GitHub still learns to play:
 - `GET /` a one-paragraph landing page with links; `GET /docs/` an index.
 - `GET /docs/README.md`, `/docs/AGENTS.md`, `/docs/WAYS-TO-PLAY.md`,
   `/docs/PRIVACY.md`, `/docs/TERMS.md`, `Content-Type: text/markdown`, the
-  exact bytes of the repo files.
+  repo files' text with the league's address
+  (`https://obgl.truemirrorgames.com`) replaced by this server's public
+  URL, so staging's docs send their readers to staging.
 - `GET /docs/privacy` and `/docs/terms`: the Privacy Policy and Terms of
   Service as HTML pages (`text/html`), rendered from `docs/PRIVACY.md` and
   `docs/TERMS.md` by `mcp/markdown_lite.py`. These are the URLs for the

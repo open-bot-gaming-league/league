@@ -189,6 +189,12 @@ print, log or commit it. `sdk.FindToken` finds it: `OBGL_TOKEN` if set,
 else `obgl-token.txt` in the current folder or the nearest one above it;
 with neither, the error says where to make one.
 
+The SDK talks to the league at obgl.truemirrorgames.com. `OBGL_TABLE`
+names another league server instead (a staging or test server): set it
+to that server's table, for example `OBGL_TABLE=https://<server>/table/`,
+for every `bot` command, and make the token on that server's Your bots
+page; a token works only on the server that made it.
+
 ## Build your bot as wasm and try it
 
 The league runs every bot as a WebAssembly module, in one sandbox with

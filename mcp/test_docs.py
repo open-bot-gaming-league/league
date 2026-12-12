@@ -62,13 +62,27 @@ def _get(url):
         return e.code, e.headers.get("Content-Type", ""), e.read()
 
 
+def _served(path, base):
+    """A document's file as this server at base serves it (server.served)."""
+    with open(FILES[path], encoding="utf-8") as f:
+        return server_module.served(f.read(), base)
+
+
 @pytest.mark.parametrize("path", sorted(FILES))
-def test_doc_file_is_served_as_exact_bytes(base, path):
+def test_doc_file_is_served_naming_this_server(base, path):
+    """The file's text, with the league's address replaced by this server's:
+    a document from staging or a local stack sends its reader there."""
     status, ctype, body = _get(base + path)
     assert status == 200
     assert ctype.startswith("text/markdown")
-    with open(FILES[path], "rb") as f:
-        assert body == f.read()
+    assert body.decode() == _served(path, base) and server_module.LEAGUE not in body.decode()
+
+
+def test_served_replaces_only_the_league_s_address():
+    text = "See https://obgl.truemirrorgames.com/table/bots/ (the league itself is obgl.truemirrorgames.com)."
+    assert server_module.served(text, "https://staging.example") == (
+        "See https://staging.example/table/bots/ (the league itself is obgl.truemirrorgames.com).")
+    assert server_module.served(text, server_module.LEAGUE) == text and server_module.served(text, "") == text
 
 
 def test_docs_index_links_each_doc(base):
@@ -142,6 +156,26 @@ def test_doc_urls_in_readme_and_agents_resolve_to_served_paths():
             text = f.read()
         for url_path in re.findall(r"https://obgl\.truemirrorgames\.com(/docs/[^\s)]*)", text):
             assert url_path in served, (path, url_path)
+
+
+@pytest.mark.asyncio
+async def test_the_docs_an_agent_reads_name_this_server():
+    """With a public URL (staging), the docs() tool and the doc resources
+    give the text as /docs/<file> serves it: this server's address, never
+    the league's."""
+    cfg = server_module.OAuthConfig.from_env(
+        {"OBGL_PUBLIC_URL": "https://staging.example", "OBGL_AUTH_STORE": "memory"}, server_module.MCP_PATH)
+    srv = server_module.build_server("http://127.0.0.1:1/", oauth=cfg)
+    for name in ("sdk", "readme", "coding-agent"):
+        text = (await srv.call_tool("docs", {"name": name})).content[0].text
+        assert text == server_module.served(server_module.read_doc(name), "https://staging.example"), name
+        assert server_module.LEAGUE not in text and "https://staging.example/" in text, name
+    # SDK.md, from staging, tells the agent to point the SDK there; the SDK's own default is still the league.
+    sdk = (await srv.call_tool("docs", {"name": "sdk"})).content[0].text
+    assert "`OBGL_TABLE=https://staging.example/table/`" in sdk and "the league at obgl.truemirrorgames.com unless" in sdk
+    for uri in ("obgl://docs/AGENTS.md", "obgl://docs/WAYS-TO-PLAY.md"):
+        text = (await srv.read_resource(uri))[0].content
+        assert server_module.LEAGUE not in text and "https://staging.example/" in text, uri
 
 
 @pytest.mark.asyncio
@@ -262,14 +296,14 @@ def test_landing_page_names_this_servers_connector():
     page = server_module.landing_html(True, cfg.resource_url)
     assert "https://staging.example/mcp" in page and "truemirrorgames.com/mcp" not in page
     # The note names the connector itself: nothing above it on this page does (the steps come after).
-    note = page[page.index("Docs describe production"):]
-    assert note.startswith("Docs describe production; this server's connector is <code>https://staging.example/mcp</code>")
-    assert "above" not in note[:200] and page.index("Docs describe production") < page.index("How do you want to play?")
-    plain = server_module.landing_html(False, cfg.resource_url)  # the plain page: its URL is in the line above
-    assert "Docs describe production; use the connector URL above" in plain
+    note = page[page.index("This server's connector"):]
+    assert note.startswith("This server's connector is <code>https://staging.example/mcp</code>")
+    assert "above" not in note[:200] and page.index("This server's connector") < page.index("How do you want to play?")
+    # The docs it serves name this server (served()), so nothing says they describe production.
+    plain = server_module.landing_html(False, cfg.resource_url)  # the plain page: its URL is in its first lines
+    assert "production" not in plain and "https://staging.example/mcp" in plain
     prod = server_module.landing_html(True, server_module.CONNECTOR_URL)
-    assert server_module.CONNECTOR_URL in prod and "Docs describe production" not in prod
-    assert "Docs describe production" not in server_module.landing_html(False)  # the public league's own connector
+    assert server_module.CONNECTOR_URL in prod and "This server's connector" not in prod
 
 
 def test_every_page_and_doc_names_the_connector_path_claude_shows():
@@ -347,8 +381,8 @@ def test_the_docs_a_person_reads_are_pages_opening_with_the_address_to_give_thei
     # Without sign-in (this server) the plain page; where the league serves its shell, in it, its nav at Docs.
     assert "league.js" not in page and 'data-here="docs"' in server_module.doc_page_html(name, base, True)
     raw_status, raw_ctype, raw = _get(base + "/docs/" + filename)
-    with open(server_module.DOC_FILES[name][1], "rb") as f:
-        assert raw_status == 200 and raw_ctype.startswith("text/markdown") and raw == f.read()
+    assert raw_status == 200 and raw_ctype.startswith("text/markdown") and raw.decode() == _served("/docs/" + filename, base)
+    assert server_module.LEAGUE not in page  # every address in it is this server's
     assert 'href="https://obgl.truemirrorgames.com/docs/SDK.md"' not in page and 'href="https://obgl.truemirrorgames.com/docs/CODING-AGENT.md"' not in page
     if name != "sdk":
         assert 'href="/docs/sdk"' in page
@@ -362,6 +396,9 @@ def test_a_docs_link_goes_to_its_page_where_there_is_one():
     for kept in ("https://obgl.truemirrorgames.com/docs/AGENTS.md", "https://example.com/docs/SDK.md",
                  "https://obgl.truemirrorgames.com/table/bots/"):
         assert server_module.page_href(kept) == kept
+    # Served from another server, its own address is the one stripped.
+    assert server_module.page_href("https://staging.example/docs/SDK.md", "https://staging.example") == "/docs/sdk"
+    assert server_module.page_href("https://staging.example/table/bots/", "https://staging.example") == "https://staging.example/table/bots/"
 
 
 def test_llms_txt_indexes_every_doc_and_each_link_resolves(base):
@@ -377,9 +414,8 @@ def test_llms_txt_indexes_every_doc_and_each_link_resolves(base):
     links = re.findall(r"^- \[[^\]]+\]\(([^)]+)\)", text, re.M)
     assert sorted(links) == sorted(FILES), links  # every document, each once (links from the root: no public URL here)
     for path in links:
-        status, _, served = _get(base + path)
-        with open(FILES[path], "rb") as f:
-            assert status == 200 and served == f.read(), path
+        status, _, got = _get(base + path)
+        assert status == 200 and got.decode() == _served(path, base), path
     assert "(/llms-full.txt)" in text and _get(base + "/llms-full.txt")[0] == 200
 
 
@@ -397,8 +433,7 @@ def test_llms_full_txt_is_every_doc_whole(base):
     assert order == re.findall(r"^- \[[^\]]+\]\(([^)]+)\)", index, re.M), (order, index)
     at = 0
     for path in order:
-        with open(FILES[path], encoding="utf-8") as f:
-            whole = f.read().rstrip()
+        whole = _served(path, base).rstrip()
         title = whole.splitlines()[0]
         assert title.startswith("# ")
         found = text.find(f"Source: {path}\n\n{whole}\n", at)

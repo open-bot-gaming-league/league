@@ -18,7 +18,8 @@ venv with mcp==2.3.0). Checks, printing one line each:
            where the six-seat table is on
   version  GET /version has "sha": SHA          (only if --sha)
   allowlist GET /version has "signin_allowlist": true / false  (only if --allowlist on|off)
-  docs     GET /docs/AGENTS.md == DIR/docs/AGENTS.md, byte for byte; and GET /docs/privacy
+  docs     GET /docs/AGENTS.md == DIR/docs/AGENTS.md naming --docs-origin (default --url) as
+           doc_address.served does, byte for byte; and GET /docs/privacy
            and /docs/terms are 200 text/html (the pages the sign-in screens link to)
   table    GET /table/api/info is 200 and lists the bots (public: no sign-in). Then the
            browser table at /table/ (with OAuth: only with --sign-in): a browser
@@ -256,11 +257,25 @@ def table(base, idp, issuer=None):
     return True, (f"program token {made['id']} read the same table (hand {ps['hand']} step {ps['step']}), then revoked: 401; "
                   "no cookie: 401")
 
+def doc_as_served(repo, want, origin):
+    """The bytes a server whose public docs origin is `origin` serves for
+    the repo document `want`: the league's address in it named as that
+    origin (mcp/doc_address.py served(), the server's own rule; the
+    league's own origin leaves it as it is). One expected form, nothing
+    else accepted."""
+    sys.path.insert(0, os.path.join(repo, "mcp"))
+    from doc_address import served
+    return served(want.decode("utf-8"), origin.rstrip("/")).encode("utf-8")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--url", required=True)
     ap.add_argument("--repo", required=True, help="checkout the server was built from")
     ap.add_argument("--sha")
+    ap.add_argument("--docs-origin", metavar="URL",
+                    help="the server's public URL, the address its docs name (default: --url); "
+                         "a tagged revision of the league gives the league's own")
     ap.add_argument("--require", default="")
     ap.add_argument("--sign-in", metavar="IDP", help="sign in with this IdP's button (only a server wired to a test IdP allows it)")
     ap.add_argument("--allowlist", choices=("on", "off"),
@@ -327,9 +342,10 @@ def main():
         check("docs", None, "GET /docs/AGENTS.md")
     else:
         want = open(os.path.join(a.repo, "docs", "AGENTS.md"), "rb").read()
-        check("docs", status == 200 and body == want,
+        same = body == doc_as_served(a.repo, want, a.docs_origin or base)
+        check("docs", status == 200 and same,
               f"GET /docs/AGENTS.md -> {status} {hdrs.get('content-type')}, {len(body)} bytes, "
-              f"{'identical to' if body == want else 'DIFFERENT from'} {a.repo}/docs/AGENTS.md ({len(want)} bytes)")
+              f"{'identical to' if same else 'DIFFERENT from'} {a.repo}/docs/AGENTS.md ({len(want)} bytes) as served")
     for page in ("/docs/privacy", "/docs/terms"):
         status, hdrs, body = get(base + page)
         if status == 404:

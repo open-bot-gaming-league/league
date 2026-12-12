@@ -26,7 +26,8 @@ Over HTTP the same process also serves the docs as plain web pages
 (see `_docs_routes`): a landing page at /, an index at /docs/, and the
 raw markdown at /docs/README.md, /docs/AGENTS.md, /docs/WAYS-TO-PLAY.md,
 /docs/PRIVACY.md and /docs/TERMS.md, read from the repo files on every
-request. Some are also web pages: the legal two, /docs/privacy and
+request, with the league's address in them replaced by this server's
+(served()), so staging's docs send their readers to staging. Some are also web pages: the legal two, /docs/privacy and
 /docs/terms (what the sign-in screens link to); the news (docs/NEWS.md,
 /docs/NEWS.md) as /news; and the docs a person reads (DOC_PAGES:
 /docs/readme, /docs/coding-agent, /docs/sdk), each opening with the
@@ -87,6 +88,7 @@ from starlette.requests import Request  # noqa: E402
 from starlette.responses import HTMLResponse, JSONResponse, Response  # noqa: E402
 
 from oauth import OAuthConfig, register_login_routes  # noqa: E402
+from doc_address import LEAGUE, served  # noqa: E402
 from markdown_lite import render_markdown  # noqa: E402
 from pages import LEGAL_PAGES, SMALL_STYLE, legal_links, render  # noqa: E402
 from table_client import TableClient  # noqa: E402
@@ -183,7 +185,7 @@ MCP_PATH = "/mcp"
 # Shown on the landing page when the server has no issuer of its own (OAuth
 # off: stdio, the local stack). With OAuth on the page names this server's
 # own /mcp, so staging never points people at prod.
-CONNECTOR_URL = "https://obgl.truemirrorgames.com" + MCP_PATH
+CONNECTOR_URL = LEAGUE + MCP_PATH
 GITHUB_URL = "https://github.com/open-bot-gaming-league/league"
 
 # What each document is for: the docs index and /llms.txt say it beside
@@ -215,16 +217,15 @@ _DOC_LINKS = "<ul>\n" + "".join(
     f'<li><a href="{path}">{label}</a> (<a href="/docs/{DOC_FILES[name][0]}">markdown</a>)</li>\n'
     for name, path, label in LEGAL_PAGES) + "</ul>"
 
-# A link in a document shown as a page, to a document that is a page too, goes to that page: the league's own
-# address (as the documents name it) or this server's. Everything else is left as it is.
+# A link in a document shown as a page, to a document that is a page too, goes to that page: at this server's
+# address (here) or from the root. Everything else is left as it is.
 _TWINS = {f"/docs/{DOC_FILES[name][0]}": path for name, (path, _who) in DOC_PAGES.items()} | \
     {f"/docs/{DOC_FILES['news'][0]}": NEWS_PATH} | {f"/docs/{DOC_FILES[name][0]}": path for name, path, _l in LEGAL_PAGES}
-_LEAGUE = "https://obgl.truemirrorgames.com"
 
 
-def page_href(url: str) -> str:
-    """A document's link as a page shows it (render_markdown's href)."""
-    path = url[len(_LEAGUE):] if url.startswith(_LEAGUE + "/") else url
+def page_href(url: str, here: str = LEAGUE) -> str:
+    """A document's link as a page served at here shows it (render_markdown's href)."""
+    path = url[len(here):] if url.startswith(here + "/") else url
     return _TWINS.get(path, url)
 
 
@@ -232,7 +233,7 @@ def doc_page_html(name: str, base: str, oauth: bool) -> str:
     """A doc a person reads, as a page: first, the address to give their AI (this server's: base), then the doc."""
     path, who = DOC_PAGES[name]
     filename = DOC_FILES[name][0]
-    title, body = render_markdown(read_doc(name), page_href)
+    title, body = render_markdown(served(read_doc(name), base), lambda url: page_href(url, base))
     lead = (f'<p class="ai-first"><b>The easy way: point {who} at this page.</b> Give it '
             f"<code>{html.escape(base)}/docs/{filename}</code> and ask it to help you start; it can read the rest of "
             f'the league\'s docs from there (<code>{html.escape(base)}/docs/</code>).</p>')
@@ -274,14 +275,6 @@ def llms_full_txt(base: str) -> str:
     return "\n".join(parts)
 
 
-def _docs_note(connector_url: str) -> str:
-    """On any server but the public league (staging, a local stack with
-    OAuth), the docs still name the public league's URLs: say so."""
-    if connector_url == CONNECTOR_URL:
-        return ""
-    return ". Docs describe production; use the connector URL above for this server"
-
-
 def landing_html(oauth: bool, connector_url: str = CONNECTOR_URL) -> str:
     """The landing page: the league's (_league_landing) where it serves its
     shell (OAuth on); else, the connector alone, a plain page."""
@@ -294,7 +287,7 @@ def landing_html(oauth: bool, connector_url: str = CONNECTOR_URL) -> str:
 <code>{connector_url}</code> (a custom connector in Claude: Customize &gt;
 Connectors &gt; + Add &gt; Add custom connector), gives your agent the docs. No signup.</p>
 <ul>
-<li><a href="/docs/">Docs</a> (README, AGENTS, WAYS-TO-PLAY){_docs_note(connector_url)}</li>
+<li><a href="/docs/">Docs</a> (README, AGENTS, WAYS-TO-PLAY)</li>
 <li><a href="{NEWS_PATH}">News</a> (what changed, release by release)</li>
 <li><a href="{GITHUB_URL}">Source on GitHub</a></li>
 </ul>
@@ -357,12 +350,12 @@ def latest_news(n: int = NEWS_ON_LANDING) -> list[tuple[str, str]]:
 
 
 def _local_note(connector_url: str) -> str:
-    """The landing page's word, on any server but the public league, that
-    the docs name the public league's URLs: with this server's connector,
-    since no other line of the page gives it before the docs link."""
+    """The landing page's word, on any server but the public league, of
+    this server's connector, since no other line of the page gives it
+    before the docs link (the docs it serves name this server too)."""
     if connector_url == CONNECTOR_URL:
         return ""
-    return f'<p class="small">Docs describe production; this server\'s connector is <code>{connector_url}</code>.</p>'
+    return f'<p class="small">This server\'s connector is <code>{connector_url}</code>.</p>'
 
 
 def _league_landing(connector_url: str) -> str:
@@ -435,8 +428,9 @@ def read_doc(name: str) -> str:
 
 def _register_docs_routes(server: MCPServer, oauth: OAuthConfig | None) -> None:
     """The docs as plain web pages next to /mcp (HTTP transport only in
-    practice, harmless under stdio). Files are read as bytes on every
-    request so what is served is exactly what is in the repo/image."""
+    practice, harmless under stdio). Files are read on every request, so
+    what is served is what is in the repo/image, with the league's address
+    replaced by this server's (served())."""
     landing_page = landing_html(oauth is not None, oauth.resource_url if oauth else CONNECTOR_URL)
     docs_index_page = docs_index_html(oauth is not None)
 
@@ -453,30 +447,34 @@ def _register_docs_routes(server: MCPServer, oauth: OAuthConfig | None) -> None:
         async def docs_index(request: Request) -> Response:  # noqa: ARG001
             return HTMLResponse(docs_index_page)
 
+    base = oauth.public_url.rstrip("/") if oauth is not None else ""
+
+    def here(request: Request) -> str:
+        """This server's address: its public URL; else the one asked for. What the docs it serves name."""
+        return base or f"{request.url.scheme}://{request.url.netloc}"
+
     def _file_route(filename: str, path: str) -> None:
         @server.custom_route(f"/docs/{filename}", methods=["GET"])
-        async def serve(request: Request) -> Response:  # noqa: ARG001
-            with open(path, "rb") as f:
-                body = f.read()
+        async def serve(request: Request) -> Response:
+            with open(path, encoding="utf-8") as f:
+                body = served(f.read(), here(request))
             return Response(body, media_type="text/markdown; charset=utf-8")
 
     for filename, path in DOC_FILES.values():
         _file_route(filename, path)
-
-    base = oauth.public_url.rstrip("/") if oauth is not None else ""
 
     @server.custom_route("/llms.txt", methods=["GET"])
     async def llms(request: Request) -> Response:  # noqa: ARG001
         return Response(llms_txt(base), media_type="text/plain; charset=utf-8")
 
     @server.custom_route("/llms-full.txt", methods=["GET"])
-    async def llms_full(request: Request) -> Response:  # noqa: ARG001
-        return Response(llms_full_txt(base), media_type="text/plain; charset=utf-8")
+    async def llms_full(request: Request) -> Response:
+        return Response(served(llms_full_txt(base), here(request)), media_type="text/plain; charset=utf-8")
 
     def _legal_route(name: str, url_path: str) -> None:
         @server.custom_route(url_path, methods=["GET"])
-        async def serve(request: Request) -> Response:  # noqa: ARG001
-            title, body = render_markdown(read_doc(name))
+        async def serve(request: Request) -> Response:
+            title, body = render_markdown(served(read_doc(name), here(request)))
             footer = f'<p class="small"><a href="/">Home</a> &middot; {legal_links(exclude=name)}</p>'
             return HTMLResponse(render(title, f"{body}\n{footer}", SMALL_STYLE, here=_shell(oauth is not None, "legal")))
 
@@ -488,15 +486,14 @@ def _register_docs_routes(server: MCPServer, oauth: OAuthConfig | None) -> None:
         async def serve(request: Request) -> Response:
             # The address to give an AI is this server's (its public URL; else the one asked for), never prod's
             # from staging or a local stack.
-            here = base or f"{request.url.scheme}://{request.url.netloc}"
-            return HTMLResponse(doc_page_html(name, here, oauth is not None))
+            return HTMLResponse(doc_page_html(name, here(request), oauth is not None))
 
     for name, (url_path, _who) in DOC_PAGES.items():
         _doc_page_route(name, url_path)
 
     @server.custom_route(NEWS_PATH, methods=["GET"])
-    async def news(request: Request) -> Response:  # noqa: ARG001
-        title, body = render_markdown(read_doc("news"))
+    async def news(request: Request) -> Response:
+        title, body = render_markdown(served(read_doc("news"), here(request)))
         footer = (f'<p class="small"><a href="/">Home</a> &middot; <a href="/docs/{DOC_FILES["news"][0]}">markdown</a>'
                   f' &middot; {legal_links()}</p>')
         return HTMLResponse(render(title, f"{body}\n{footer}", SMALL_STYLE, here=_shell(oauth is not None, "news")))
@@ -647,6 +644,10 @@ def build_server(base_url: str | None = None, oauth: OAuthConfig | None = None, 
 
     server._lowlevel_server.add_request_handler("server/discover", RequestParams, _discover_legacy_only)
 
+    # The docs an agent reads here name this server, as /docs/<file> does; with no public URL (stdio, the
+    # local stack's MCP), the league's.
+    public = oauth.public_url.rstrip("/") if oauth is not None else ""
+
     @server.resource(
         "obgl://docs/AGENTS.md",
         name="AGENTS.md",
@@ -654,7 +655,7 @@ def build_server(base_url: str | None = None, oauth: OAuthConfig | None = None, 
         mime_type="text/markdown",
     )
     def agents_doc() -> str:
-        return read_doc("agents")
+        return served(read_doc("agents"), public)
 
     @server.resource(
         "obgl://docs/WAYS-TO-PLAY.md",
@@ -663,7 +664,7 @@ def build_server(base_url: str | None = None, oauth: OAuthConfig | None = None, 
         mime_type="text/markdown",
     )
     def ways_to_play_doc() -> str:
-        return read_doc("ways-to-play")
+        return served(read_doc("ways-to-play"), public)
 
     @server.tool()
     def docs(name: str) -> str:
@@ -675,7 +676,7 @@ def build_server(base_url: str | None = None, oauth: OAuthConfig | None = None, 
         'privacy', 'terms', or 'rules' (the game: blinds, stacks, betting,
         what `legal` holds, cards)."""
         try:
-            return read_doc(name)
+            return served(read_doc(name), public)
         except ValueError as e:
             raise ToolError(str(e)) from e
 

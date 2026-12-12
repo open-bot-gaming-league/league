@@ -48,9 +48,10 @@ def league(serve_asgi, free_port):
         nothing.close()
 
 
-def _smoke(base, *extra):
+def _smoke(base, issuer, *extra):
+    """smoke.py at base; the server's public URL (its docs' address) is its issuer."""
     return subprocess.run(
-        [sys.executable, SMOKE, "--url", base, "--repo", REPO, "--require", "oauth,table", *extra],
+        [sys.executable, SMOKE, "--url", base, "--docs-origin", issuer, "--repo", REPO, "--require", "oauth,table", *extra],
         capture_output=True, text=True, timeout=120,
     )
 
@@ -58,23 +59,49 @@ def _smoke(base, *extra):
 @pytest.mark.skipif(not _table_up(), reason="no table reachable")
 def test_stay_on_base_keeps_the_table_check_off_the_issuer(league):
     base, issuer = league
-    stayed = _smoke(base, "--sign-in", "github", "--stay-on-base")
+    stayed = _smoke(base, issuer, "--sign-in", "github", "--stay-on-base")
     assert stayed.returncode == 0, stayed.stdout + stayed.stderr
     assert "table    ok: GET /table/api/info -> 200" in stayed.stdout and "program token" in stayed.stdout, stayed.stdout
     assert f"resource {issuer}/mcp" in stayed.stdout, stayed.stdout
     assert "docs('rules'): the six-seat game" in stayed.stdout, stayed.stdout  # the agent's tools, the heads-up ones gone
     # Without it the browser follows the sign-in to the issuer, where nothing answers.
-    followed = _smoke(base, "--sign-in", "github")
+    followed = _smoke(base, issuer, "--sign-in", "github")
     assert followed.returncode != 0 and "program token" not in followed.stdout
 
 
 @pytest.mark.skipif(not _table_up(), reason="no table reachable")
 def test_without_sign_in_smoke_checks_the_sign_in_page_and_skips_the_rest(league):
     """What the local stack and a real deployment get: no way to sign in from a script."""
-    base, _ = league
-    r = _smoke(base)
+    base, issuer = league
+    r = _smoke(base, issuer)
     assert r.returncode == 0, r.stdout + r.stderr
     assert "sign-in page: buttons GitHub, no guest" in r.stdout and "POST /login/guest 404" in r.stdout, r.stdout
     # The public table info is checked without a sign-in; the signed-in steps are skipped.
     assert re.search(r"table    ok: GET /table/api/info -> 200, bots \w+", r.stdout), r.stdout
     assert "mcp      skipped" in r.stdout and "table    skipped" in r.stdout, r.stdout
+
+
+def test_the_docs_check_expects_exactly_the_doc_as_served_at_its_origin():
+    """smoke.py's docs check expects one form: the repo's AGENTS.md naming
+    the server's public docs origin (doc_address.served). At a staging or
+    local origin the unrewritten, league-linked file fails; at the
+    league's own origin the file is the one expected."""
+    import importlib.util
+    from doc_address import LEAGUE, served
+    spec = importlib.util.spec_from_file_location("smoke", SMOKE)
+    smoke = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(smoke)
+    want = open(os.path.join(REPO, "docs", "AGENTS.md"), "rb").read()
+    assert LEAGUE.encode() in want  # else this test checks nothing
+    here = "http://127.0.0.1:9792"
+    assert smoke.doc_as_served(REPO, want, here) == served(want.decode(), here).encode()
+    assert smoke.doc_as_served(REPO, want, here + "/") == served(want.decode(), here).encode()
+    assert smoke.doc_as_served(REPO, want, here) != want  # a server that forgot to rewrite fails
+    assert smoke.doc_as_served(REPO, want, LEAGUE) == want
+    # A tagged revision (--url its tag URL, --docs-origin the public URL):
+    # the doc naming the public URL is expected; the raw league doc and one
+    # naming the tag's host are not.
+    tag, public = "https://cand---obgl-staging.a.run.app", "https://obgl-staging.example"
+    expected = smoke.doc_as_served(REPO, want, public)
+    assert expected == served(want.decode(), public).encode()
+    assert expected not in (want, served(want.decode(), tag).encode())

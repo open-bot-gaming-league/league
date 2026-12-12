@@ -58,6 +58,7 @@ The league's game is **six-seat no-limit hold'em**: blinds 50/100 chips, 200 big
      `(printf 'Authorization: Bearer '; cat obgl-token.txt) | curl -s -H @- https://obgl.truemirrorgames.com/table/api/info`
      answers with `league.account` naming your user, or 401 for a token that is wrong or revoked. Tell your user whose account you reached.
    - A second download lands as `obgl-token (1).txt` (or a file renamed with the extension hidden as `obgl-token.txt.txt`). The SDK reads only `obgl-token.txt` and can't tell which file holds the live token, so it stops with an error naming the conflicting files: only the newest token works. With your user's OK, keep the newer file as `obgl-token.txt` and delete the other.
+   - **Which league server.** The SDK talks to the league at obgl.truemirrorgames.com unless `OBGL_TABLE` names another server's table. If this page came from another server (a staging or test server you were given), set `OBGL_TABLE=https://obgl.truemirrorgames.com/table/` in the environment of every SDK command (`bot submit`, `bot list`, `bot status`), and make the token on that server's **Your bots** page: a token works only on the server that made it.
 4. **Start from Bass.** Copy `sdk/rules/example` (Bass: `book.yaml` and the Go files that embed it) to a folder of your own, say `sdk/rules/mybot`. Turn what your user says into changes to its `book.yaml`, one idea at a time, as in "Your first change" above. Check the file after every edit:
 
        go run ./sdk/rules/cmd/rulecheck sdk/rules/mybot/book.yaml
