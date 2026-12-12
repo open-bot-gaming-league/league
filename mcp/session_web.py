@@ -260,13 +260,26 @@ def register_session_routes(server, sessions: SessionWeb) -> None:
     server.custom_route(SESSIONS_PATH + "/{id}", methods=["GET"])(sessions._page("session.html"))
 
 
+SEEDS = ("seed", "table_seed")  # the plan's, each table's in the plan (table[]), each table record's
+
+
+def _unseeded(d: dict) -> dict:
+    return {k: v for k, v in d.items() if k not in SEEDS}
+
+
 def public_plan(plan: dict, account: str) -> dict:
     """The plan as `account` sees it: a coach's version defending shows its
     label and version, not the account it is of, and a defending coach
-    sees no owner (an account id is never in the page's JSON but its own)."""
-    out = {k: v for k, v in plan.items() if k != "owner" or v == account}
+    sees no owner (an account id is never in the page's JSON but its own).
+    No seed, to anyone, the owner included, playing or done: the session's
+    seed and each table's give every card still to be dealt (the deck
+    stream, Go session.TableSeed), and the pages have no use for them. They
+    stay in the league's store, where a replay reads them."""
+    out = {k: v for k, v in _unseeded(plan).items() if k != "owner" or v == account}
     if "pool" in plan:
         out["pool"] = [{k: v for k, v in e.items() if k != "account" or v == account} for e in plan["pool"]]
+    if "table" in plan:
+        out["table"] = [_unseeded(t) for t in plan["table"]]
     return out
 
 
@@ -292,7 +305,8 @@ def public_tables(s: dict, account: str) -> list[dict]:
     output and first error, and its fault is said generically; its own
     bots' and the house fish's keep them.
     A failed table's error, which can carry a seated bot's own error text,
-    is said generically to a reader when another coach's bot sat there."""
+    is said generically to a reader when another coach's bot sat there.
+    No record keeps its table_seed (public_plan says why)."""
     plan = s["plan"]
     others = {e["name"] for e in plan.get("pool", []) if e.get("account") and e["account"] != account}
     if plan.get("owner") != account:
@@ -300,7 +314,7 @@ def public_tables(s: dict, account: str) -> list[dict]:
     out = []
     for r in s["tables"]:
         entries = r.get("entries", [])
-        r = {**r, "entries": [_public_entry(e) if e["name"] in others else e for e in entries]}
+        r = {**_unseeded(r), "entries": [_public_entry(e) if e["name"] in others else e for e in entries]}
         if r.get("error") and any(e["name"] in others for e in entries):  # its text may be that bot's own error
             r["error"] = HIDDEN_ERROR
         out.append(r)

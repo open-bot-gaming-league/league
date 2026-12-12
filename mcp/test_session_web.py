@@ -596,6 +596,56 @@ async def test_a_coach_whose_version_never_played_sees_nothing_of_the_session(un
         assert (await alice.get("/table/sessions/api/s/alices")).status_code == 200
 
 
+@pytest.fixture(params=[(p, k) for p in ("dir", "cloud") for k in ("playing", "done")], ids=lambda p: "-".join(p))
+def seeded_site(request, serve_asgi, free_port, monkeypatch, tmp_path):
+    """Alice's Lightweight session, Bob's version Badger defending, with a
+    plan seed long enough to look for; playing (no result, its tables'
+    records not their last) or done."""
+    from test_session_store import directory, file_all
+    store = MemoryStore()
+    where, how = request.param
+    d = directory(tmp_path, "alices", f"github:{USER_A['id']}", {"Badger": f"github:{USER_B['id']}"}, seed="16045690984833335023")
+    if where == "dir":
+        if how == "playing":
+            (d / "result.json").unlink()
+            for f in d.glob("tables/*.json"):
+                f.write_text(json.dumps({**json.loads(f.read_text()), "state": "running"}) + "\n")
+        monkeypatch.setenv("OBGL_SESSIONS_DIR", str(tmp_path))
+    else:
+        import session_blobs
+        blobs = session_blobs.MemoryBlobs()
+        file_all(asyncio.run, store, blobs, d, **({"playing": True, "last": False} if how == "playing" else {}))
+        monkeypatch.delenv("OBGL_SESSIONS_DIR", raising=False)
+        monkeypatch.setenv("OBGL_SESSION_HANDS_BUCKET", "hands")
+        monkeypatch.setattr(session_blobs, "GcsBlobs", lambda bucket: blobs)
+    plan = json.loads((d / "plan.json").read_text())
+    seeds = {plan["seed"], *(t["seed"] for t in plan["table"])}
+    seeds |= {json.loads(f.read_text())["table_seed"] for f in d.glob("tables/*.json")}
+    with _site(serve_asgi, free_port, store) as s:
+        yield s, how, seeds
+
+
+@pytest.mark.asyncio
+async def test_no_seed_in_anything_the_owner_or_a_defender_reads(seeded_site):
+    """A seed gives every card still to be dealt (the deck stream): the
+    plan's seed, each table's in the plan and in its record are in no
+    response the owner or a defending coach can read, while the session
+    plays or after it is done."""
+    site, how, seeds = seeded_site
+    assert len(seeds) == 3 and all(len(x) >= 18 for x in seeds)
+    for user, seat in ((USER_A, "Jaguar"), (USER_B, "Badger")):
+        async with site.browser(user) as b:
+            page = (await b.get("/table/sessions/api/s/alices")).json()
+            assert (page["session"]["state"] == "done") == (how == "done"), page["session"]["state"]
+            assert page["session"]["tables"] and page["session"]["plan"]["table"]  # the fields are there, less their seeds
+            for path in ("/table/sessions/api/list", "/table/sessions/api/s/alices", "/table/sessions/api/s/alices/stats",
+                         f"/table/sessions/api/s/alices/stats?seat={seat}", "/table/sessions/api/s/alices/hands.jsonl.gz"):
+                r = await b.get(path)
+                body = gzip.decompress(r.content) if path.endswith(".gz") else r.content
+                assert r.status_code == 200, (user["login"], path)
+                assert not [x for x in seeds if x.encode() in body], (user["login"], path)
+
+
 def test_another_coachs_raw_output_and_first_error_are_left_out_of_the_tables():
     """A bot's raw output, first error and fault detail are its coach's: the owner keeps
     its challenger's and the house fish's but not a defending coach's; a

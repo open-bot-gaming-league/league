@@ -122,7 +122,7 @@ type Result struct {
 // own stream (seeds.go), so no hand's cards depend on how many hands came
 // before.
 func Deck(seed uint64, hand, seats int) []engine.Card {
-	p := stream(seed, "deck", uint64(hand)).Perm(52)
+	p := deckStream(seed, uint64(hand)).Perm(52)
 	cs := make([]engine.Card, engine.RingCards(seats))
 	for i := range cs {
 		cs[i] = engine.Card(p[i])

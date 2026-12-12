@@ -2,7 +2,11 @@ package session
 
 import (
 	"fmt"
+	"math/rand/v2"
+	"slices"
 	"testing"
+
+	"github.com/open-bot-gaming-league/league/poker/engine"
 )
 
 // The streams' rule is fixed: a stored seed must deal the same cards and
@@ -11,11 +15,35 @@ func TestStreamsAreFixed(t *testing.T) {
 	if got := [2]uint64{TableSeed(1, 0), TableSeed(1, 1)}; got != [2]uint64{9171589269695500165, 10990309998133039731} {
 		t.Errorf("TableSeed(1, 0..1) = %v", got)
 	}
-	if got := fmt.Sprint(Deck(5, 17, 6)[:4]); got != "[Ks 5h 3s 9h]" {
+	if got := fmt.Sprint(Deck(5, 17, 6)[:4]); got != "[Qc 7c 4h Qs]" {
 		t.Errorf("Deck(5, 17, 6) starts %s", got)
 	}
 	if got := Draw(9, 3, 5); got != 1 {
 		t.Errorf("Draw(9, 3, 5) = %d", got)
+	}
+}
+
+// The cards are ChaCha8's, keyed with the deck stream's whole digest, not
+// the PCG every other stream uses.
+func TestTheDeckIsChaCha8(t *testing.T) {
+	for _, c := range [][2]uint64{{5, 17}, {0, 1}, {1 << 63, 99999}} {
+		p := rand.New(rand.NewChaCha8(digest(c[0], "deck", c[1]))).Perm(52)
+		d := Deck(c[0], int(c[1]), 6)
+		for i := range d {
+			if int(d[i]) != p[i] {
+				t.Fatalf("Deck(%d, %d) card %d: %v, ChaCha8 deals %v", c[0], c[1], i, d[i], engine.Card(p[i]))
+			}
+		}
+		if q := stream(c[0], "deck", c[1]).Perm(52); slices.Equal(q[:len(d)], p[:len(d)]) {
+			t.Fatalf("Deck(%d, %d): PCG deals the same cards", c[0], c[1])
+		}
+	}
+}
+
+// BenchmarkDeck is one hand's cards: the deck stream made and shuffled.
+func BenchmarkDeck(b *testing.B) {
+	for i := 0; b.Loop(); i++ {
+		Deck(7, i, 6)
 	}
 }
 

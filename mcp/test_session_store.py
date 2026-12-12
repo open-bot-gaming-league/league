@@ -41,16 +41,19 @@ def _respell(b: bytes, sid: str, sha: str | None) -> bytes:
 
 
 def directory(root: Path, sid: str, owner: str | None, defenders: dict[str, str] | None = None,
-              unseated: dict[str, str] | None = None, idle: dict[str, str] | None = None) -> Path:
+              unseated: dict[str, str] | None = None, idle: dict[str, str] | None = None, seed: str | None = None) -> Path:
     """The fixture copied as session sid of owner (None: no owner); with
     defenders ({pool name: account}), those pool bots are coaches' versions
     (a Lightweight session's league); with unseated ({name: account}), more
     coaches' versions in the plan's pool that no table seats; with idle,
-    ones seated at a table that played no hand there."""
+    ones seated at a table that played no hand there; seed: the plan's seed
+    (the fixture's is 7, too short to look for in a response)."""
     d = root / sid
     shutil.copytree(FIXTURE, d)
     plan = json.loads((d / "plan.json").read_text())
     plan["session"] = sid
+    if seed is not None:
+        plan["seed"] = seed
     for e in plan["pool"]:
         if e["name"] in (defenders or {}):
             e.update(account=defenders[e["name"]], version=1)
