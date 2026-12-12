@@ -5,8 +5,13 @@ the arena's session runner writes, $OBGL_SESSIONS_DIR) or from the cloud
 store the session worker files into (session_store.py,
 $OBGL_SESSION_HANDS_BUCKET), registered by server.py only when one of
 them is set. They sit under /table for its sign-in
-cookies, and are for the signed-in browser only: a program token is
-refused (403), a session that is not the account's is no session (404).
+cookies, and are for the signed-in browser, but for one session's two
+reads (api/s/<id> and its /stats), which a program token may make too: the
+SDK's `bot report` prints them, so the coding agent that submitted a bot
+can read its session itself. A program token is refused (403) everywhere
+else here. Either way a session that is not the account's is no session
+(404): one it owns, or one a version of its defended in (session_dir.seats),
+read as the signed-in browser reads it (public_plan, public_tables).
 An account's sessions are those whose plan names it as owner.
 
     GET /table/sessions/                    the list (sign-in first if needed)
@@ -21,10 +26,10 @@ An account's sessions are those whose plan names it as owner.
                                             session for one of the account's bots (session_start.py),
                                             where sessions are queued here; 400 for one refused,
                                             403 from another origin, 415 for a body that is not JSON
-    GET /table/sessions/api/s/<id>          {session, log, row, stops}: plan, tables' latest records, result, state,
+    GET /table/sessions/api/s/<id>          {session, log, row, stops} (a program token too): plan, tables' latest records, result, state,
                                             how its run went (compute); its row in the list (the two summary lines);
                                             words for why tables and sessions stop (session_dir STOPS, SESSION_STOPS)
-    GET /table/sessions/api/s/<id>/stats    the report's boards (session_dir.Boards)
+    GET /table/sessions/api/s/<id>/stats    the report's boards (session_dir.Boards) (a program token too)
     GET /table/sessions/api/s/<id>/hands.jsonl.gz   its hand logs, for download (410 once deleted)
 """
 
@@ -47,7 +52,7 @@ from session_dir import SESSION_STOPS, STOPS, defense_row, run_log, seats, start
 from session_queue import QueueError
 from session_start import SessionStarter
 from session_store import Expired, SessionStore
-from account_web import _PAGE_HEADERS, BROWSER, SESSIONS_PATH, AccountWeb, ApiError, _here
+from account_web import _PAGE_HEADERS, BROWSER, PROGRAM, SESSIONS_PATH, AccountWeb, ApiError, _here
 
 STATIC = Path(__file__).parent / "sessions"
 FILES = ("sessions.js", "sessions.css")
@@ -218,14 +223,18 @@ class SessionWeb:
             raise ApiError(getattr(e, "status", 400), str(e)) from None
         return {**started, "url": f"{SESSIONS_PATH}/{started['session']}"}
 
-    def api(self, handler: Callable[[str, Request], dict | Awaitable[dict]]) -> Callable[[Request], Awaitable[Response]]:
+    def api(self, handler: Callable[[str, Request], dict | Awaitable[dict]], *,
+            programs: bool = False) -> Callable[[Request], Awaitable[Response]]:
+        """A route of the API: for the signed-in browser, and with programs
+        for a program token too (PROGRAM: what the token's account may read
+        is what its browser may)."""
         async def route(request: Request) -> Response:
             fresh, headers = None, {"Cache-Control": "no-store"}
             try:
                 account, fresh, party = await self.web.caller(request)
                 if account is None:
                     raise ApiError(401, "sign in first", signIn=self.web.signin_url(SESSIONS_PATH + "/"))
-                if party is None or party.kind != BROWSER:
+                if party is None or party.kind != BROWSER and not (programs and party.kind == PROGRAM):
                     raise ApiError(403, "the session pages are for the browser, signed in")
                 if inspect.iscoroutinefunction(handler):
                     result = await handler(account, request)
@@ -251,8 +260,8 @@ def register_session_routes(server, sessions: SessionWeb) -> None:
     server.custom_route(SESSIONS_PATH + "/api/list", methods=["GET"])(sessions.api(sessions.list))
     if sessions.starter is not None:
         server.custom_route(SESSIONS_PATH + "/api/new", methods=["POST"])(sessions.api(sessions.new))
-    server.custom_route(SESSIONS_PATH + "/api/s/{id}", methods=["GET"])(sessions.api(sessions.one))
-    server.custom_route(SESSIONS_PATH + "/api/s/{id}/stats", methods=["GET"])(sessions.api(sessions.stats))
+    server.custom_route(SESSIONS_PATH + "/api/s/{id}", methods=["GET"])(sessions.api(sessions.one, programs=True))
+    server.custom_route(SESSIONS_PATH + "/api/s/{id}/stats", methods=["GET"])(sessions.api(sessions.stats, programs=True))
     server.custom_route(SESSIONS_PATH + "/api/s/{id}/hands.jsonl.gz", methods=["GET"])(sessions.hands)
     server.custom_route(SESSIONS_PATH + "/static/{name}", methods=["GET"])(sessions.asset)
     for path in (SESSIONS_PATH, SESSIONS_PATH + "/"):

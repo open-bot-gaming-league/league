@@ -322,7 +322,7 @@ StopReasons, poker/arena/session/record.go; "" for a table whose last
 record never came, which the merge counts under no reason), 'Stopped by
 ...'. The one copy: the pages get it from the session API."""
 
-SESSION_STOPS = {"target": f"its target ({session_scheduler.HANDS_MIN:,} hands over {session_scheduler.WALL_MIN:g} s of play)",
+SESSION_STOPS = {"target": f"its target (its size in hands, over at least {session_scheduler.WALL_MIN:g} s of play)",  # 10,000 or 100,000
                  "hands_max": f"the {session_scheduler.HANDS_MAX:,}-hand limit",
                  "wall_max": f"the {session_scheduler.WALL_MAX / 60:g}-minute limit", "budget": "its budget",
                  "start_failed": "no table starting", "outgrown": "the challenger outgrowing a whole seat's memory"}

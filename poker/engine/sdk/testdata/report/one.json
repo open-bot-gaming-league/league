@@ -1,0 +1,100 @@
+{
+ "session": {
+  "id": "alices",
+  "state": "done",
+  "compute": {
+   "stop": null
+  }
+ },
+ "log": [
+  {
+   "table": null,
+   "hand": 0,
+   "text": "Plan: 2 tables of up to 40 hands, Jaguar against 3 bots",
+   "field": "plan"
+  },
+  {
+   "table": 0,
+   "hand": 0,
+   "text": "Table 0: its bots loaded in 0.0 s",
+   "field": "wall.load_ms"
+  },
+  {
+   "table": 1,
+   "hand": 0,
+   "text": "Table 1: its bots loaded in 0.0 s",
+   "field": "wall.load_ms"
+  },
+  {
+   "table": 0,
+   "hand": 1,
+   "text": "Table 0: hand 1 played",
+   "field": "hands"
+  },
+  {
+   "table": 0,
+   "hand": 1,
+   "text": "Table 0: the minute of play starts",
+   "field": "wall.clock0"
+  },
+  {
+   "table": 1,
+   "hand": 1,
+   "text": "Table 1: hand 1 played",
+   "field": "hands"
+  },
+  {
+   "table": 1,
+   "hand": 1,
+   "text": "Table 1: the minute of play starts",
+   "field": "wall.clock0"
+  },
+  {
+   "table": 0,
+   "hand": 40,
+   "text": "Table 0: stopped after 40 hands (by the hand cap)",
+   "field": "stop_reason"
+  },
+  {
+   "table": 1,
+   "hand": 40,
+   "text": "Table 1: stopped after 40 hands (by the hand cap)",
+   "field": "stop_reason"
+  },
+  {
+   "table": null,
+   "hand": 80,
+   "text": "Done: 80 hands, +1912.6 ± 1117.1 bb/100",
+   "field": "result"
+  }
+ ],
+ "row": {
+  "challenger": "Jaguar",
+  "tables": 2,
+  "hands": 80,
+  "net_bb": 1530.08,
+  "bb_per_100": 1912.6,
+  "se_bb_per_100": 1117.0655227657412,
+  "place": 1,
+  "players": 4,
+  "opponents": [
+   "Anglerfish",
+   "Badger",
+   "Cheetah"
+  ]
+ },
+ "seats": [
+  "Jaguar"
+ ],
+ "defense": false,
+ "stops": {
+  "session": {
+   "target": "its target (its size in hands, over at least 60 s of play)",
+   "hands_max": "the 100,000-hand limit",
+   "wall_max": "the 5-minute limit",
+   "budget": "its budget",
+   "start_failed": "no table starting",
+   "outgrown": "the challenger outgrowing a whole seat's memory"
+  }
+ }
+}

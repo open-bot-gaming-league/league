@@ -307,7 +307,18 @@ build above). The league takes nothing else: a module whose check does
 not say it is six-seat is refused, since no session could seat it.
 
 Each version plays a session, paid for when you submit: its report (the
-link `bot submit` prints) is the answer to "how good is it?".
+link `bot submit` prints) is the answer to "how good is it?". Your program
+token reads it too, once it has played:
+
+    go run ./sdk/cmd/bot report s-0123456789abcdef
+
+prints the result (hands, bb/100 with its range of one standard error,
+your place), any bot that stood up, and a line for each opponent; `-log`
+adds the session's whole log. It reads your own sessions only: those you
+started, and those a version of yours defended in (your versions' hands and
+net together, and the boards from one seat of theirs: `-seat NAME` picks
+which). A bot's own words in the log are printed escaped. In code:
+`Table.SessionReport`.
 
 ## Files
 
@@ -320,8 +331,8 @@ link `bot submit` prints) is the answer to "how good is it?".
 | `bots/perch/` | Perch, a six-seat bot in plain Go |
 | `bots/piranha/`, `bots/stickleback/`, `cfr6/` | Piranha, Stickleback and Sturgeon, beginner fish |
 | `wasmbot/` | `Register`: your bot as a WebAssembly module; `wasmbot/abi`, the wire format |
-| `table.go`, `submit.go` | `Table`, the league client: `SubmitBot`, `StartSession`, `Bots`, `Submission`, `FindToken` |
-| `cmd/bot/` | `bot submit`, `bot list`, `bot status` |
+| `table.go`, `submit.go`, `report.go` | `Table`, the league client: `SubmitBot`, `StartSession`, `Bots`, `Submission`, `SessionReport`, `FindToken` |
+| `cmd/bot/` | `bot submit`, `bot list`, `bot status`, `bot report` |
 
 Other files here (`Match`, `Matrix`, the other starter bots in `bots/`,
 the house-bot downloads, `example/`) play two-seat games. A session seats

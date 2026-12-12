@@ -1,5 +1,5 @@
-// Command bot submits your bot to the league, and lists the ones you have
-// submitted. A submitted bot is a WebAssembly module (your bot built with
+// Command bot submits your bot to the league, lists the ones you have
+// submitted, and reports how their sessions went. A submitted bot is a WebAssembly module (your bot built with
 // GOOS=wasip1) and, if it reads any, a folder of data files: at most 64 MB
 // of module and 16 GB of data. The league checks the module and keeps it
 // as the next version of the bot by that name; submit waits for that
@@ -30,6 +30,7 @@
 //	go run ./sdk/cmd/bot submit -name mybot [-version N] [-size 10000|100000]   # play it again
 //	go run ./sdk/cmd/bot list
 //	go run ./sdk/cmd/bot status SUBMISSION   # where a submission stands
+//	go run ./sdk/cmd/bot report [-log] [-seat NAME] SESSION   # how a session went: its result and each opponent
 //
 // It builds nothing: it uploads what you give it. The program token comes
 // from OBGL_TOKEN or obgl-token.txt (as for playing your table); OBGL_TABLE
@@ -66,11 +67,13 @@ func main() {
 		err = list(ctx, os.Args[2:])
 	case "status":
 		err = status(ctx, os.Args[2:])
+	case "report":
+		err = report(ctx, os.Args[2:])
 	default:
 		usage()
 	}
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "bot:", err)
+		fmt.Fprintln(os.Stderr, "bot:", sdk.Plain(err.Error())) // a server's or a bot's words: printable
 		os.Exit(1)
 	}
 }
@@ -86,7 +89,7 @@ league: the same as practice, and for 7 days after the league accepts it, it
 To choose differently, submit again.`
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: bot submit -name NAME -wasm FILE [-data DIR] [-division beginner|practice|league] [-size 10000|100000]\n       bot submit -name NAME [-version N] [-size 10000|100000]\n       bot list\n       bot status SUBMISSION")
+	fmt.Fprintln(os.Stderr, "usage: bot submit -name NAME -wasm FILE [-data DIR] [-division beginner|practice|league] [-size 10000|100000]\n       bot submit -name NAME [-version N] [-size 10000|100000]\n       bot list\n       bot status SUBMISSION\n       bot report [-log] [-seat NAME] SESSION")
 	os.Exit(2)
 }
 
@@ -191,6 +194,35 @@ func status(ctx context.Context, args []string) error {
 		fmt.Printf("submission %s (%s): open: not finalized yet (run the same submit again)\n", s.ID, s.Name)
 	default:
 		fmt.Printf("submission %s (%s): %s\n", s.ID, s.Name, s.State)
+	}
+	return nil
+}
+
+// report prints a session of yours as its page reads it (sdk.SessionReport.Lines);
+// with -log, its whole log after.
+func report(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("report", flag.ExitOnError)
+	all := fs.Bool("log", false, "print the session's whole log too: a line for each thing its tables' records say happened")
+	seat := fs.String("seat", "", "the seat whose boards to print, one of yours in it (default: the first)")
+	fs.Parse(args)
+	if fs.NArg() != 1 {
+		usage()
+	}
+	t, err := league()
+	if err != nil {
+		return err
+	}
+	r, err := t.SessionReport(ctx, fs.Arg(0), *seat)
+	if err != nil {
+		return err
+	}
+	for _, l := range r.Lines() {
+		fmt.Println(l)
+	}
+	if *all {
+		for _, l := range r.Log {
+			fmt.Println("log:", sdk.Plain(l.Text))
+		}
 	}
 	return nil
 }

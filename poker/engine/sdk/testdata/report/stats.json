@@ -1,0 +1,62 @@
+{
+ "hands": 80,
+ "you": {
+  "hands": 80,
+  "vpip": 39,
+  "pfr": 23,
+  "cbet_chances": 5,
+  "cbet": 4,
+  "fcb_chances": 6,
+  "fcb": 4
+ },
+ "opponents": [
+  {
+   "name": "Anglerfish",
+   "hands": 80,
+   "copies": 2,
+   "seat_hands": 120,
+   "vpip": 38,
+   "pfr": 26,
+   "together": 20,
+   "net": 76.88,
+   "challenger_net": 440.9,
+   "together_net": 442.9,
+   "cbet_chances": 8,
+   "cbet": 4,
+   "fcb_chances": 8,
+   "fcb": 8
+  },
+  {
+   "name": "Badger",
+   "hands": 80,
+   "copies": 2,
+   "seat_hands": 120,
+   "vpip": 25,
+   "pfr": 14,
+   "together": 10,
+   "net": 244.13,
+   "challenger_net": 214.09,
+   "together_net": 211.09,
+   "cbet_chances": 6,
+   "cbet": 5,
+   "fcb_chances": 4,
+   "fcb": 2
+  },
+  {
+   "name": "Cheetah",
+   "hands": 80,
+   "copies": 2,
+   "seat_hands": 160,
+   "vpip": 117,
+   "pfr": 44,
+   "together": 36,
+   "net": -1851.09,
+   "challenger_net": 875.09,
+   "together_net": 877.74,
+   "cbet_chances": 14,
+   "cbet": 13,
+   "fcb_chances": 27,
+   "fcb": 8
+  }
+ ]
+}

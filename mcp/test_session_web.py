@@ -134,14 +134,32 @@ async def test_another_accounts_session_is_no_session(sessions_site):
 
 
 @pytest.mark.asyncio
-async def test_a_program_token_is_refused(sessions_site):
+async def test_a_program_token_reads_its_own_sessions_report_and_nothing_else(sessions_site):
+    """The SDK's `bot report`: a program token reads one of its account's
+    sessions (api/s/<id> and its /stats) exactly as its signed-in browser
+    does; another account's session is no session (404); the list (403) and
+    the hand logs (401, as before) stay the browser's; a revoked token reads
+    nothing (401)."""
+    reads = ("/table/sessions/api/s/alices", "/table/sessions/api/s/alices/stats")
     async with sessions_site.browser(USER_A) as alice:
-        r = await alice.post("/table/api/token", json={"label": "mine"})
-        token = r.json()["token"]
+        token = (await alice.post("/table/api/token", json={"label": "mine"})).json()["token"]
+        seen = [(await alice.get(path)).json() for path in reads]
+    auth = {"Authorization": f"Bearer {token}"}
     async with httpx2.AsyncClient(base_url=sessions_site.base, timeout=10) as http:
-        for path in ("/table/sessions/api/list", "/table/sessions/api/s/alices", "/table/sessions/api/s/alices/stats"):
-            r = await http.get(path, headers={"Authorization": f"Bearer {token}"})
-            assert r.status_code == 403, path
+        for path, want in zip(reads, seen):
+            r = await http.get(path, headers=auth)
+            assert r.status_code == 200 and r.headers["cache-control"] == "no-store", path
+            assert r.json() == want and "set-cookie" not in r.headers, path
+        for sid in ("bobs", "nobodys", "none"):
+            for tail in ("", "/stats"):
+                assert (await http.get(f"/table/sessions/api/s/{sid}{tail}", headers=auth)).status_code == 404, (sid, tail)
+        assert (await http.get("/table/sessions/api/list", headers=auth)).status_code == 403
+        assert (await http.get("/table/sessions/api/s/alices/hands.jsonl.gz", headers=auth)).status_code == 401  # as before
+    async with sessions_site.browser(USER_A) as alice:
+        assert (await alice.post("/table/api/token/revoke", json={})).status_code == 200
+    async with httpx2.AsyncClient(base_url=sessions_site.base, timeout=10) as http:
+        for path in reads:
+            assert (await http.get(path, headers=auth)).status_code == 401, path
 
 
 @pytest.mark.asyncio
@@ -714,6 +732,12 @@ async def test_a_defending_coach_sees_the_session_from_its_versions_seat(defense
             assert (await bob.get(f"/table/sessions/api/s/alices/stats?seat={seat}")).status_code == 404, seat
         r = await bob.get("/table/sessions/api/s/alices/hands.jsonl.gz")
         assert r.status_code == 200 and gzip.decompress(r.content)  # all seats' cards: the same file as Alice's
+        token = (await bob.post("/table/api/token", json={"label": "bobs"})).json()["token"]
+    async with httpx2.AsyncClient(base_url=defense_site.base, timeout=10) as http:  # Bob's program reads what Bob's page does
+        auth = {"Authorization": f"Bearer {token}"}
+        assert (await http.get("/table/sessions/api/s/alices", headers=auth)).json() == one
+        assert (await http.get("/table/sessions/api/s/alices/stats", headers=auth)).json() == st
+        assert (await http.get("/table/sessions/api/s/alices/stats?seat=Jaguar", headers=auth)).status_code == 404
 
 
 def test_a_defense_moves_the_defenders_week_and_not_the_challengers(tmp_path):
@@ -759,3 +783,71 @@ async def test_no_other_account_id_in_anything_a_defender_or_the_owner_reads(def
                 r = await b.get(path)
                 body = gzip.decompress(r.content) if path.endswith(".gz") else r.content
                 assert r.status_code == 200 and other.encode() not in body, (user["login"], path)
+
+
+SDK_REPORT = Path(__file__).parent.parent / "poker" / "engine" / "sdk" / "testdata" / "report"
+
+
+ROW_READ = ("challenger", "tables", "hands", "net_bb", "bb_per_100", "se_bb_per_100", "place", "players", "opponents")
+
+
+def _sdk_reads(one: dict, stats: dict) -> dict:
+    """What the SDK's SessionReport reads of a session's two answers
+    (poker/engine/sdk/report.go): the rest of them it ignores."""
+    s = one["session"]
+    return {"one": {"session": {"id": s["id"], "state": s["state"], "compute": {"stop": s["compute"].get("stop")}},
+                    "log": one["log"], "row": {k: one["row"][k] for k in ROW_READ}, "seats": one["seats"], "defense": one["defense"],
+                    "stops": {"session": one["stops"]["session"]}},
+            "stats": {"hands": stats["hands"], "you": stats["you"], "opponents": stats["opponents"]}}
+
+
+@pytest.mark.asyncio
+async def test_the_sdks_report_testdata_is_what_the_server_answers(sessions_site):
+    """The SDK's report test (sdk/report_test.go) reads sdk/testdata/report:
+    it must be what this server answers a program token for the fixture,
+    so the two can't drift apart. OBGL_WRITE_SDK_TESTDATA=1 writes it."""
+    async with sessions_site.browser(USER_A) as alice:
+        token = (await alice.post("/table/api/token", json={"label": "sdk"})).json()["token"]
+    auth = {"Authorization": f"Bearer {token}"}
+    async with httpx2.AsyncClient(base_url=sessions_site.base, timeout=10) as http:
+        got = _sdk_reads((await http.get("/table/sessions/api/s/alices", headers=auth)).json(),
+                         (await http.get("/table/sessions/api/s/alices/stats", headers=auth)).json())
+    if os.environ.get("OBGL_WRITE_SDK_TESTDATA") == "1":
+        SDK_REPORT.mkdir(parents=True, exist_ok=True)
+        for name, body in got.items():
+            (SDK_REPORT / f"{name}.json").write_text(json.dumps(body, indent=1, ensure_ascii=False) + "\n")
+    for name, body in got.items():
+        assert json.loads((SDK_REPORT / f"{name}.json").read_text()) == body, name
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(shutil.which("go") is None, reason="no go on PATH")
+async def test_the_sdks_bot_report_prints_a_session_of_its_accounts(sessions_site, tmp_path):
+    """`go run ./sdk/cmd/bot report`, as a coach's agent runs it after a
+    submit: the result and each opponent in plain lines, from this server;
+    another account's session is no session; -log adds the log."""
+    import subprocess
+    import anyio.to_thread
+
+    engine = Path(__file__).parent.parent / "poker" / "engine"
+    built = subprocess.run(["go", "build", "-o", str(tmp_path / "bot"), "./sdk/cmd/bot"], cwd=engine,
+                           capture_output=True, text=True, timeout=600)
+    assert built.returncode == 0, built.stderr
+    async with sessions_site.browser(USER_A) as alice:
+        token = (await alice.post("/table/api/token", json={"label": "agent"})).json()["token"]
+    env = {**os.environ, "OBGL_TABLE": f"{sessions_site.base}/table/", "OBGL_TOKEN": token}
+
+    def bot(*args):
+        return subprocess.run([str(tmp_path / "bot"), *args], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=120)
+
+    result = json.loads((FIXTURE / "result.json").read_text())
+    done = await anyio.to_thread.run_sync(lambda: bot("report", "alices"))
+    assert done.returncode == 0, done.stdout + done.stderr
+    lines = done.stdout.splitlines()
+    assert lines[0] == "session alices (Jaguar): done, 2 tables", lines
+    assert lines[1].startswith(f"{result['hands']} hands, {result['net_bb']:+.1f} bb, {result['bb_per_100']:+.1f} bb/100 \u00b1 "), lines
+    assert [line.split(":")[0] for line in lines if line.startswith("vs ")] == ["vs Anglerfish (x2)", "vs Badger (x2)", "vs Cheetah (x2)"], lines
+    done = await anyio.to_thread.run_sync(lambda: bot("report", "-log", "alices"))
+    assert done.returncode == 0 and done.stdout.splitlines()[:len(lines)] == lines and "log: Plan: 2 tables" in done.stdout
+    done = await anyio.to_thread.run_sync(lambda: bot("report", "bobs"))
+    assert done.returncode == 1 and "no such session" in done.stderr, done.stdout + done.stderr

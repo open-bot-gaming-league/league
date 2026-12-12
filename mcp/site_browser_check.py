@@ -440,7 +440,7 @@ def main():
                 status = page.locator("#content #status").inner_text()
             finally:
                 page.unroute(one, waves)
-            assert status.startswith("Stopped by its target (10,000 hands") and "a bot outgrowing its memory \u00D7 1" in status, status
+            assert status.startswith("Stopped by its target (its size in hands") and "a bot outgrowing its memory \u00D7 1" in status, status
             assert status.count("\u00D7") == 1, status  # the tables' stopped (the session's own stop) is not named again
 
             def lost_and_given_up(route):
