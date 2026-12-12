@@ -249,9 +249,13 @@ Piranha's and Sturgeon's data are separate
 files; without them (`-fish-data`, a folder holding `piranha/` and
 `sturgeon/`) they are left out and their chairs drawn from the other
 fish. `poker/arena` builds with cgo
-(wasmtime), so it needs a C compiler. Its wasm runtime does not link under
-Go 1.27.4 yet (golang/go#83126); `GOTOOLCHAIN=go1.27.3` makes `go`
-download and use Go 1.27.3 for it. Building your bot (above) uses any Go.
+(wasmtime), so it needs a C compiler; on Windows, which usually has none,
+run try inside WSL. Its wasm runtime does not link under Go 1.27.4 yet
+(golang/go#83126), so try needs Go 1.27.3 exactly: `GOTOOLCHAIN=go1.27.3`
+makes `go` download and use it. Building your bot (above) and submitting
+it need neither a C compiler nor that Go. The league refuses a module that
+won't load or start, but not one that faults or plays illegal moves in play
+(try catches those), so try is optional on a first run.
 
 try gives your bot a seat's whole memory limit, 2 GiB. A session gives
 it the reservation made from the peak the league's check measured
