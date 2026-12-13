@@ -105,7 +105,8 @@ class RingWeb:
         who = {"seat": seat} if seat is not None else {"owner": account}
         if method == "POST":
             # Every spelling of owner, seat and table goes: the ring table would read "Owner" as owner.
-            body = {k: v for k, v in (body or {}).items() if k.casefold() not in ("owner", "seat", "table")}
+            # So does version: a coach's version runs code its caller vouches for, so a page never names one.
+            body = {k: v for k, v in (body or {}).items() if k.casefold() not in ("owner", "seat", "table", "version")}
             body = {**body, **who, **({"table": table} if table is not None else {})}
             call = lambda: self.client.request_json("POST", "api/" + name, body=body)  # noqa: E731
         else:

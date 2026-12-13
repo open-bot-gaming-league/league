@@ -33,6 +33,7 @@ type entrant struct {
 	Name        string
 	module      string // its module's sha, for the log
 	precompiled bool   // loaded from its native artifact, for the log
+	reserve     uint64 // the memory each of its seats is limited to with -memory (0 without): a chair holds the pool's largest (chairBase)
 	Seat        func() (sdk.Bot, error)
 }
 
@@ -44,6 +45,23 @@ type player struct {
 	pooled int  // 1 + its index in the pool; 0 for a person or an agent
 	closed bool // its sandbox is closed: it has stood up, or never sat
 	drawn  bool // queued by a random draw (draw), not by name: settle may draw again
+	// version is the coach's version this seat is (versions.go), nil for
+	// a bot from the pool or a person; loading says its bot is still
+	// being loaded: the table deals no hand it would play (waitsToLoad).
+	version *version
+	loading bool
+	// limit is its sandbox's memory limit with -memory (0: Limits' own).
+	// held is what it holds of the server's memory itself, given back
+	// when its sandbox closes (for a version still loading, loadStarted,
+	// when its load has finished): its whole limit while it waits for a
+	// chair, beside whoever sits there; once it sits (covered), only what
+	// its limit passes its chair's share (chairBase), which the table
+	// holds for whoever sits in the chair.
+	limit       uint64
+	held        uint64
+	covered     bool
+	mem         *budget
+	loadStarted bool
 }
 
 // Fault passes on the bot's fault, so that the table stands up a bot that
@@ -62,9 +80,42 @@ func (p *player) Submits() bool {
 }
 
 func (p *player) close() {
+	if p.closed {
+		return
+	}
 	p.closed = true
+	if p.loading && p.loadStarted {
+		return // its load still holds what it took: load closes what it made and gives it back
+	}
 	if c, ok := p.Bot.(interface{ Close() error }); ok {
 		c.Close()
+	}
+	p.mem.give(p.held)
+	p.held = 0
+}
+
+// cover moves what a player holds to its chair's share once it sits:
+// it keeps only what its limit passes the share, and gives back the
+// rest. The caller holds tb.mu.
+func (tb *table) cover(p *player) {
+	if p.covered {
+		return
+	}
+	p.covered = true
+	keep := p.limit - min(p.limit, tb.chairMem)
+	if p.held > keep {
+		p.mem.give(p.held - keep)
+		p.held = keep
+	}
+}
+
+// coverSeated covers each chair's sitter (cover): run after the table
+// moves on, which seats who was queued. Until then a sitter newly seated
+// is counted twice, its whole limit and its chair's share: more than it
+// holds, never less. The caller holds tb.mu.
+func (tb *table) coverSeated() {
+	for c := range seats {
+		tb.cover(tb.t.Seated(c).Player.(*player))
 	}
 }
 
@@ -84,18 +135,32 @@ type server struct {
 	// a snapshot holds the table's seed.
 	snapshots bool
 
+	// mem is the memory the server's seats may hold in all (-memory): a
+	// table, a restore or a seat change that would hold more is refused,
+	// busy (503). nil: no limit.
+	mem *budget
+	// versions loads the coaches' versions a chair is given (versions.go).
+	versions session.Fetcher
+
 	mu     sync.Mutex
 	tables map[string]*table
 	mine   map[string]string // each owner's play table: the one they opened last
 	codes  map[string]string // each seat code's table (seats.go)
 	// restoring is the tables being restored (api/restore), by id.
 	restoring map[string]bool
+	// opening counts the tables admitted (admit) and not yet added.
+	opening int
+	// loading counts the loads of versions under way (load).
+	loading sync.WaitGroup
 }
 
 func newServer(pool []entrant, hands, maxTables int, idle time.Duration) *server {
+	lg := slog.New(slog.NewJSONHandler(os.Stderr, nil))
 	return &server{pool: pool, hands: hands, maxTables: maxTables, idle: idle, now: time.Now, seed: randomSeed,
-		log: slog.New(slog.NewJSONHandler(os.Stderr, nil)), tables: map[string]*table{}, mine: map[string]string{}, codes: map[string]string{},
-		restoring: map[string]bool{}}
+		log: lg, tables: map[string]*table{}, mine: map[string]string{}, codes: map[string]string{},
+		restoring: map[string]bool{},
+		// Work is set by main (-work), and by a test.
+		versions: session.Fetcher{Source: newURLSource(maxFile), Now: time.Now, Log: lg}}
 }
 
 // randomSeed is a seed no one can guess: never 0, which asks for one.
@@ -121,6 +186,9 @@ type table struct {
 	now      func() time.Time
 	pool     []entrant    // to seat a bot where an AI was
 	unloaded map[int]bool // pool bots that failed to load here, by pooled (draw)
+	mem      *budget      // the server's (server.mem)
+	base     uint64       // what the table holds of mem for its chairs (holdChairs), given back as it closes
+	chairMem uint64       // each chair's share of base: the pool's largest seat (chairBase)
 	swapped  int          // the bots seated so far where an AI was
 	t        *session.Table
 	seq      int64     // the snapshots the table has emitted (snapshot.go)
@@ -155,16 +223,24 @@ func (s *server) handler(page fs.FS) http.Handler {
 	return m
 }
 
-// apiError is an error with its HTTP status.
+// apiError is an error with its HTTP status. busy marks a server with no
+// room for what was asked (503): its answer says {"busy": true}, so the
+// caller may ask another.
 type apiError struct {
 	status int
 	msg    string
+	busy   bool
 }
 
 func (e apiError) Error() string { return e.msg }
 
 func refuse(status int, format string, args ...any) error {
-	return apiError{status, fmt.Sprintf(format, args...)}
+	return apiError{status: status, msg: fmt.Sprintf(format, args...)}
+}
+
+// busy refuses what the server has no room for.
+func busy(format string, args ...any) error {
+	return apiError{status: http.StatusServiceUnavailable, msg: fmt.Sprintf(format, args...), busy: true}
 }
 
 func (s *server) api(fn func(*http.Request) (any, error)) http.HandlerFunc {
@@ -179,7 +255,10 @@ func (s *server) api(fn func(*http.Request) (any, error)) http.HandlerFunc {
 				status = ae.status
 			}
 			w.WriteHeader(status)
-			v = map[string]string{"error": err.Error()}
+			v = map[string]any{"error": err.Error()}
+			if ae.busy {
+				v = map[string]any{"error": err.Error(), "busy": true}
+			}
 		}
 		json.NewEncoder(w).Encode(v)
 	}
@@ -305,10 +384,26 @@ func (s *server) newTable(r *http.Request) (any, error) {
 	if q.Seed == 0 {
 		q.Seed = s.seed()
 	}
+	owner := ""
+	if owned {
+		owner = q.Owner
+	}
+	if err := s.admit(owner); err != nil {
+		return nil, err
+	}
+	added := false
+	defer func() {
+		if !added {
+			s.unadmit()
+		}
+	}()
 	var id [8]byte
 	rand.Read(id[:])
 	tb := &table{id: hex.EncodeToString(id[:]), seed: q.Seed, you: -1, names: map[string]bool{}, log: s.log, logged: map[int]bool{},
 		ais: map[int]*ai{}, next: map[int]*player{}, now: s.now, pool: s.pool, unloaded: map[int]bool{}}
+	if err := s.holdChairs(tb); err != nil {
+		return nil, err
+	}
 	if owned {
 		tb.owner, tb.owned = q.Owner, true
 		// The owner's names, reserved before any bot or AI sits: "You" to the
@@ -327,7 +422,7 @@ func (s *server) newTable(r *http.Request) (any, error) {
 			ps[i], tb.you = tb.me, 0
 			continue
 		}
-		p, err := tb.seat(order[bots%len(order)])
+		p, err := tb.fill(order[bots%len(order)])
 		bots++
 		if err != nil {
 			tb.close()
@@ -343,6 +438,7 @@ func (s *server) newTable(r *http.Request) (any, error) {
 	tb.t = t
 	st := s.saved(tb, tb.view(tb.you, true)) // before add: from then on another request can find it
 	s.add(tb)
+	added = true
 	return st, nil
 }
 
@@ -367,7 +463,10 @@ func (tb *table) config(players []sdk.Bot, hands int) session.Config {
 			}
 		},
 		Replace: func(k int) (sdk.Bot, error) {
-			return tb.seat(tb.draw(tb.seed, k, -1)) // the faulted bot has stood up (Retire)
+			// Its chair's share holds any pool bot (holdChairs), and the
+			// faulted one has closed (Retire): a replacement is never
+			// refused for want of room.
+			return tb.fill(tb.draw(tb.seed, k, -1))
 		},
 	}
 }
@@ -387,17 +486,61 @@ func shuffle(seed uint64, n int) []int {
 	return order
 }
 
-// seat seats a fresh bot of e's under a name not yet used at the table:
-// the second Bass is "Bass 2".
+// seat makes a fresh bot of pool bot i's, under a name not yet used at
+// the table (the second Bass is "Bass 2"), to queue for a chair: it holds
+// its whole limit of the server's memory beside whoever sits there now,
+// refused busy if there is no room, until it sits (cover).
 func (tb *table) seat(i int) (*player, error) {
+	e := &tb.pool[i]
+	if !tb.mem.take(e.reserve) {
+		return nil, busy("this server has no room for another bot right now: try again in a minute")
+	}
+	p, err := tb.fill(i)
+	if err != nil {
+		tb.mem.give(e.reserve)
+		return nil, err
+	}
+	p.held, p.covered = e.reserve, false
+	return p, nil
+}
+
+// fill is seat for a bot that sits down at once in a chair no live sandbox
+// holds (a new table's, a restored one's, a faulted bot's once it has
+// closed): its chair's share holds it, so it takes nothing more.
+func (tb *table) fill(i int) (*player, error) {
 	e := &tb.pool[i]
 	b, err := e.Seat()
 	if err != nil {
 		return nil, err
 	}
 	p := tb.sit(b, e.Name)
-	p.pooled = i + 1
+	p.pooled, p.limit, p.mem, p.covered = i+1, e.reserve, tb.mem, true
 	return p, nil
+}
+
+// chairBase is a chair's share of the server's memory (-memory): the most
+// any pool bot's seat is limited to. Every chair holds it, whoever sits
+// there, so that a bot from the pool can always take a chair whose sitter
+// stopped (a fault, a version that did not load) without passing -memory,
+// and without waiting for another table to give memory back. A person's
+// chair holds it too: it may go to a bot at any time.
+func (s *server) chairBase() uint64 {
+	var most uint64
+	for _, e := range s.pool {
+		most = max(most, e.reserve)
+	}
+	return most
+}
+
+// holdChairs takes the memory tb's chairs hold (chairBase each) from the
+// server's, or refuses busy; the table gives it back as it closes.
+func (s *server) holdChairs(tb *table) error {
+	tb.mem, tb.chairMem = s.mem, s.chairBase()
+	if !s.mem.take(seats * tb.chairMem) {
+		return busy("this server has no room for another table right now: try again in a minute")
+	}
+	tb.base = seats * tb.chairMem
+	return nil
 }
 
 // settle, before a deal, draws again for each chair whose queued bot was
@@ -504,8 +647,16 @@ func (tb *table) claim(name string) string {
 func (tb *table) close() {
 	tb.closed = true
 	for _, p := range tb.players {
+		if !p.closed && p.loading && p.loadStarted && p.covered && tb.base >= tb.chairMem {
+			// Its load may still start a sandbox in its chair's share: the
+			// share goes with it, and its load gives it back.
+			tb.base -= tb.chairMem
+			p.held += tb.chairMem
+		}
 		p.close()
 	}
+	tb.mem.give(tb.base)
+	tb.base = 0
 }
 
 // evict closes a table the server has let go of.
@@ -515,14 +666,50 @@ func evict(tb *table) {
 	tb.close()
 }
 
-// add keeps tb, first letting go of tables idle too long and, if there are
-// still too many, the least recently used. An owner has one play table: a
-// new one lets go of their last. The bots of the tables let go are closed
-// apart from it: closing one waits for any hand it is playing, and neither
-// the new table nor any other should wait with it.
+// admit makes room for a table that owner (none: "") is about to open or
+// restore, before its bots are seated: it lets go of the tables idle too
+// long, then, on a server with -snapshots, refuses busy (503) when the
+// server holds -tables tables already (counting those being opened, and
+// not counting the owner's own, which the new one replaces). Its caller
+// keeps every table it lets go (snapshots): rather than close one in use,
+// which would come straight back, the caller opens the table on another
+// server. Without -snapshots, add closes the least recently used instead.
+// An admitted table is added (add) or given back (unadmit).
+func (s *server) admit(owner string) error {
+	s.mu.Lock()
+	gone := s.dropIdle()
+	open := len(s.tables) + s.opening
+	if owner != "" && s.tables[s.mine[owner]] != nil {
+		open--
+	}
+	full := s.snapshots && open >= s.maxTables
+	if !full {
+		s.opening++
+	}
+	s.mu.Unlock()
+	evictAll(gone)
+	if full {
+		return busy("this server's tables are full right now: try again in a minute")
+	}
+	return nil
+}
+
+// unadmit gives back a table admitted and never added.
+func (s *server) unadmit() {
+	s.mu.Lock()
+	s.opening--
+	s.mu.Unlock()
+}
+
+// add keeps tb, which admit admitted, first letting go of tables idle too
+// long and, without -snapshots, if there are still too many, the least
+// recently used. An owner has one play table: a new one lets go of their
+// last. The bots of the tables let go are closed apart from it: closing
+// one waits for any hand it is playing, and neither the new table nor any
+// other should wait with it.
 func (s *server) add(tb *table) {
 	s.mu.Lock()
-	now := s.now()
+	s.opening--
 	var gone []*table
 	if tb.owned && tb.owner != "" {
 		if last := s.tables[s.mine[tb.owner]]; last != nil {
@@ -531,30 +718,47 @@ func (s *server) add(tb *table) {
 		}
 		s.mine[tb.owner] = tb.id
 	}
-	type use struct {
-		tb   *table
-		used int64
-	}
-	var open []use
-	for _, o := range s.tables {
-		used := o.used.Load()
-		if now.Sub(time.Unix(0, used)) > s.idle {
-			s.drop(o)
-			gone = append(gone, o)
-			continue
+	gone = append(gone, s.dropIdle()...)
+	if !s.snapshots {
+		type use struct {
+			tb   *table
+			used int64
 		}
-		open = append(open, use{o, used})
-	}
-	sort.Slice(open, func(i, j int) bool { return open[i].used < open[j].used })
-	for len(open) >= s.maxTables {
-		s.drop(open[0].tb)
-		gone = append(gone, open[0].tb)
-		open = open[1:]
+		var open []use
+		for _, o := range s.tables {
+			open = append(open, use{o, o.used.Load()})
+		}
+		sort.Slice(open, func(i, j int) bool { return open[i].used < open[j].used })
+		for len(open) >= s.maxTables {
+			s.drop(open[0].tb)
+			gone = append(gone, open[0].tb)
+			open = open[1:]
+		}
 	}
 	s.tables[tb.id] = tb
 	s.mu.Unlock()
+	evictAll(gone)
+}
+
+// dropIdle lets go of the tables not asked about for -idle, and answers
+// them, to close (evictAll); the caller holds s.mu.
+func (s *server) dropIdle() []*table {
+	now := s.now()
+	var gone []*table
+	for _, o := range s.tables {
+		if now.Sub(time.Unix(0, o.used.Load())) > s.idle {
+			s.drop(o)
+			gone = append(gone, o)
+		}
+	}
+	return gone
+}
+
+// evictAll closes tables let go of, each apart: closing one waits for any
+// hand it is playing, and no request should wait with it.
+func evictAll(gone []*table) {
 	for _, o := range gone {
-		go evict(o) // waits for any hand it is playing; the new table does not
+		go evict(o)
 	}
 }
 
@@ -627,14 +831,21 @@ func (s *server) next(r *http.Request) (any, error) {
 	}
 	defer tb.mu.Unlock()
 	h, n := tb.t.Hand()
+	_, waits := tb.t.Waiting()
 	switch {
 	case *q.Hand != n:
 		return nil, refuse(http.StatusConflict, "the table is at hand %d, not %d", n, *q.Hand)
 	case tb.t.Done():
 		return nil, refuse(http.StatusConflict, "the table has ended")
-	case h != nil && !h.Over():
+	case waits:
 		return nil, refuse(http.StatusConflict, "hand %d is in play: it waits for %s's move (act)", n, tb.name(h.ToAct(), you))
+	case tb.waitsToLoad():
+		// Nothing changes until every chair's bot has loaded: the same
+		// hand again, and the page asks again.
+		return tb.view(you, q.Seat == ""), nil
 	}
+	// A hand in play that waits for no one's move is one a bot still
+	// loading held up (waitsToLoad): it plays on from where it stopped.
 	if err := tb.advance(); err != nil {
 		return nil, err
 	}
@@ -664,13 +875,19 @@ func (s *server) open(id, owner, code string) (tb *table, you int, err error) {
 }
 
 // advance plays on until the hand is over, the table has ended, or a
-// person is to act; the caller holds tb.mu.
+// person is to act; or, before anything, while a bot it would need is
+// still loading (waitsToLoad): next plays on once it has. The caller
+// holds tb.mu.
 func (tb *table) advance() error {
+	if tb.waitsToLoad() {
+		return nil
+	}
 	if h, _ := tb.t.Hand(); h == nil || h.Over() {
 		tb.settle()
 	}
 	for {
 		err := tb.t.Advance()
+		tb.coverSeated()
 		tb.report()
 		if err != nil {
 			return err

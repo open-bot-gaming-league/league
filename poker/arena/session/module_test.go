@@ -9,7 +9,9 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/open-bot-gaming-league/league/poker/arena"
 	"github.com/open-bot-gaming-league/league/poker/engine/sdk"
@@ -152,7 +154,7 @@ func TestLoadModuleCompilesEachModuleOnce(t *testing.T) {
 	}
 	n := 0
 	old := compiled
-	compiled = &programCache{load: func(w, native []byte) (*arena.Program, error, error) { n++; return arena.LoadNative(w, native) }, by: map[string]cached{}}
+	compiled = newProgramCache(func(w, native []byte) (*arena.Program, error, error) { n++; return arena.LoadNative(w, native) })
 	defer func() { compiled = old }()
 	var ms []*Module
 	for _, animal := range []string{"badger", "jaguar"} {
@@ -223,7 +225,7 @@ func TestLoadHouseUsesItsArtifacts(t *testing.T) {
 		{"LoadModule ignores a file beside the wasm", nil, native, false, false, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			compiled = &programCache{load: arena.LoadNative, by: map[string]cached{}}
+			compiled = newProgramCache(arena.LoadNative)
 			logged.Reset()
 			path := filepath.Join(t.TempDir(), "tgen.wasm")
 			dir := t.TempDir()
@@ -280,7 +282,7 @@ func TestLoadNeverReusesAnArtifactsProgram(t *testing.T) {
 	old := compiled
 	defer func() { compiled = old }()
 	for _, houseFirst := range []bool{true, false} {
-		compiled = &programCache{load: arena.LoadNative, by: map[string]cached{}}
+		compiled = newProgramCache(arena.LoadNative)
 		dir, path := t.TempDir(), filepath.Join(t.TempDir(), "m.wasm")
 		if err := os.WriteFile(path, built, 0o644); err != nil {
 			t.Fatal(err)
@@ -330,7 +332,7 @@ func TestLoadTrustedKeepsEachArtifactDirApart(t *testing.T) {
 	old := compiled
 	defer func() { compiled = old }()
 	for _, imageFirst := range []bool{true, false} {
-		compiled = &programCache{load: arena.LoadNative, by: map[string]cached{}}
+		compiled = newProgramCache(arena.LoadNative)
 		path := filepath.Join(t.TempDir(), "m.wasm")
 		if err := os.WriteFile(path, built, 0o644); err != nil {
 			t.Fatal(err)
@@ -359,5 +361,55 @@ func TestLoadTrustedKeepsEachArtifactDirApart(t *testing.T) {
 			t.Fatalf("image first %v: house precompiled %v, coach precompiled %v, same program %v",
 				imageFirst, h.Precompiled, c.Precompiled, h.prog == c.prog)
 		}
+	}
+}
+
+// Different modules compile at the same time, and a module asked for
+// twice at once compiles once: both asks get its program.
+func TestProgramCacheCompilesModulesInParallel(t *testing.T) {
+	entered := make(chan string, 4)
+	release := make(chan struct{})
+	var mu sync.Mutex
+	n := map[string]int{}
+	c := newProgramCache(func(w, _ []byte) (*arena.Program, error, error) {
+		mu.Lock()
+		n[string(w)]++
+		mu.Unlock()
+		entered <- string(w)
+		<-release
+		return &arena.Program{}, nil, nil
+	})
+	got := make(chan cached, 3)
+	for _, w := range []string{"a", "b", "a"} {
+		go func() {
+			p, err := c.get("bot", w, []byte(w), nil, "")
+			if err != nil {
+				t.Error(err)
+			}
+			got <- p
+		}()
+	}
+	deadline := time.After(10 * time.Second)
+	for range 2 { // a and b compile at once: neither waits for the other
+		select {
+		case <-entered:
+		case <-deadline:
+			t.Fatal("two different modules did not compile at the same time")
+		}
+	}
+	close(release)
+	var ps []cached
+	for range 3 {
+		select {
+		case p := <-got:
+			ps = append(ps, p)
+		case <-deadline:
+			t.Fatal("an ask never got its program")
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if n["a"] != 1 || n["b"] != 1 {
+		t.Fatalf("compiles %v, want each module once", n)
 	}
 }

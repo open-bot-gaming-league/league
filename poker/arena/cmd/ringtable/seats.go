@@ -143,16 +143,19 @@ const host = "Host"
 // leaving any other chair they sat in to a bot), "agent" (a seat code for
 // an agent), "both" (the owner sits there, and a seat code lets an agent
 // share the chair), "bot" (a bot from the pool, drawn at random) or
-// "bot:<name>" (that bot from the pool). Whoever held the chair before
+// "bot:<name>" (that bot from the pool) or "version" (the coach's version
+// given as version, versions.go; only with -snapshots: 404 without).
+// Whoever held the chair before
 // leaves it at once: an agent's code dies; a move the table waits for from
 // them is checked, or folded, and the table plays on; they sit, and see
 // their cards, to the end of the hand. The answer is the owner's state.
 func (s *server) chair(r *http.Request) (any, error) {
 	var q struct {
-		Table string `json:"table"`
-		Owner string `json:"owner"`
-		Chair int    `json:"chair"`
-		To    string `json:"to"`
+		Table   string   `json:"table"`
+		Owner   string   `json:"owner"`
+		Chair   int      `json:"chair"`
+		To      string   `json:"to"`
+		Version *version `json:"version"`
 	}
 	if err := body(r, &q); err != nil {
 		return nil, err
@@ -161,8 +164,17 @@ func (s *server) chair(r *http.Request) (any, error) {
 		return nil, refuse(http.StatusBadRequest, "only the table's owner can say who holds a chair")
 	}
 	kind, name, named := strings.Cut(q.To, ":")
-	if kind != "me" && kind != "agent" && kind != "both" && kind != "bot" || named && kind != "bot" {
-		return nil, refuse(http.StatusBadRequest, "to must be me, agent, both, bot or bot:<name>, not %q", q.To)
+	if kind != "me" && kind != "agent" && kind != "both" && kind != "bot" && kind != "version" || named && kind != "bot" {
+		return nil, refuse(http.StatusBadRequest, "to must be me, agent, both, bot, bot:<name> or version, not %q", q.To)
+	}
+	if (kind == "version") != (q.Version != nil) {
+		return nil, refuse(http.StatusBadRequest, "a version is given with to version, and only then")
+	}
+	if kind == "version" && !s.snapshots {
+		// A coach's version runs code its caller vouches for (a native
+		// build as it is): only the ring service, behind its one caller,
+		// seats one.
+		return nil, refuse(http.StatusNotFound, "this server seats no coach's version: only one with -snapshots does")
 	}
 	tb, _, err := s.open(q.Table, q.Owner, "")
 	if err != nil {
@@ -178,6 +190,8 @@ func (s *server) chair(r *http.Request) (any, error) {
 		return nil, refuse(http.StatusBadRequest, "no chair %d: chairs are 0 to %d", c, seats-1)
 	case kind == "bot":
 		err = s.toBot(tb, c, name, named)
+	case kind == "version":
+		err = s.toVersion(tb, c, *q.Version)
 	case kind == "me":
 		err = s.toMe(tb, c)
 	case kind == "agent":

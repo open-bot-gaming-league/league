@@ -42,13 +42,15 @@ type snapshot struct {
 }
 
 // seatedPlayer is a player at the table: a bot from the pool, by its name
-// there, or a person (the owner, or an AI that has joined).
+// there, a coach's version (versions.go), or a person (the owner, or an AI
+// that has joined).
 type seatedPlayer struct {
-	Name  string `json:"name"`            // as the table shows it
-	Bot   string `json:"bot,omitempty"`   // the pool bot's name; none for a person
-	Owner bool   `json:"owner,omitempty"` // the owner's seat
-	Gone  bool   `json:"gone,omitempty"`  // a person who has left: their moves are checked or folded for them
-	Drawn bool   `json:"drawn,omitempty"` // queued by a random draw (settle may draw again)
+	Name    string   `json:"name"`              // as the table shows it
+	Bot     string   `json:"bot,omitempty"`     // the pool bot's name; none for a person
+	Version *version `json:"version,omitempty"` // the coach's version, without its files
+	Owner   bool     `json:"owner,omitempty"`   // the owner's seat
+	Gone    bool     `json:"gone,omitempty"`    // a person who has left: their moves are checked or folded for them
+	Drawn   bool     `json:"drawn,omitempty"`   // queued by a random draw (settle may draw again)
 }
 
 // queued is a player queued for a chair.
@@ -98,10 +100,11 @@ func (tb *table) snapshot() (snapshot, error) {
 		if i, ok := index[p]; ok {
 			return i
 		}
-		sp := seatedPlayer{Name: p.name, Owner: p.owner, Drawn: p.drawn}
-		if p.pooled > 0 {
+		sp := seatedPlayer{Name: p.name, Owner: p.owner, Drawn: p.drawn, Version: p.version}
+		switch {
+		case p.pooled > 0:
 			sp.Bot = tb.pool[p.pooled-1].Name
-		} else {
+		case p.version == nil:
 			sp.Gone = p.Bot.(*person).gone
 		}
 		index[p] = len(s.Players)
@@ -138,20 +141,26 @@ func (tb *table) snapshot() (snapshot, error) {
 	return s, nil
 }
 
-// restore opens the table a snapshot was taken of: {snapshot}, as an
-// answer of this server or another with the same pool gave it. The table
+// restore opens the table a snapshot was taken of: {snapshot, versions},
+// as an answer of this server or another with the same pool gave it, with
+// versions giving where the files are of each coach's version the
+// snapshot seats (versions.go: the snapshot names them without). The table
 // keeps its id, its owner and its seat codes; its bots start fresh, and
 // so does its list of pool bots that failed to load (draw): that list is
-// about the server it was made on, and here they may load. A
-// table this server still has is refused (409): its own is newer than
-// any copy. The answer is the owner's state, with no snapshot: restoring
-// changes nothing a caller keeps. A server without -snapshots answers 404.
+// about the server it was made on, and here they may load. It answers at
+// once: its versions load apart, each chair showing it loading, and no
+// hand is played on until they have (waitsToLoad). A table this server
+// still has is refused (409): its own is newer than any copy; one it has
+// no room for is refused busy (503). The answer is the owner's state, with
+// no snapshot: restoring changes nothing a caller keeps. A server without
+// -snapshots answers 404.
 func (s *server) restore(r *http.Request) (any, error) {
 	if !s.snapshots {
 		return nil, refuse(http.StatusNotFound, "this server keeps no snapshots: it restores none (-snapshots)")
 	}
 	var q struct {
 		Snapshot *snapshot `json:"snapshot"`
+		Versions []version `json:"versions"`
 	}
 	if err := body(r, &q); err != nil {
 		return nil, err
@@ -163,22 +172,61 @@ func (s *server) restore(r *http.Request) (any, error) {
 	if err := s.check(sn); err != nil {
 		return nil, refuse(http.StatusBadRequest, "not a snapshot of a table here: %v", err)
 	}
+	files, err := versionsFor(sn, q.Versions)
+	if err != nil {
+		return nil, refuse(http.StatusBadRequest, "%v", err)
+	}
 	if !s.reserve(sn) {
 		return nil, refuse(http.StatusConflict, "table %q is open here already, or being restored", sn.Table)
 	}
 	ok := false
 	defer func() { s.release(sn, ok) }()
+	owner := ""
+	if sn.Owned {
+		owner = sn.Owner
+	}
+	if err := s.admit(owner); err != nil {
+		return nil, err
+	}
+	defer func() {
+		if !ok {
+			s.unadmit()
+		}
+	}()
 	tb := &table{id: sn.Table, owner: sn.Owner, owned: sn.Owned, seed: sn.Session.Seed, you: sn.You, stood: sn.Stood,
 		names: map[string]bool{}, log: s.log, logged: map[int]bool{}, ais: map[int]*ai{}, next: map[int]*player{},
 		now: s.now, pool: s.pool, unloaded: map[int]bool{}, swapped: sn.Swapped, seq: sn.Seq}
+	if err := s.holdChairs(tb); err != nil {
+		return nil, err
+	}
 	ps := make([]*player, len(sn.Players))
+	var loads []*player
+	var loadVs []version
+	queuedAt := map[int]bool{} // players queued for a chair: they wait beside its sitter
+	for _, nq := range sn.Next {
+		queuedAt[nq.Player] = true
+	}
 	for i, sp := range sn.Players {
-		if sp.Bot == "" {
-			ps[i] = &player{Bot: &person{gone: sp.Gone}, name: sp.Name, owner: sp.Owner}
-			tb.players = append(tb.players, ps[i])
-			continue
+		var p *player
+		var err error
+		switch {
+		case sp.person():
+			p = &player{Bot: &person{gone: sp.Gone}, name: sp.Name, owner: sp.Owner}
+			tb.players = append(tb.players, p)
+		case sp.Version != nil:
+			v := *sp.Version
+			v.Files = files[i]
+			if p, err = tb.pending(v, !queuedAt[i]); err == nil {
+				loads, loadVs = append(loads, p), append(loadVs, v)
+			}
+		default:
+			k := slices.IndexFunc(s.pool, func(e entrant) bool { return e.Name == sp.Bot })
+			if queuedAt[i] {
+				p, err = tb.seat(k)
+			} else {
+				p, err = tb.fill(k)
+			}
 		}
-		p, err := tb.seat(slices.IndexFunc(s.pool, func(e entrant) bool { return e.Name == sp.Bot }))
 		if err != nil {
 			tb.close()
 			return nil, err
@@ -224,9 +272,44 @@ func (s *server) restore(r *http.Request) (any, error) {
 	}
 	tb.used.Store(s.now().UnixNano())
 	st := tb.view(tb.you, true) // before add: from then on another request can find it
-	s.add(tb)                   // its seat codes were reserved: they find it from here on
+	if len(loads) > 0 {         // before add too: a table closed from then on finds its loads started
+		tb.mu.Lock()
+		s.load(tb, loads, loadVs)
+		tb.mu.Unlock()
+	}
+	s.add(tb) // its seat codes were reserved: they find it from here on
 	ok = true
 	return st, nil
+}
+
+// versionsFor is where the files are of each version sn seats, by its
+// index in sn.Players, from vs: the version with the same module and data
+// (and name), with its files. A version sn seats that vs does not give is
+// refused, and so is one of vs that sn does not seat.
+func versionsFor(sn *snapshot, vs []version) (map[int]*versionFiles, error) {
+	files := map[int]*versionFiles{}
+	used := make([]bool, len(vs))
+	for i, sp := range sn.Players {
+		if sp.Version == nil {
+			continue
+		}
+		k := slices.IndexFunc(vs, func(v version) bool {
+			return v.Name == sp.Version.Name && v.Module == sp.Version.Module && v.Data == sp.Version.Data && v.Peak == sp.Version.Peak
+		})
+		if k < 0 {
+			return nil, fmt.Errorf("the snapshot seats version %q (module %.12s), and the restore does not say where its files are", sp.Version.Name, sp.Version.Module)
+		}
+		if err := vs[k].valid(true); err != nil {
+			return nil, err
+		}
+		files[i], used[k] = vs[k].Files, true
+	}
+	for k, u := range used {
+		if !u {
+			return nil, fmt.Errorf("version %q is given, and the snapshot does not seat it", vs[k].Name)
+		}
+	}
+	return files, nil
 }
 
 // reserve claims sn's table id and seat codes for a restore, unless the
@@ -285,12 +368,17 @@ func (s *server) check(sn *snapshot) error {
 	case sn.Seq < 0 || sn.Swapped < 0:
 		return fmt.Errorf("seq %d, swapped %d", sn.Seq, sn.Swapped)
 	}
-	if sn.Me >= 0 && (sn.Players[sn.Me].Bot != "" || !sn.Players[sn.Me].Owner) {
+	if sn.Me >= 0 && (!sn.Players[sn.Me].person() || !sn.Players[sn.Me].Owner) {
 		return fmt.Errorf("the owner's seat %d is not theirs", sn.Me)
 	}
 	for i, sp := range sn.Players {
-		if sp.Bot != "" && (sp.Owner || sp.Gone || !slices.ContainsFunc(s.pool, func(e entrant) bool { return e.Name == sp.Bot })) {
+		if sp.Bot != "" && (sp.Owner || sp.Gone || sp.Version != nil || !slices.ContainsFunc(s.pool, func(e entrant) bool { return e.Name == sp.Bot })) {
 			return fmt.Errorf("player %d: bot %q", i, sp.Bot)
+		}
+		if v := sp.Version; v != nil {
+			if err := v.valid(false); err != nil || sp.Owner || sp.Gone {
+				return fmt.Errorf("player %d: version %q (%v)", i, v.Name, err)
+			}
 		}
 		if sp.Name == "" || !sn.taken(sp.Name) {
 			return fmt.Errorf("player %d: %q", i, sp.Name)
@@ -316,7 +404,7 @@ func (s *server) check(sn *snapshot) error {
 		if b, err := hex.DecodeString(code); !ok || err != nil || len(b) != 16 {
 			return fmt.Errorf("chair %d's seat code", a.Chair)
 		}
-		if a.Chair < 0 || a.Chair >= seats || aiFor[a.Chair] || a.Joined != (a.Seat >= 0) || a.Seat >= 0 && (!in(a.Seat) || sn.Players[a.Seat].Bot != "") {
+		if a.Chair < 0 || a.Chair >= seats || aiFor[a.Chair] || a.Joined != (a.Seat >= 0) || a.Seat >= 0 && (!in(a.Seat) || !sn.Players[a.Seat].person()) {
 			return fmt.Errorf("the AI of chair %d", a.Chair)
 		}
 		aiFor[a.Chair] = true
@@ -373,7 +461,7 @@ func (sn *snapshot) people() error {
 		aiSeat[a.Seat] = true
 	}
 	for i, sp := range sn.Players {
-		if sp.Bot != "" || i == sn.Me || aiSeat[i] {
+		if !sp.person() || i == sn.Me || aiSeat[i] {
 			continue
 		}
 		if _, in := chairOf[i]; !sp.Gone || !in {
@@ -382,6 +470,10 @@ func (sn *snapshot) people() error {
 	}
 	return nil
 }
+
+// person says whether sp is a person: neither a bot from the pool nor a
+// coach's version.
+func (sp seatedPlayer) person() bool { return sp.Bot == "" && sp.Version == nil }
 
 // taken says whether name is among the table's names.
 func (sn *snapshot) taken(name string) bool { return slices.Contains(sn.Names, strings.ToLower(name)) }

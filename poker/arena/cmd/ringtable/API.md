@@ -27,9 +27,9 @@ with `signIn`) the page signs in and comes back to the same address.
 | `GET api/info` | | `{seats, smallBlind, bigBlind, buyIn, hands, pool, mine}`: `hands` is the most a table plays; `pool` the bots' names; `mine`, for an owner, the id of their table (to play at, or one they watch), left out if they have none. |
 | `POST api/new` | `{seed, play}`: `seed` a decimal string (`"77"`), or left out for any; `play` true to sit in chair 0 | a state with `hand` 0: the table, seated, no hand played yet. The same seed seats the same bots and deals the same cards. A seed is a 64-bit number, sent both ways as a string, because a JavaScript number cannot hold every one. A table with an owner draws its own seed and never shows it, since the seed would show every card to whoever sits down: a seed with `play` is refused (400). Without `play`, an owner and no seed open a table the owner only watches for now, in no chair, but owns (below); a seed opens a table only watched, no one's. |
 | `GET api/state?table=ID` | | the table's state. |
-| `POST api/next` | `{table, hand}` | a state: the next hand, played to its end, or at a table with a person until the first decision of a person there (owner or AI). `hand` is the hand the page has, so a second ask for the same hand is refused (409) rather than skipping one; so is a next while a hand waits for a person. |
+| `POST api/next` | `{table, hand}` | a state: the next hand, played to its end, or at a table with a person until the first decision of a person there (owner or AI). `hand` is the hand the page has, so a second ask for the same hand is refused (409) rather than skipping one; so is a next while a hand waits for a person. While a coach's version the table needs is still loading (below) nothing is dealt: the answer is the state as it is, and the page asks again; a hand it held up plays on from where it stopped. |
 | `POST api/act` | `{table, hand, step, kind, amount}` | a state: the caller's move, then the bots' until a person is to act again or the hand is over. `hand` and `step` are the state's, naming the decision the move is for: a move for any other is refused (409), so a second click cannot play twice. `kind` is `fold`, `check`, `call`, `bet`, `raise` or `allin`; `amount`, for a bet or raise, is the chips the seat will have in this betting round ("raise to"), any whole number from `legal.minTo` to `legal.maxTo`. An illegal move is refused (400) and changes nothing. |
-| `POST api/chair` | `{table, chair, to}`, the owner's | the owner's state: who holds the chair from the next hand (below). `to` is `me`, `agent`, `both`, `bot` or `bot:<name>`. For `agent` and `both`, `seats[chair].ai` has the new seat code. |
+| `POST api/chair` | `{table, chair, to, version}`, the owner's | the owner's state: who holds the chair from the next hand (below). `to` is `me`, `agent`, `both`, `bot`, `bot:<name>` or `version`, with `version` given for `version` and only then. For `agent` and `both`, `seats[chair].ai` has the new seat code. |
 | `POST api/join` | `{seat, name}` | the state as the AI sees it: the AI that holds the code joins, under `name`, and sits down at the next hand. A second join is the state. |
 
 Every request may also name an `owner` (in the body, or the query for
@@ -68,6 +68,9 @@ they sit at it or only watch it (`api/chair`, with `chair` and `to`):
   owner's own chair given to a bot stands them up (below). A chair given
   to someone who has not sat down yet, where a bot still sits, is left to
   that bot when `to` is `bot`.
+- `version`: one of the coach's checked versions of their bot, given as
+  `version` (below, "Coaches' versions"). It sits down at the next hand
+  once it has loaded; until then its chair's `loading` names it.
 
 Whoever held the chair leaves it at once. If the table is waiting for
 their move, it is checked (or folded) for them and the table plays on;
@@ -132,7 +135,8 @@ Errors are `{error}` with status 400 (bad input, a body field among them that
 is not spelled exactly as here or is given twice), 404 (no such table: it
 closed when idle or crowded out, or the server restarted; open a new one),
 409 (not the hand or decision the table is at, a move at a table only
-watched, or the table has ended). A server restart ends every table.
+watched, or the table has ended), 503 with `busy` (no room: "Room" below).
+A server restart ends every table.
 
 A state:
 
@@ -172,6 +176,8 @@ A state:
                                          // above 400 bb keeps 400 bb and moves the rest off, out of any pot's
                                          // reach; counted in net; absent when 0
     "fault": "",                         // set once it has stopped for good: it stands up after this hand
+    "loading": "Mine v3",                // a coach's version still loading for this chair: the one sitting
+                                         // there, or the one to sit down next; absent otherwise
     "ai": {"status": "seated"}           // a chair given to an AI (above); absent for any other
   }, …],                                 // six, by chair
   "events": [{"seat": 0, "round": 0, "kind": "raise", "to": 300, "cost": 300, "allIn": false}, …],
@@ -202,6 +208,72 @@ buys in again in place before the next hand: it keeps its chair, its name
 and its net (`rebuys` goes up by one, and the buy-in counts as chips put
 in).
 
+## Coaches' versions
+
+A chair may hold one of a coach's checked versions of their bot as well as
+a bot from the pool, on a server with `-snapshots` only (the ring table as
+its own service, behind its one caller); without it, a chair given a
+version is refused (404). The server keeps no bot files and holds no
+credentials: whoever calls it says where each version's files are, and
+answers for which versions an owner may seat. A version is
+
+```
+{
+  "name": "Mine v3",                   // as the table shows it: 1 to 48 characters, no control characters
+  "module": "5f…", "data": "c2…",      // its module's and its data's shas (64 hex digits); data left out if none
+  "peak": 41943040,                    // its peak memory in bytes, as the league measured it when it checked it
+  "files": {                           // where its files are: signed URLs, each good for a few minutes
+    "module": "https://…",
+    "native": "https://…",             // the league's artifact of its module, if it made one; left out if not
+    "data": {"weights.bin": "https://…"}  // each data file, by its path in the data
+  }
+}
+```
+
+A version never measured (no `peak`) is refused (400), and so is one
+without its files. Its files come down over https (each at most 128 MiB,
+no redirect followed), and the module and the data are checked against
+their shas before anything is compiled. The `native` artifact is machine
+code the server runs as it is: only the caller vouches for it, so it must
+be one the league made itself, from storage no upload can write, and the
+server must have no caller but the site. A seat of a version is limited to twice its peak, at least
+256 MiB, and a version that outgrows that stops like any bot that faults.
+
+The table plays on while a version loads: the bot in its chair plays until
+the version sits down. When a version is needed to play on (it is in the
+next hand's lineup, or sitting in a hand that a restore left in play), the
+table waits for it: `api/next` deals nothing until it has loaded. A
+version that does not load (a file that would not come down or is not its
+sha, a module that would not compile, a bot that would not start) stops, as
+a bot that faults does: it stands up before the next hand and a bot drawn
+from the pool takes its chair; the log says why (below).
+
+## Room
+
+A server opens tables, and seats bots, while it has room for them. With
+`-snapshots`, a server holding `-tables` tables refuses another (a `new`,
+or a `restore`) with 503 and `{"error", "busy": true}`, rather than close a
+table in use: its caller keeps every table and may open it on another
+server. An owner's new table, which closes their last, is let in. Without
+`-snapshots`, the least recently used table closes instead. Either way a
+table not asked about for `-idle` closes.
+
+With `-memory BYTES` (it needs `-snapshots`), each seat's wasm memory is
+limited: a pool bot's to half again its peak as `-peak Name=BYTES` gives
+it (a seat's whole limit when it has none), a version's to twice its peak
+(above). Every chair of a table holds the largest pool bot's limit of the
+server's memory, whoever sits there (a person too: the chair may go to a
+bot at any time), so a bot from the pool can always take the chair of one
+that stopped. A version limited to more holds the rest besides. A bot or a
+version given a chair waits beside whoever sits there, both live, so until
+it sits it holds its whole limit. Each holds what it holds until its
+sandbox is gone: one given away while it loads, or whose table closes,
+holds it until its load ends. A `new` or a `restore` whose chairs, or a
+chair change whose newcomer, would hold more than `BYTES` in all is
+refused busy (503) in the same way. The count is of the seats' wasm memory
+only, not of the files kept or the compiled modules, so `-memory` is set
+below what the server has, with room for them.
+
 ## Snapshots
 
 With `-snapshots`, a table can be saved and opened again, on this server
@@ -221,11 +293,17 @@ takes it off before anything goes on to a page or an agent. Without
   (session.Snapshot), and the hand in progress as its opening stacks and
   the moves played in it; `deck` is the version of the deal it was dealt
   under. The rest is who holds each chair, who is queued for one, the seat
-  codes, and every name taken, by name: a bot from the pool by its pool name.
+  codes, and every name taken, by name: a bot from the pool by its pool
+  name, a coach's version as `version` without its `files`.
 
-`POST api/restore {snapshot}` opens the table again, with its id, its owner
-and its seat codes, and answers the owner's state (with no snapshot:
-restoring changes nothing a caller keeps). Its bots start fresh, with no
+`POST api/restore {snapshot, versions}` opens the table again, with its id,
+its owner and its seat codes, and answers the owner's state at once (with no
+snapshot: restoring changes nothing a caller keeps). `versions` gives each
+coach's version the snapshot seats again, with fresh `files` (a version is
+matched by its name, shas and peak): a version the snapshot seats and
+`versions` leaves out is refused (400), and so is one given that it does
+not seat. They load apart, each chair `loading` until it has, and the table
+plays on once they have (above). Its bots start fresh, with no
 memory of the table. A pool bot that failed to load at the table, and was
 not drawn there again, may be drawn again: whether a bot loads is the
 server's, and on this one it may. So a restored table's random draws are
@@ -237,7 +315,8 @@ hand number afresh. Between hands the restored table has no last hand to
 show: its state has the seats and their numbers, with no board or moves. A
 table still open on the server is refused (409): its own copy is newer than
 any snapshot. A snapshot that names a bot not in the pool, or whose parts
-don't fit together, is refused (400).
+don't fit together, is refused (400); one the server has no room for is
+refused busy (503, "Room" above).
 
 ## Log
 
@@ -250,6 +329,15 @@ Besides its start-up line, the server writes one JSON line to stderr (Go's
   `hand` and `decision` (where it stopped; 0 for the load), `detail`.
 - `"msg":"table end"`: the table has ended. `table`, `stopped` (as in
   `state`), `hands`.
+- `"msg":"version did not load"`: a coach's version stopped as it loaded.
+  `table`, `bot` (its name at the table), `module` (its sha), `fault`
+  (`host`: its files, or its module's compile; `start`: its bot would not
+  start), `detail`. It stands up before the next hand, with a `seat fault`
+  line then.
+- `"msg":"fetched"`, `"msg":"bot"`, `"msg":"bots ready"`: a version's files
+  came down (`sha`, `bytes`, `ms`), and each version loaded (`name`,
+  `module`, `artifact`: `league` or `none`, `precompiled`, `fetch_ms`,
+  `load_ms`), as the session job logs its bots.
 
 An illegal move or an error reply is not a fault: the bot's move is
 checked or folded for it and it stays seated.

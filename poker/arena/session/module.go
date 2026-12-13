@@ -26,12 +26,23 @@ type Module struct {
 // compiled is every module compiled in this process, by its sha: bots
 // that share a module (the animals share tgen's, each with its own data)
 // compile it once. A Program starts any number of bots, concurrently.
-var compiled = &programCache{load: arena.LoadNative, by: map[string]cached{}}
+var compiled = newProgramCache(arena.LoadNative)
 
+// programCache compiles each module once. Different modules compile at
+// the same time (a table that seats several versions loads them in
+// parallel); a second ask for a module being compiled waits for that
+// compile, and gets what it gave.
 type programCache struct {
 	mu   sync.Mutex
 	load func(wasm, native []byte) (p *arena.Program, stale, err error)
-	by   map[string]cached
+	by   map[string]*compiling
+}
+
+// compiling is a module's compile: done closes when it has finished.
+type compiling struct {
+	done chan struct{}
+	got  cached
+	err  error
 }
 
 type cached struct {
@@ -39,35 +50,47 @@ type cached struct {
 	precompiled bool
 }
 
+func newProgramCache(load func(wasm, native []byte) (*arena.Program, error, error)) *programCache {
+	return &programCache{load: load, by: map[string]*compiling{}}
+}
+
 // get is the module with sha, loaded from wasm (and native, its artifact
 // from the directory from, if it has one) if it is the first; a module
-// that fails to compile is not kept, so it fails again. An artifact that
-// cannot be used is logged, with why, and the module is compiled instead.
-// A module is kept apart by where its artifact came from: one loaded from
-// its wasm alone (Load) never gets a program an artifact made, and one
-// loaded from the image's artifacts never gets one from the league's
-// artifact of a coach's module, nor the other way, whatever loaded the
-// same sha first.
+// that fails to compile is not kept, so it fails again (an ask that waited
+// on that compile gets its error). An artifact that cannot be used is
+// logged, with why, and the module is compiled instead. A module is kept
+// apart by where its artifact came from: one loaded from its wasm alone
+// (Load) never gets a program an artifact made, and one loaded from the
+// image's artifacts never gets one from the league's artifact of a coach's
+// module, nor the other way, whatever loaded the same sha first.
 func (c *programCache) get(name, sha string, wasm, native []byte, from string) (cached, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	key := sha
 	if native != nil {
 		key += " native " + from
 	}
-	if p, ok := c.by[key]; ok {
-		return p, nil
+	c.mu.Lock()
+	if e, ok := c.by[key]; ok {
+		c.mu.Unlock()
+		<-e.done
+		return e.got, e.err
 	}
+	e := &compiling{done: make(chan struct{})}
+	c.by[key] = e
+	c.mu.Unlock()
+	defer close(e.done)
 	p, stale, err := c.load(wasm, native)
 	if stale != nil {
 		log.Printf("session: %s: its native artifact was not used, so it was compiled: %v", name, stale)
 	}
 	if err != nil {
+		c.mu.Lock()
+		delete(c.by, key)
+		c.mu.Unlock()
+		e.err = err
 		return cached{}, err
 	}
-	got := cached{prog: p, precompiled: native != nil && stale == nil}
-	c.by[key] = got
-	return got, nil
+	e.got = cached{prog: p, precompiled: native != nil && stale == nil}
+	return e.got, nil
 }
 
 // LoadModule reads a bot given as Name=path or Name=path@datadir: path is
@@ -123,7 +146,7 @@ func Load(name, path, dataDir string) (*Module, error) {
 }
 
 func load(name, path, dataDir, nativeDir string) (*Module, error) {
-	var wasm, native []byte
+	var wasm []byte
 	var err error
 	if strings.HasSuffix(path, ".wasm") {
 		wasm, err = os.ReadFile(path)
@@ -133,8 +156,28 @@ func load(name, path, dataDir, nativeDir string) (*Module, error) {
 	if err != nil {
 		return nil, fmt.Errorf("session: %s: %w", name, err)
 	}
-	m := &Module{Entrant: Entrant{Name: name, Module: ModuleSHA(wasm)}}
+	var files arena.Files
+	data := ""
+	if dataDir != "" {
+		files, err = dataFiles(dataDir)
+		if err == nil {
+			data, err = DataSHA(files)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("session: %s's data: %w", name, err)
+		}
+	}
+	return build(name, wasm, files, data, nativeDir)
+}
+
+// build is the module of wasm, with the data files whose sha is data (none:
+// ""), compiled once in this process (or loaded from its artifact in
+// nativeDir, if it has one there).
+func build(name string, wasm []byte, files arena.Files, data, nativeDir string) (*Module, error) {
+	m := &Module{Entrant: Entrant{Name: name, Module: ModuleSHA(wasm), Data: data}}
+	var native []byte
 	if nativeDir != "" {
+		var err error
 		if native, err = readNative(filepath.Join(nativeDir, m.Module+".native")); err != nil {
 			return nil, fmt.Errorf("session: %s: %w", name, err)
 		}
@@ -144,14 +187,7 @@ func load(name, path, dataDir, nativeDir string) (*Module, error) {
 		return nil, fmt.Errorf("session: %s: %w", name, err)
 	}
 	m.prog, m.Precompiled = c.prog, c.precompiled
-	if dataDir != "" {
-		files, err := dataFiles(dataDir)
-		if err == nil {
-			m.Data, err = DataSHA(files)
-		}
-		if err != nil {
-			return nil, fmt.Errorf("session: %s's data: %w", name, err)
-		}
+	if data != "" {
 		m.data = files
 	}
 	return m, nil

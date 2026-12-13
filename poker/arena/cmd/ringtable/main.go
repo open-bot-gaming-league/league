@@ -16,6 +16,11 @@
 // The image does it when it is built, and its entrypoint passes -native,
 // so a new instance starts without compiling the house bots.
 //
+// As its own service (-snapshots, behind the one caller that keeps each
+// table's snapshot), a chair may also hold a coach's version, whose files
+// it brings down from the URLs that caller gives (-work keeps them), and
+// -memory caps what the seats of every table hold in all (API.md, "Room").
+//
 // With -record FILE it serves nothing: it plays -hands hands at one table
 // only watched, opened with -seed, and writes them to FILE as the page
 // reads them, for the page to play back with no server (record.go):
@@ -33,6 +38,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -66,7 +73,18 @@ func main() {
 	recordTo := flag.String("record", "", "write a recording of one watched table to this file (-seed, -hands) instead of serving")
 	seed := flag.String("seed", "1", "with -record: the table's seed, a decimal string")
 	snapshots := flag.Bool("snapshots", false, "answer each table's snapshot with every change, and take one back by api/restore (API.md): only behind a caller that keeps them from pages, as they hold the seed")
+	memory := flag.Uint64("memory", 0, "the bytes of memory the seats of every table may hold in all: what would hold more is refused, busy (0: no limit; needs -snapshots)")
+	var peaks botFlags
+	flag.Var(&peaks, "peak", "with -memory, a pool bot's peak memory, Name=bytes (repeat it): its seats are limited to half again as much (a bot with none, to a seat's whole limit), and every chair holds the largest of these")
+	work := flag.String("work", "", "where the coaches' versions' files are kept as they come down (default: a new folder in the system's temporary one)")
 	flag.Parse()
+	if *memory > 0 && !*snapshots {
+		log.Fatal("ringtable: -memory refuses tables busy, for a caller that keeps them and opens them elsewhere: it needs -snapshots")
+	}
+	reserves, err := reservesOf(peaks, *memory > 0)
+	if err != nil {
+		log.Fatal(err)
+	}
 	if len(bots) == 0 {
 		log.Fatal("ringtable: no -bot: the pool is empty")
 	}
@@ -74,7 +92,7 @@ func main() {
 	start := time.Now()
 	for _, b := range bots {
 		t0 := time.Now()
-		e, err := load(b, *native)
+		e, err := load(b, *native, reserves)
 		if err != nil {
 			log.Fatal(err)
 		}
@@ -85,8 +103,22 @@ func main() {
 		log.Printf("ringtable: loaded %s in %d ms (module %.12s, %s)", e.Name, time.Since(t0).Milliseconds(), e.module, how)
 		pool = append(pool, e)
 	}
+	for name := range reserves {
+		if !slices.ContainsFunc(pool, func(e entrant) bool { return e.Name == name }) {
+			log.Fatalf("ringtable: -peak %s: no such bot in the pool", name)
+		}
+	}
 	s := newServer(pool, *hands, *maxTables, *idle)
 	s.snapshots = *snapshots
+	if *memory > 0 {
+		s.mem = &budget{limit: *memory}
+	}
+	if *work == "" {
+		if *work, err = os.MkdirTemp("", "ringtable-"); err != nil {
+			log.Fatal(err)
+		}
+	}
+	s.versions.Work = *work
 	page, err := fs.Sub(static, "static")
 	if err != nil {
 		log.Fatal(err)
@@ -115,8 +147,9 @@ func main() {
 }
 
 // load reads a -bot flag: session.LoadHouse with -native, else
-// session.LoadModule.
-func load(flagValue, nativeDir string) (entrant, error) {
+// session.LoadModule. A bot with a reserve (-memory) is limited to it in
+// each seat; every chair holds the pool's largest (chairBase).
+func load(flagValue, nativeDir string, reserves map[string]uint64) (entrant, error) {
 	load := session.LoadModule
 	if nativeDir != "" {
 		load = func(spec string) (*session.Module, error) { return session.LoadHouse(spec, nativeDir) }
@@ -125,7 +158,34 @@ func load(flagValue, nativeDir string) (entrant, error) {
 	if err != nil {
 		return entrant{}, fmt.Errorf("ringtable: %w", err)
 	}
-	return entrant{Name: m.Name, module: m.Module, precompiled: m.Precompiled, Seat: func() (sdk.Bot, error) { return m.Start() }}, nil
+	r, ok := reserves[m.Name]
+	if !ok && reserves != nil {
+		r = session.SeatMemory() // never measured: a seat's whole limit
+	}
+	return entrant{Name: m.Name, module: m.Module, precompiled: m.Precompiled, reserve: r,
+		Seat: func() (sdk.Bot, error) { return m.StartWithin(r) }}, nil
+}
+
+// reservesOf is each pool bot's seat memory limit from its -peak flag
+// (session.Reserve: half again its peak, as a defender's in a session),
+// when the server's memory is limited (on); nil when it is not.
+func reservesOf(peaks botFlags, on bool) (map[string]uint64, error) {
+	if !on {
+		if len(peaks) > 0 {
+			return nil, fmt.Errorf("ringtable: -peak is for a server with -memory")
+		}
+		return nil, nil
+	}
+	out := map[string]uint64{}
+	for _, p := range peaks {
+		name, n, ok := strings.Cut(p, "=")
+		bytes, err := strconv.ParseUint(n, 10, 64)
+		if !ok || name == "" || err != nil || bytes == 0 {
+			return nil, fmt.Errorf("ringtable: -peak %q is not Name=bytes", p)
+		}
+		out[name] = session.Reserve(bytes)
+	}
+	return out, nil
 }
 
 // precompile writes each .wasm module's native artifact into dir, as

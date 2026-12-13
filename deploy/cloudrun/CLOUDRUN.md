@@ -500,6 +500,33 @@ instance); not yet measured with the fish. `OBGL_RING_TABLES` caps how many
 tables are open, 2 by default; the least recently asked about closes
 first, and a table closes after 30 minutes unasked.
 
+### The ring table as its own service (OBGL_SERVICE=ring)
+
+The same image runs the ring table as a service of its own: with
+`OBGL_SERVICE=ring` the entrypoint execs the ring table on `$PORT`, with
+`-snapshots` and the same pool and precompiled modules, and starts no MCP
+server. It holds no credentials. Its one caller is the site, which keeps
+each table's snapshot (and takes it off every answer), and which gives,
+for a coach's version, short-lived signed URLs to its files: the service
+brings them down over https, checks the module and data against their shas
+before compiling anything, and compiles a table's distinct modules at once
+(`poker/arena/cmd/ringtable/API.md`, "Coaches' versions"). The files go to
+the container's own disk, which is memory on Cloud Run.
+
+`OBGL_RING_TABLES` caps the tables it holds (2 by default); a full service
+answers 503 `{"busy": true}` rather than close a table in use.
+`OBGL_RING_MEMORY` (bytes, unset: no limit) caps what the seats of all its
+tables hold: each chair holds the largest pool bot's limit (half again the
+peak `OBGL_RING_PEAKS` gives it, `Name=bytes`, space-separated; a seat's
+whole limit without one), and a coach's version limited to more (twice its
+measured peak, at least 256 MiB) holds the rest besides; a bot or version
+waiting for a chair, beside its sitter, holds its whole limit. The count leaves
+out the files and the compiled modules, so the cap is set below the
+instance's memory. The service must have no caller but the site: it runs
+the league's precompiled artifact of a version as the site gives it. The numbers for
+these are measured when the service is set up; until then nothing
+deploys it.
+
 ## Docs: what the service serves
 
 `mcp/server.py` (HTTP mode) serves the docs from the files copied into

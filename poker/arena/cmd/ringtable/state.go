@@ -61,7 +61,11 @@ type seat struct {
 	Rebuys  int      `json:"rebuys"`
 	Off     int      `json:"off,omitempty"`   // chips moved off the table since sitting down (above the cap); in net
 	Fault   string   `json:"fault,omitempty"` // why it will stand up, if it stopped
-	AI      *aiSeat  `json:"ai,omitempty"`    // a chair the owner has given to an AI (seats.go)
+	// Loading is the name of a coach's version still loading for this
+	// chair: the one sitting there, or the one to sit down next
+	// (versions.go). A chair's own loading holds up the table's next move.
+	Loading string  `json:"loading,omitempty"`
+	AI      *aiSeat `json:"ai,omitempty"` // a chair the owner has given to an AI (seats.go)
 }
 
 // view is the table as the person in chair you sees it: their own cards,
@@ -120,6 +124,11 @@ func (tb *table) chair(c int, h *engine.RingHand, you int, owner bool) seat {
 		Hands: max(0, e.To-e.From+1), Net: e.Net, Rebuys: e.Rebuys, Off: e.Off, AI: tb.aiSeat(c, owner)}
 	if e.Fault != nil {
 		s.Fault = e.Fault.String()
+	}
+	if p := e.Player.(*player); p.loading {
+		s.Loading = p.name
+	} else if q := tb.next[c]; q != nil && !q.closed && q.loading && q != p {
+		s.Loading = q.name
 	}
 	if h == nil {
 		return s

@@ -227,3 +227,36 @@ def test_the_session_job_loads_the_session_pool_from_the_images_artifacts():
     with open(os.path.join(MCP, "..", "deploy", "cloudrun", "session-pool.json"), encoding="utf-8") as f:
         for b in json.load(f)["bots"]:
             assert "./" + b["module"] in precompiled, b["name"]
+
+
+def _ring_service(tmp_path, env):
+    """Runs entrypoint.sh as the ring service, in a copy of the image's
+    layout whose ringtable says the arguments it was given: they answer, a
+    line each."""
+    import shutil
+    import subprocess
+    shutil.copy(os.path.join(MCP, "..", "deploy", "cloudrun", "entrypoint.sh"), tmp_path / "entrypoint.sh")
+    (tmp_path / "arena" / "bin").mkdir(parents=True)
+    ring = tmp_path / "arena" / "bin" / "ringtable"
+    ring.write_text('#!/bin/sh\nfor a in "$@"; do echo "$a"; done\n')
+    ring.chmod(0o755)
+    run = subprocess.run(["sh", "./entrypoint.sh"], cwd=tmp_path, capture_output=True, text=True, timeout=30,
+                         env={"PATH": os.environ["PATH"], "OBGL_SERVICE": "ring", **env})
+    assert run.returncode == 0, run.stderr
+    return run.stdout.split("\n")[:-1]
+
+
+def test_the_ring_service_runs_the_ring_table_alone_on_its_port(tmp_path):
+    """OBGL_SERVICE=ring execs the ring table, and nothing else, on $PORT,
+    keeping snapshots, with the default pool precompiled; OBGL_RING_MEMORY
+    and OBGL_RING_PEAKS give its memory cap and the pool's peaks."""
+    args = _ring_service(tmp_path, {"PORT": "9123"})
+    assert args[:8] == ["-addr", ":9123", "-snapshots", "-tables", "2", "-native", "./arena/ring/native", "-bot"]
+    assert "-memory" not in args and "-peak" not in args
+    bots = [args[i + 1] for i, a in enumerate(args) if a == "-bot"]
+    assert len(bots) == 6 and bots[0].startswith("Bass=")
+    (tmp_path / "b").mkdir()
+    args = _ring_service(tmp_path / "b", {"OBGL_RING_TABLES": "5", "OBGL_RING_MEMORY": "3221225472",
+                                          "OBGL_RING_PEAKS": "Bass=1000 Perch=2000", "OBGL_RING_BOTS": "Bass=./b.wasm"})
+    assert args == ["-addr", ":8080", "-snapshots", "-tables", "5", "-native", "./arena/ring/native", "-bot", "Bass=./b.wasm",
+                    "-memory", "3221225472", "-peak", "Bass=1000", "-peak", "Perch=2000"]

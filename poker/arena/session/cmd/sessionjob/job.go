@@ -6,10 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"log/slog"
-	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/open-bot-gaming-league/league/poker/arena/pubsub"
@@ -228,143 +225,59 @@ type fetcher struct {
 	log    *slog.Logger
 }
 
-// fetch brings each entrant's module and data into work, each sha once,
-// from where modules and data say they are, and loads them; a module or
-// data whose sha is not the entrant's is refused. A house module the
-// image precompiled (one with its artifact in c.native) loads from that,
-// any other is compiled. The coach's bot (the entrant named coach) never
-// loads the image's artifacts: it loads from the artifact the league made
-// of its module when it checked it, if native gives one for its module
-// sha, at its module's place with ".native" added (bot_files.native_key),
-// and is compiled from its wasm if not, or if that artifact does not
-// come down or is not for this module, this wasmtime and this target
-// (the stale artifact's header is logged). Each bot's times are logged:
-// when its fetch started, when its files were down, when it was loaded,
-// and which artifact it was given ("image", "league" or "none").
+// fetch loads each entrant's bot from where the plan message says its
+// files are (session.Fetcher: each sha once, a module or data whose sha is
+// not the entrant's refused before anything compiles, the modules compiled
+// at once). A house module the image precompiled (one with its artifact in
+// c.native) loads from that. The coach's bot (the entrant named coach)
+// never loads the image's artifacts: it loads from the artifact the league
+// made of its module when it checked it, if native gives one for its
+// module sha at its module's place with ".native" added
+// (bot_files.native_key), and is compiled from its wasm if not, or if that
+// artifact does not come down or is not for this module, this wasmtime and
+// this target (the stale artifact's header is logged).
 func fetch(ctx context.Context, c fetcher, modules map[string]string, data map[string]map[string]string,
 	native map[string]string, entrants []session.Entrant, coach string) (map[string]*session.Module, error) {
-	mods := map[string]*session.Module{}
-	start := c.now()
-	for _, e := range entrants {
-		began := c.now()
-		wasm := filepath.Join(c.work, "modules", e.Module+".wasm")
-		if _, err := os.Stat(wasm); err != nil {
-			if err := getModule(ctx, c, modules, e.Module, wasm, c.log); err != nil {
-				return nil, fmt.Errorf("sessionjob: %s's module: %w", e.Name, err)
-			}
+	wants := make([]session.Want, len(entrants))
+	for i, e := range entrants {
+		w := session.Want{Entrant: e, Image: e.Name != coach}
+		var ok bool
+		if w.From.Module, ok = modules[e.Module]; !ok {
+			return nil, fmt.Errorf("sessionjob: %s's module: the plan message gives no place for %s", e.Name, e.Module)
 		}
-		dir := ""
 		if e.Data != "" {
-			dir = filepath.Join(c.work, "data", e.Data)
-			if _, err := os.Stat(dir); err != nil {
-				if err := getData(ctx, c, data, e.Data, dir, c.log); err != nil {
-					return nil, fmt.Errorf("sessionjob: %s's data: %w", e.Name, err)
-				}
+			if w.From.Data = data[e.Data]; len(w.From.Data) == 0 {
+				return nil, fmt.Errorf("sessionjob: %s's data: the plan message gives no files for %s", e.Name, e.Data)
 			}
 		}
-		artifacts, from := "", "none"
-		switch {
-		case e.Name != coach && c.native != "":
-			artifacts, from = c.native, "image"
-		case e.Name == coach && native[e.Module] != "" && native[e.Module] != modules[e.Module]+".native":
+		switch at := native[e.Module]; {
+		case w.Image || at == "":
+		case at != w.From.Module+".native":
 			c.log.Warn("the coach's artifact is not beside its module, so the bot is compiled", "name", e.Name, "module", e.Module,
-				"artifact", native[e.Module])
-		case e.Name == coach && native[e.Module] != "":
-			// Its own directory: a coach's files never land in it, nor the image's artifacts.
-			to := filepath.Join(c.work, "coach-native", e.Module+".native")
-			if err := download(ctx, c, native[e.Module], to); err != nil {
-				c.log.Warn("the league's artifact did not come down, so the bot is compiled", "name", e.Name, "module", e.Module, "err", err.Error())
-			} else {
-				artifacts, from = filepath.Dir(to), "league"
-			}
+				"artifact", at)
+		default:
+			w.From.Native = at
 		}
-		down := c.now()
-		var m *session.Module
-		var err error
-		if artifacts != "" {
-			m, err = session.LoadTrusted(e.Name, wasm, dir, artifacts)
-		} else {
-			m, err = session.Load(e.Name, wasm, dir)
-		}
-		if err != nil {
-			return nil, err
-		}
-		if m.Module != e.Module || m.Data != e.Data {
-			return nil, fmt.Errorf("sessionjob: %s came down as module %s data %q; the plan has module %s data %q",
-				e.Name, m.Module, m.Data, e.Module, e.Data)
-		}
-		loaded := c.now()
-		c.log.Info("bot", "name", e.Name, "module", e.Module, "artifact", from, "precompiled", m.Precompiled,
-			"fetch_start", stamp(began), "fetched", stamp(down), "loaded", stamp(loaded),
-			"fetch_ms", down.Sub(began).Milliseconds(), "load_ms", loaded.Sub(down).Milliseconds())
-		mods[e.Name] = m
+		wants[i] = w
 	}
-	c.log.Info("bots ready", "bots", len(mods), "ms", c.now().Sub(start).Milliseconds())
+	f := session.Fetcher{Source: gsSource{c.files}, Work: c.work, Image: c.native, Now: c.now, Log: c.log}
+	mods := map[string]*session.Module{}
+	for i, l := range f.Fetch(ctx, wants) {
+		if l.Err != nil {
+			return nil, fmt.Errorf("sessionjob: %w", l.Err)
+		}
+		mods[entrants[i].Name] = l.Module
+	}
 	return mods, nil
 }
 
-// stamp is a time as the log gives it: UTC, to the nanosecond.
-func stamp(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
+// gsSource fetches gs://bucket/object places from the bucket.
+type gsSource struct{ files files }
 
-// getModule downloads the module the plan message gives for sha to path.
-func getModule(ctx context.Context, c fetcher, where map[string]string, sha, path string, log *slog.Logger) error {
-	gs, ok := where[sha]
-	if !ok {
-		return fmt.Errorf("the plan message gives no place for %s", sha)
-	}
-	start := c.now()
-	if err := download(ctx, c, gs, path); err != nil {
-		return err
-	}
-	info, err := os.Stat(path)
-	if err != nil {
-		return err
-	}
-	log.Info("fetched", "sha", sha, "bytes", info.Size(), "ms", c.now().Sub(start).Milliseconds())
-	return nil
-}
-
-// getData downloads each file the plan message gives for the data sha
-// into the directory dir, at its path there. Load then checks the whole
-// directory against the sha.
-func getData(ctx context.Context, c fetcher, where map[string]map[string]string, sha, dir string, log *slog.Logger) error {
-	files := where[sha]
-	if len(files) == 0 {
-		return fmt.Errorf("the plan message gives no files for %s", sha)
-	}
-	start := c.now()
-	tmp := dir + ".part"
-	os.RemoveAll(tmp)
-	var n int64
-	for p, gs := range files {
-		if !fs.ValidPath(p) || p == "." {
-			return fmt.Errorf("data %s: %q is not a path inside its folder", sha, p)
-		}
-		to := filepath.Join(tmp, filepath.FromSlash(p))
-		if err := os.MkdirAll(filepath.Dir(to), 0o755); err != nil {
-			return err
-		}
-		if err := download(ctx, c, gs, to); err != nil {
-			return fmt.Errorf("data %s, %s: %w", sha, p, err)
-		}
-		info, err := os.Stat(to)
-		if err != nil {
-			return err
-		}
-		n += info.Size()
-	}
-	if err := os.Rename(tmp, dir); err != nil {
-		return err
-	}
-	log.Info("fetched", "sha", sha, "files", len(files), "bytes", n, "ms", c.now().Sub(start).Milliseconds())
-	return nil
-}
-
-// download writes the object at gs (gs://bucket/object) to path.
-func download(ctx context.Context, c fetcher, gs, path string) error {
+func (s gsSource) Fetch(ctx context.Context, gs, path string) error {
 	bucket, name, err := storage.Split(gs)
 	if err != nil {
 		return err
 	}
-	return c.files.Download(ctx, bucket, name, path)
+	return s.files.Download(ctx, bucket, name, path)
 }
