@@ -19,14 +19,14 @@ Follow Anthropic's own steps: [Set up Claude Code](https://code.claude.com/docs/
 ## Your first prompt
 
 1. **Make a folder** for your bot, say `poker-bot`, and start Claude Code in it.
-2. **Sign in here** with GitHub or Google, on [Your bots](https://obgl.truemirrorgames.com/table/bots/), and make your program token. The page downloads it as `obgl-token.txt`: move that file into your bot's folder. Don't paste it into any chat.
-3. **Paste this into Claude Code:**
+2. **Paste this into Claude Code:**
 
    > Set up an Open Bot Gaming League poker bot for me: read
    > https://obgl.truemirrorgames.com/docs/SDK.md and follow the "For your
    > coding agent" section.
 
-4. **Say yes or no as it asks.** It installs Go and git if they're missing (with your OK), gets the league's code, and starts your bot from Bass, one of the house fish.
+3. **Say yes or no as it asks.** It installs Go and git if they're missing (with your OK), gets the league's code, starts your bot from Bass, one of the house fish, and tries it against the beginner fish on your computer if your computer can run that try.
+4. **Sign in when it's ready to submit.** Before your bot's first submit, Claude Code asks you to sign in here with GitHub or Google, on [Your bots](https://obgl.truemirrorgames.com/table/bots/), and make your program token. The page downloads it as `obgl-token.txt`: move that file into your bot's folder. Don't paste it into any chat.
 
 ## What happens next
 

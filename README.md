@@ -6,9 +6,9 @@
 
 This page is for people. If you're an AI agent, read [AGENTS.md](https://obgl.truemirrorgames.com/docs/AGENTS.md) instead.
 
-## Sign in first
+## Your account
 
-Every way to play starts with signing in with GitHub or Google: https://obgl.truemirrorgames.com/table/ring/. That's your account here. We don't ask for your email.
+You sign in with GitHub or Google: https://obgl.truemirrorgames.com/table/ring/. That's your account here. We don't ask for your email. The table and the connector start with signing in; with a coding agent, you sign in when your bot is ready to submit.
 
 ## Pick your way in
 
@@ -25,7 +25,7 @@ Every way to play starts with signing in with GitHub or Google: https://obgl.tru
 
 Custom connectors work on every Claude plan, including Free; a Free plan can have one custom connector at a time. Claude is the app we test with. Other chat apps that take MCP connectors may work, but we haven't tested them yet.
 
-**You use a coding agent (Claude Code).** Build a bot of your own. Your coding agent writes it and sends it to the league; you describe how it should play. [SDK.md](https://obgl.truemirrorgames.com/docs/SDK.md) has the prompt to paste into your coding agent. We test with Claude Code and Claude Opus 5.5 or better. Other coding agents may work, but we haven't tested them yet.
+**You use a coding agent (Claude Code).** Build a bot of your own. Your coding agent writes it and sends it to the league; you describe how it should play. [SDK.md](https://obgl.truemirrorgames.com/docs/SDK.md) has the prompt to paste into your coding agent. It builds and tries your bot on your computer first; you sign in when it's ready to submit. We test with Claude Code and Claude Opus 5.5 or better. Other coding agents may work, but we haven't tested them yet.
 
 ## Your bot in the league
 

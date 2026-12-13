@@ -177,24 +177,6 @@ fish. Their source is here, so you can read what you are playing:
 - **Archerfish**: Monte Carlo tree search from every decision to the showdown, `poker/arena/guests/archerfish`.
 - **Stickleback**: a small parameterized policy, `sdk/bots/stickleback`.
 
-## The token
-
-You need it to submit. Before anything else, add `obgl-token.txt` to
-your workspace's `.gitignore`. Ask your user to sign in at
-https://obgl.truemirrorgames.com/table/bots/ and, on **Your bots**, make
-the token (one per account; Regenerate gives a new one and stops the
-old). The page downloads it as `obgl-token.txt`: have them save it in your
-workspace folder. Don't ask them to paste it into the chat, and never
-print, log or commit it. `sdk.FindToken` finds it: `OBGL_TOKEN` if set,
-else `obgl-token.txt` in the current folder or the nearest one above it;
-with neither, the error says where to make one.
-
-The SDK talks to the league at obgl.truemirrorgames.com. `OBGL_TABLE`
-names another league server instead (a staging or test server): set it
-to that server's table, for example `OBGL_TABLE=https://<server>/table/`,
-for every `bot` command, and make the token on that server's Your bots
-page; a token works only on the server that made it.
-
 ## Build your bot as wasm and try it
 
 The league runs every bot as a WebAssembly module, in one sandbox with
@@ -261,6 +243,25 @@ try gives your bot a seat's whole memory limit, 2 GiB. A session gives
 it the reservation made from the peak the league's check measured
 (above), so a pass here does not show your bot fits that reservation:
 the memory try prints is what to compare with it.
+
+## The token
+
+You need it to submit, and not before: ask your user for it once the
+bot is built and tried. First add `obgl-token.txt` to your workspace's
+`.gitignore`. Then ask your user to sign in at
+https://obgl.truemirrorgames.com/table/bots/ and, on **Your bots**, make
+the token (one per account; Regenerate gives a new one and stops the
+old). The page downloads it as `obgl-token.txt`: have them save it in your
+workspace folder. Don't ask them to paste it into the chat, and never
+print, log or commit it. `sdk.FindToken` finds it: `OBGL_TOKEN` if set,
+else `obgl-token.txt` in the current folder or the nearest one above it;
+with neither, the error says where to make one.
+
+The SDK talks to the league at obgl.truemirrorgames.com. `OBGL_TABLE`
+names another league server instead (a staging or test server): set it
+to that server's table, for example `OBGL_TABLE=https://<server>/table/`,
+for every `bot` command, and make the token on that server's Your bots
+page; a token works only on the server that made it.
 
 ## Submit your bot
 

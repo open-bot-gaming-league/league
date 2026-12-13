@@ -540,3 +540,33 @@ def test_sdk_teaches_the_one_command_and_starts_from_bass():
         page = f.read()
     for phrase in ("Claude Code", "haven't tested", "https://obgl.truemirrorgames.com/docs/SDK.md", "obgl-token.txt", "Beginner"):
         assert phrase in page, phrase
+
+
+def test_the_token_comes_after_the_try_and_just_before_the_first_submit():
+    """Sign-in and the program token come only when there is a bot to
+    submit: after the bot is built and tried against the fish, before the
+    first submit, in the person's steps and in the agent's (SDK.md),
+    on the coding-agent page, and in the SDK's README; the .gitignore
+    advice goes with the token step."""
+    def read(path):
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+
+    def order(text, *marks):
+        at = [text.index(m) for m in marks]
+        assert at == sorted(at), list(zip(marks, at))
+
+    sdk = read(FILES["/docs/SDK.md"])
+    person, agent = sdk[sdk.index("## What you do"):sdk.index("## Your first change")], sdk[sdk.index("## For your coding agent"):]
+    order(person, "Paste this into your coding agent", "tries it on your computer", "**Sign in**", "program token", "Read how it did")
+    order(agent, "**Start from Bass.**", "cmd/try", "**The token, before the first submit.**", "`.gitignore`",
+          "make their program token", "**Submit it: one command.**")
+    assert "Before anything else" not in sdk and sdk.count("`.gitignore`") == 1
+    page = read(FILES["/docs/CODING-AGENT.md"])
+    order(page, "Paste this into Claude Code", "tries it against the beginner fish", "Before your bot's first submit",
+          "obgl-token.txt")
+    readme = read(os.path.join(REPO, "poker", "engine", "sdk", "README.md"))
+    order(readme, "## Build your bot as wasm and try it", "## The token", "`.gitignore`", "## Submit your bot")
+    assert "Before anything else" not in readme
+    top = read(FILES["/docs/README.md"])
+    assert "Sign in first" not in top and "with a coding agent, you sign in when your bot is ready to submit" in top
