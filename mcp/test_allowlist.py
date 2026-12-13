@@ -72,7 +72,7 @@ async def site(idp_base):
     clients = []
 
     async def make(store, on):
-        app = server_module.build_server("http://127.0.0.1:1/", _config(store, idp_base, on)).streamable_http_app()
+        app = server_module.build_server(_config(store, idp_base, on)).streamable_http_app()
         c = httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app), base_url=BASE,
                                mounts={idp_base: httpx2.AsyncHTTPTransport()})
         clients.append(c)

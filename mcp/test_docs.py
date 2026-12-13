@@ -1,8 +1,7 @@
 """Tests for the docs layers: the /docs/* web pages and the docs() tool.
 
-Neither needs the table, so these start server.py with OBGL_TABLE_URL
-pointing at a closed port: they pass (and prove it) with no table at
-all. Run: python -m pytest mcp/test_docs.py -q
+Neither needs a table: they pass (and prove it) with none at all.
+Run: python -m pytest mcp/test_docs.py -q
 """
 
 import datetime
@@ -50,7 +49,7 @@ TOOL_NAMES = {
 
 @pytest.fixture
 def base(run_server):
-    with run_server(OBGL_TABLE_URL="http://127.0.0.1:1/") as b:
+    with run_server() as b:
         yield b
 
 
@@ -165,7 +164,7 @@ async def test_the_docs_an_agent_reads_name_this_server():
     the league's."""
     cfg = server_module.OAuthConfig.from_env(
         {"OBGL_PUBLIC_URL": "https://staging.example", "OBGL_AUTH_STORE": "memory"}, server_module.MCP_PATH)
-    srv = server_module.build_server("http://127.0.0.1:1/", oauth=cfg)
+    srv = server_module.build_server(oauth=cfg)
     for name in ("sdk", "readme", "coding-agent"):
         text = (await srv.call_tool("docs", {"name": name})).content[0].text
         assert text == server_module.served(server_module.read_doc(name), "https://staging.example"), name

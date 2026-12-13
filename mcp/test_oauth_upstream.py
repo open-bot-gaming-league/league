@@ -50,7 +50,7 @@ def upstream(request, serve_asgi, free_port):
         )
         store = MemoryStore()
         config = OAuthConfig(public_url=base, mcp_path="/mcp", store=store, idps=[idp])
-        app = server_module.build_server("http://127.0.0.1:1/", config).streamable_http_app()
+        app = server_module.build_server(config).streamable_http_app()
         with serve_asgi(app, free_port):
             yield name, fake, base, config
 

@@ -17,7 +17,7 @@ import sys
 import urllib.parse
 import urllib.request
 
-NAV = ["Sessions", "Six-seat table", "Heads-up table", "Your bots", "Docs"]  # signed in
+NAV = ["Sessions", "Six-seat table", "Your bots", "Docs"]  # signed in
 WAYS = ["/table/ring/", "/docs/readme", "/docs/sdk"]  # the landing page's ways in: its cards, and its table's buttons
 # The window shapes the landing page must fit (FOLD): a phone both ways, a tablet, laptops, 1080p, ultrawide, short-wide.
 SHAPES = [("phone-portrait", 390, 844), ("phone-landscape", 844, 390), ("tablet", 768, 1024), ("small-laptop", 1024, 600),
@@ -70,7 +70,7 @@ FOLD = """([W, H]) => {
 HEADER_FIT = """() => {
   const h = document.querySelector('header.league-header'), W = innerWidth;
   const on = e => !!e && e.getClientRects().length > 0, whole = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.left >= 0 && r.right <= W; };
-  const keys = ['nav-hu', 'nav-bots', 'nav-sessions', 'credits', 'nav-ring', 'feedback', 'nav-docs'];
+  const keys = ['nav-bots', 'nav-sessions', 'credits', 'nav-ring', 'feedback', 'nav-docs'];
   const el = k => k === 'credits' ? h.querySelector('.lg-credits') : h.querySelector('[data-key="' + k + '"]');
   return { fits: h.scrollWidth <= h.clientWidth,
            always: [h.querySelector('.lg-mark'), h.querySelector('#league-signout, #league-signin')].every(e => on(e) && whole(e)),
@@ -257,7 +257,7 @@ def main():
             got = header(page)
             want = {"first": True, "who": "alice", "latest": "/table/sessions/alices",
                     "nav": [["Sessions", "/table/sessions/", True], ["Six-seat table", "/table/ring/", False],
-                            ["Heads-up table", "/table/", False], ["Your bots", "/table/bots/", False], ["Docs", "/docs/", False]]}
+                            ["Your bots", "/table/bots/", False], ["Docs", "/docs/", False]]}
             assert got == want, got
             # The league's mark, O13, served beside the header and drawn by it.
             mark = page.evaluate("""async () => { const m = getComputedStyle(document.querySelector('header.league-header .lg-mark'));
@@ -320,8 +320,8 @@ def main():
                 page.reload()
                 page.wait_for_function("() => !document.getElementById('versions-list').hidden", timeout=5000)
                 rows = page.evaluate("() => [...document.querySelectorAll('#versions-list tbody tr')].map(r => [...r.children].map(c => c.textContent))")
-                assert [(r[0], r[1], r[3], r[4]) for r in rows] == [("alpha", "v1", "Heads-up tables", "Beginner"),
-                                                                   ("alpha", "v2", "Six-seat and heads-up tables", "League Bot"),
+                assert [(r[0], r[1], r[3], r[4]) for r in rows] == [("alpha", "v1", "Nowhere (heads-up)", "Beginner"),
+                                                                   ("alpha", "v2", "Six-seat tables", "League Bot"),
                                                                    ("beta", "v1", "\u2014", "Practice Bot")], rows
                 assert page.locator("#versions-open").is_visible() and page.locator("#versions-none").is_hidden()
                 # The Division column's help bubble: what each division is, opened by its (?), inside the window, at a
@@ -858,7 +858,7 @@ def main():
             assert focus == "league-feedback-open", focus
 
         @step("HEADER: signed in, the header is one line at every width, never scrolling: what doesn't fit is left out in "
-              "its order (Heads-up, Your bots, Sessions, Credits, Six-seat table, Feedback, Docs), the mark (its link named OBGL) and Sign out always on screen")
+              "its order (Your bots, Sessions, Credits, Six-seat table, Feedback, Docs), the mark (its link named OBGL) and Sign out always on screen")
         def _():
             for width in (320, 390, 480, 760, 1024, 1280):
                 page.set_viewport_size({"width": width, "height": 844})
@@ -1100,7 +1100,7 @@ def main():
            brand: h.querySelector('.lg-brand').getAttribute('href'), sessions: !!h.querySelector('nav a[href="/table/sessions/"]'),
            bg: getComputedStyle(document.body).backgroundColor }; }""")
                 assert got["sessions"] and got["brand"] == "/", (path, got)  # with Sessions on, signed out the brand still goes home
-                assert page.locator('header.league-header nav a[href="/table/"]').count() == 0, (path, "signed out, the heads-up table is linked")
+                assert page.locator('header.league-header nav a[href="/table/"]').count() == 0, (path, "signed out, /table/ is linked")
                 assert got["first"] and got["feedback"] and got["signin"].startswith("/table/signin") and got["nav"] >= 1, (path, got)
                 assert got["bg"] == "rgb(13, 17, 23)", (path, got["bg"])  # the shell's dark page, not the plain white one
                 page.set_viewport_size({"width": 390, "height": 844})

@@ -15,7 +15,7 @@ with a durable backend, across restarts) is a JSON object filed under a
                     (no longer made; kept so account deletion finds the old ones)
     account-tables  an account's table sessions, newest first, by account id
                     (the newest is the account's one table)
-    (the last three belong to mcp/tables.py: the browser table)
+    (the last three were the heads-up table's: no longer written; kept so account deletion finds them)
     program-tokens    a program token -> its account, by sha256 of the token
     account-programs  an account's program tokens (ids, labels; never the tokens), by account id
     program-usage     when a program token was last used, by token id

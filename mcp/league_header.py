@@ -1,5 +1,5 @@
 """The league's header: one component on every page of the site (the
-session pages, Your bots, the six-seat table, the heads-up table, the feedback page, and the reading pages: landing, docs, news, legal). Its
+session pages, Your bots, the six-seat table, the feedback page, and the reading pages: landing, docs, news, legal). Its
 files are site/league.js and site/league.css (league.js says what it
 shows; league.css also styles a reading page, body.lg-page), served at
 /table/site/ with the league's mark (o13.svg) (account_web.py). The session,
@@ -35,7 +35,7 @@ FEEDBACK_PAGE = SITE_STATIC / "feedback.html"
 
 def with_league_header(page: bytes, here: str) -> bytes:
     """A table's page with the league's header in its <head>, `here`
-    naming the page for the nav (ring, hu)."""
+    naming the page for the nav (ring)."""
     head = b"<head>"
     assert page.count(head) == 1, "the page has no single <head>"
     tags = (f'\n<link rel="stylesheet" href="{SITE_PATH}/league.css">'

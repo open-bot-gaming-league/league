@@ -21,7 +21,7 @@ def _get_version(monkeypatch, sha):
         monkeypatch.delenv("OBGL_GIT_SHA", raising=False)
     else:
         monkeypatch.setenv("OBGL_GIT_SHA", sha)
-    app = server_module.build_server("http://127.0.0.1:1/").streamable_http_app()
+    app = server_module.build_server().streamable_http_app()
     return TestClient(app).get("/version")
 
 
@@ -45,5 +45,5 @@ def test_version_says_whether_sessions_are_queued_here():
     from session_start import SessionStarter
 
     starter = SessionStarter(SessionQueue(MemoryStore(), planner=lambda r: b"", publisher=None), bots=None, bucket="b", pool=[])
-    app = server_module.build_server("http://127.0.0.1:1/", session_starter=starter).streamable_http_app()
+    app = server_module.build_server(session_starter=starter).streamable_http_app()
     assert TestClient(app).get("/version").json()["session_queue"] is True

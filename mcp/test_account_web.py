@@ -58,6 +58,37 @@ async def test_your_bots_needs_sign_in_but_its_files_do_not(site):
 
 
 @pytest.mark.asyncio
+async def test_table_is_where_sign_in_lands_and_the_heads_up_table_has_closed(site):
+    """/table/ (where sign-in lands) and an old watch link go on to Your bots
+    here (no session pages); an old ranked table's link says those ended;
+    the heads-up table's API answers 410 to anyone; api/info stays, saying
+    who a program token or the cookies sign in as."""
+    async with httpx2.AsyncClient(base_url=site.base, timeout=10) as http:
+        for path in ("/table", "/table/", "/table/watch/anything"):
+            r = await http.get(path)
+            assert r.status_code == 303 and r.headers["location"] == "/table/bots/", path
+        r = await http.get("/table/results/t1")
+        assert r.status_code == 410 and "Ranked tables have ended" in r.text
+        for method, path in (("GET", "state"), ("POST", "act"), ("POST", "next"), ("POST", "new")):
+            r = await http.request(method, f"/table/api/{path}", json={} if method == "POST" else None)
+            assert r.status_code == 410 and "heads-up table has closed" in r.json()["error"], path
+        for name in ("table.js", "table.css"):  # the heads-up page's files are gone with it
+            assert (await http.get(f"/table/{name}")).status_code == 404, name
+        anon = (await http.get("/table/api/info")).json()
+        assert anon["league"]["account"] is None and anon["league"]["signIn"].startswith("/table/signin")
+        assert (await http.get("/table/api/info", headers={"Authorization": "Bearer obgl_pt_nope"})).status_code == 401
+    async with site.browser(USER_A) as browser:
+        assert (await browser.get("/table/api/info")).json()["league"]["account"] == {"name": "alice"}
+        made = (await browser.post("/table/api/token/regenerate", json={"label": "check"})).json()
+        async with httpx2.AsyncClient(base_url=site.base, timeout=10) as http:
+            auth = {"Authorization": f"Bearer {made['token']}"}
+            assert (await http.get("/table/api/info", headers=auth)).json()["league"]["account"] == {"name": "alice"}
+            assert (await http.get("/table/api/state", headers=auth)).status_code == 410
+            await browser.post("/table/api/token/revoke", json={})
+            assert (await http.get("/table/api/info", headers=auth)).status_code == 401
+
+
+@pytest.mark.asyncio
 async def test_the_program_token_is_made_by_the_signed_in_page_alone(site):
     """One token an account, made, regenerated and revoked by the signed-in
     browser at /table/api/token; a program token cannot touch it (403), and a

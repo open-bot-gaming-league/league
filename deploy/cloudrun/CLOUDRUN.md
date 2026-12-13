@@ -25,7 +25,7 @@ the same image tree on a machine without Docker, see
 
 The service answers on `/mcp` (the connector), `/` and `/docs/` (see
 "Docs" below), `/version`, the OAuth routes (see "OAuth" below) and
-`/table/` (see "Browser table" below).
+`/table/`, where sign-in lands and the account's pages are (see "Account pages" below).
 
 ## How the MCP server handles connections
 
@@ -240,8 +240,7 @@ delete an account, see "Deleting an account" below.
 ### Storage: Firestore
 
 The OAuth records -- registered clients, pending sign-ins, codes, tokens
-(by sha256), accounts, each account's table sessions and each session's
-owner (`mcp/tables.py`), and program tokens (by sha256) with when each
+(by sha256), accounts, and program tokens (by sha256) with when each
 was last used (`mcp/programs.py`) -- live in Firestore
 (`FirestoreStore`, `mcp/oauth/store.py`). Layout: one
 collection per record kind, `oauth_<kind>`; document id = the record's
@@ -410,7 +409,7 @@ once the policy above is on: an existing deployment must add it. The
 sender's address is the last `X-Forwarded-For` entry, the one Cloud
 Run's front end adds; behind another proxy every anonymous sender would
 share that proxy's address. Every JSON request body is refused past
-64 KiB (413) before it is parsed (`BODY_MAX`, `mcp/table_web.py`).
+64 KiB (413) before it is parsed (`BODY_MAX`, `mcp/account_web.py`).
 
 To see what came in, with ADC for `PROJECT`:
 
@@ -429,9 +428,9 @@ curl -fsS $B/.well-known/oauth-protected-resource/mcp # resource $B/mcp
 curl -s -o /dev/null -w '%{http_code}\n' -X POST $B/mcp  # 401
 # The sign-in page through the OAuth flow (no guest option, CSP, consent links,
 # Cancel; registers one client with a loopback redirect URI). The signed-in
-# steps (initialize + table + act, the table) need a person's account,
-# so smoke skips them against a real deployment:
-python deploy/local/smoke.py --url $B --repo . --sha <deployed sha> --require oauth,version,docs,table
+# steps (initialize and the tools, the account's pages and program token)
+# need a person's account, so smoke skips them against a real deployment:
+python deploy/local/smoke.py --url $B --repo . --sha <deployed sha> --require oauth,version,docs,account
 ```
 
 Against a revision deployed with `--no-traffic --tag cand`, set `B` to
@@ -439,38 +438,38 @@ the tagged URL and add `--stay-on-base --docs-origin <the service's public URL>`
 to the smoke command: its docs name the service's public URL, not the tagged one
 (`https://obgl.truemirrorgames.com` for the league, staging's own URL for staging). The
 revision's issuer is still `https://obgl.truemirrorgames.com` (the
-metadata lines show it); the flag keeps the table check's sign-in
+metadata lines show it); the flag keeps the account check's sign-in
 redirects on `$B`, so every request reaches the revision under test.
 
 Then a person, in claude.ai with a fresh account: add the connector, take
 the OAuth option, sign in with GitHub, then with Google; each plays a hand. Deploy the same image again; the connector
 still works without signing in again.
 
-## Browser table
+## Account pages
 
-`/table/` (`mcp/table_web.py`) serves the table's page, proxied from the
-table binary, and the API calls it allows: each account's one table, to
-the signed-in owner (cookies) and to the owner's programs (the account's
-one program token, `Authorization: Bearer obgl_pt_...`, made, regenerated
-and revoked on the page; 20 requests a second). Old watch links (`/table/watch/<token>`) go
-to `/table/`. It signs in
-through the same OAuth server, as its own client (`obgl-table`,
-redirect `<OBGL_PUBLIC_URL>/table/signin/callback`, registered by the
-server at start). Its sign-in cookies are the whole site's (`Path=/`), so
-every page can know who is signed in, and `Secure` when `OBGL_PUBLIC_URL` is
-https. Nothing to create or set beyond "OAuth". Each table's move lock,
-who is at it (the last move, who was seen), which table session each
-account's table is (read from the store once, then kept), each program
-token's rate bucket and lookup, and the last finished hand shown to a page
-are in the instance's memory: keep `--max-instances 1`.
+With "OAuth" on, the server serves the site's sign-in, header and Your
+bots (`mcp/account_web.py`) under `/table/`, where the SDK and coaches'
+programs call them: the account's one program token
+(`Authorization: Bearer obgl_pt_...`, made, regenerated and revoked on
+Your bots; 20 requests a second) and the bot submissions. `/table/`
+itself is where sign-in lands, and sends a browser on to its sessions (or
+Your bots). The heads-up table has closed: an old `/table/watch/<token>`
+link goes to `/table/`, and its API (`/table/api/state`, `act`, `next`,
+`new`) answers 410; `/table/api/info` stays, and says who a program
+token signs in as. The site signs in through the same OAuth server, as
+its own client (redirect `<OBGL_PUBLIC_URL>/table/signin/callback`,
+registered by the server at start). Its sign-in cookies are the whole
+site's (`Path=/`), so every page can know who is signed in, and `Secure`
+when `OBGL_PUBLIC_URL` is https. Nothing to create or set beyond "OAuth".
+Each program token's rate bucket and lookup are in the instance's memory.
 
-Check: the `table` check of `deploy/local/smoke.py` signs in at `/table/`,
-reads and resets the table, plays a step, and makes (by regenerating),
-uses and revokes the account's program token. It needs a server wired to a test IdP (`--sign-in github`,
-as in `mcp/test_smoke.py`), so against a real deployment a person does it:
-sign in at `/table/`, play a step, make (or regenerate) the token under Programs and run
-`OBGL_TOKEN=<it> go run ./sdk/example -table -hands 3` in `poker/engine`
-(the page shows the program's moves), then revoke it.
+Check: the `account` check of `deploy/local/smoke.py` signs in at
+`/table/`, reads `/table/api/info`, and makes (by regenerating), uses and
+revokes the account's program token. It needs a server wired to a test
+IdP (`--sign-in github`, as in `mcp/test_smoke.py`), so against a real
+deployment a person does it: sign in, make (or regenerate) the token on
+Your bots, read `/table/api/info` with it (the answer names the account),
+then revoke it.
 
 ## Ring table (OBGL_RING)
 

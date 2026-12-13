@@ -8,8 +8,8 @@
 // It puts <header class="league-header"> first in the body and marks the body
 // "with-league-header" (a page lays itself out under the header with that). What it
 // shows: the league's mark, the nav (Sessions when the league has session
-// pages, the six-seat table when it has one, and, signed in, the heads-up
-// table and Your bots, not at a phone's width), the
+// pages, the six-seat table when it has one, and, signed in, Your bots,
+// not at a phone's width), the
 // account's last 7 days and latest session (the session list's recent), who is
 // signed in, Feedback, and Sign out; signed out, the nav, Feedback and Sign
 // in. The script tag's data-here names the page it is on.
@@ -46,7 +46,7 @@
   // order (the first left out first), until the line fits: the account's name, the session stats, then the
   // short labels (no "OBGL" beside the mark, no "table", Feedback and Sign out as icons), then the links.
   // The mark and Sign in / Sign out always stay.
-  var CUT = [".lg-who", ".lg-stat:not(.lg-credits)", "compact", '[data-key="nav-hu"]', '[data-key="nav-bots"]',
+  var CUT = [".lg-who", ".lg-stat:not(.lg-credits)", "compact", '[data-key="nav-bots"]',
     '[data-key="nav-sessions"]', ".lg-credits", '[data-key="nav-ring"]', "#league-feedback-open", '[data-key="nav-docs"]'];
   function fit() {
     head.classList.remove("lg-compact");
@@ -101,12 +101,12 @@
     if (!head) build();
     var nav = site ? site.nav : guest ? guest.nav || {} : {};
     var who = site && site.account ? site.account.name : "";
-    put("brand", '<a class="lg-brand" data-key="brand" aria-label="OBGL" href="' + (guest ? "/" : nav.sessions ? SESSIONS + "/" : "/table/") + '">' +
+    put("brand", '<a class="lg-brand" data-key="brand" aria-label="OBGL" href="' + (guest ? "/" : nav.sessions ? SESSIONS + "/" : "/table/bots/") + '">' +
       '<span class="lg-mark" aria-hidden="true"></span><span class="lg-name">OBGL</span></a>');
     put("nav", "<nav>" + (nav.sessions ? link("sessions", SESSIONS + "/", "Sessions") : "") +
       (nav.ring ? link("ring", "/table/ring/", 'Six-seat<span class="lg-long"> table</span>') : "") +
-      (site ? link("hu", "/table/", 'Heads-up<span class="lg-long"> table</span>') : "") +  // signed in only
-      (site ? link("bots", "/table/bots/", "Your bots") : "") + link("docs", "/docs/", "Docs") + "</nav>");
+      (site ? link("bots", "/table/bots/", "Your bots") : "") +  // signed in only
+      link("docs", "/docs/", "Docs") + "</nav>");
     put("stats", list && list.recent ? stats(list.recent) : "");
     // The account's compute credits, where sessions are queued here: what a session costs comes out of it.
     put("credits", site && site.credits != null ? '<div class="lg-stat lg-credits" title="Your compute credits"><span class="lg-k">Credits</span>' +

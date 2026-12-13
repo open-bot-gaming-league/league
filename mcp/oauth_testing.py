@@ -233,9 +233,9 @@ async def agent_tokens(base: str, button: str = "github") -> dict:
 
 
 async def table_sign_in(http: httpx2.AsyncClient, base: str, button: str = "github", next_path: str = "/table/") -> str:
-    """A browser signing in at the table: /table/signin -> /authorize -> the
+    """A browser signing in at the site: /table/signin -> /authorize -> the
     sign-in page -> `button` -> /table/signin/callback, which sets the
-    table's cookies in `http`'s jar. Returns where the callback sends it."""
+    site's cookies in `http`'s jar. Returns where the callback sends it."""
     r = await http.get(f"{base}/table/signin", params={"next": next_path})
     assert r.status_code == 303, (r.status_code, r.text)
     r = await http.get(urljoin(base, r.headers["location"]))  # /authorize

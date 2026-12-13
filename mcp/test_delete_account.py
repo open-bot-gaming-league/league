@@ -18,7 +18,10 @@ import pytest
 from feedback import Feedback
 from oauth.store import FirestoreStore
 from programs import ProgramTokens
-from tables import LIST_LIMIT
+
+# The heads-up table's account list held an account's latest 20 sessions
+# (tables.py, gone): a deleted account may still have one that long.
+LIST_LIMIT = 20
 
 SCRIPT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "deploy", "cloudrun", "delete_account.py")
 ME, OTHER = "github:1", "github:2"

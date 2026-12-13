@@ -125,8 +125,8 @@ Notes for a page:
   carried over from an earlier table page of ours: spring chase, flips,
   speed-scaled clock, event queue, reduced motion) + `table.css`. Hash
   options: `#speed=2` (0.5-2), `#rm=1` (reduced motion).
-- Behind the league's MCP server (`mcp/table_web.py`, at `/table/`) the
-  same page gets `league` in `api/info` and the server's extra routes
+- Behind the league's MCP server (formerly at `/table/`; the league no
+  longer serves this table) the same page got `league` in `api/info` and the server's extra routes
   (sign-in; every state then carries `presence`). The table
   is then the account's one table: `session` is optional in every request
   (the account's table either way; any other id is 404), `api/new` resets
@@ -179,7 +179,7 @@ Notes for a page:
 - Handed to the agent, the page shows a box with the prompt to paste
   into the agent's chat (`#codebox`, `#handoff-text`) and a Copy button
   (`#copy`; it selects the text when the clipboard is not available).
-- `mcp/table_browser_check.py` (run by `mcp/test_table_browser.py`) drives the page. It relies on:
+- The league's browser check of this page (since removed) relied on:
   `#actions button.<kind>` (with `data-key`, the shortcut) for the action
   buttons (fold, check, call, bet), `#next`, `#outcome`, `#stat-hands`, `#history details.hand`,
   `#bot-name`, `#opponent` (the selector, shown when

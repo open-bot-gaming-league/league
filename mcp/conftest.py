@@ -92,8 +92,7 @@ def _running_server(port: Port | None = None, **env_extra: str):
     """Starts server.py (OBGL_TRANSPORT=http) serving on `port`'s socket,
     handed down to it (OBGL_LISTEN_FD; default: a new Port) and yields its base URL (no path), e.g.
     http://127.0.0.1:41234. Extra keyword arguments are added to the
-    server's environment (OBGL_TABLE_URL is left at its default, the live
-    table at localhost:9777/poker/, unless given). Pass the port to start
+    server's environment. Pass the port to start
     a second server where a first one was (a restart), or to know the URL
     before start (OBGL_PUBLIC_URL). Waits for /mcp to answer before
     yielding; stops the process on exit."""
@@ -187,7 +186,7 @@ def serve_asgi():
 @pytest.fixture
 def run_server():
     """The context manager above, as a fixture:
-    `with run_server(OBGL_TABLE_URL="...") as base: ...`."""
+    `with run_server(OBGL_RING_URL="...") as base: ...`."""
     return _running_server
 
 
@@ -222,11 +221,10 @@ class Wiring:
     session_starter: object = None
 
 
-def league_app(base, idp_base, store, bots=None, table_url=None):
+def league_app(base, idp_base, store, bots=None):
     """Our server's ASGI app at `base` with OAuth on and a GitHub sign-in
     wired to the fake IdP served at `idp_base`; `bots(base, store)`, if
-    given, makes its bot submissions (bots.Bots, or a Wiring). table_url:
-    the Go table (default: OBGL_TABLE_URL's)."""
+    given, makes its bot submissions (bots.Bots, or a Wiring)."""
     idp = github(
         ot.UPSTREAM_ID,
         ot.UPSTREAM_SECRET,
@@ -238,7 +236,7 @@ def league_app(base, idp_base, store, bots=None, table_url=None):
     config = OAuthConfig(public_url=base, mcp_path="/mcp", store=store, idps=[idp])
     made = bots(base, store) if bots else None
     wiring = made if isinstance(made, Wiring) else Wiring(made)
-    app = server_module.build_server(table_url, config, wiring.bots,
+    app = server_module.build_server(config, wiring.bots,
                                      session_starter=wiring.session_starter).streamable_http_app()
     if wiring.bots is not None and wiring.bots.queue.starter is None:
         with_runner(app, Finalizer(wiring.bots))  # as server.main: submissions checked in the server
@@ -256,7 +254,7 @@ def _site_store(kind):
 
 
 @contextmanager
-def _site(serve_asgi, port, store, bots=None, table_url=None):
+def _site(serve_asgi, port, store, bots=None):
     fake = ot.FakeIdP(USER_A)
     made = []
 
@@ -265,7 +263,7 @@ def _site(serve_asgi, port, store, bots=None, table_url=None):
         return made[-1]
     with serve_asgi(fake.app) as idp_base:
         base = f"http://127.0.0.1:{port}"
-        with serve_asgi(league_app(base, idp_base, store, kept if bots else None, table_url), port):
+        with serve_asgi(league_app(base, idp_base, store, kept if bots else None), port):
             wiring = made[0] if made and isinstance(made[0], Wiring) else Wiring(made[0]) if made else None
             yield Site(base, fake, wiring, store)
 
@@ -277,15 +275,7 @@ def site(request, serve_asgi, free_port):
 
 
 @pytest.fixture(params=["memory", "firestore"])
-def site_on(request, serve_asgi, free_port):
-    """`site` in front of a given Go table, for a test that needs no live
-    one: `with site_on(table_url) as site`."""
-    return lambda table_url: _site(serve_asgi, free_port, _site_store(request.param), table_url=table_url)
-
-
-@pytest.fixture(params=["memory", "firestore"])
 def bot_site(request, serve_asgi, free_port):
     """`site` with bot submissions on: call it with the Bots maker, as a
-    context manager: `with bot_site(lambda base, store: Bots(...)) as site`
-    (table_url=: the Go table it talks to)."""
-    return lambda bots, table_url=None: _site(serve_asgi, free_port, _site_store(request.param), bots, table_url)
+    context manager: `with bot_site(lambda base, store: Bots(...)) as site`."""
+    return lambda bots: _site(serve_asgi, free_port, _site_store(request.param), bots)

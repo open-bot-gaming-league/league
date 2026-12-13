@@ -85,7 +85,7 @@ WORKDIR /app
 # and installs exactly those files or fails.
 COPY mcp/requirements.txt ./mcp/requirements.txt
 RUN pip install --no-cache-dir -r ./mcp/requirements.txt
-COPY mcp/server.py mcp/doc_address.py mcp/table_client.py mcp/pages.py mcp/markdown_lite.py mcp/tables.py mcp/programs.py mcp/table_web.py mcp/ring_view.py mcp/play_web.py ./mcp/
+COPY mcp/server.py mcp/doc_address.py mcp/table_client.py mcp/pages.py mcp/markdown_lite.py mcp/programs.py mcp/ring_view.py mcp/play_web.py ./mcp/
 # The site's sign-in, header and Your bots (mcp/account_web.py), and the six-seat table's proxy (mcp/ring_web.py).
 COPY mcp/account_web.py mcp/ring_web.py ./mcp/
 COPY mcp/bots/ ./mcp/bots/
@@ -169,10 +169,8 @@ RUN ./arena/bin/ringtable precompile ./arena/ring/native ./arena/ring/tgen.wasm 
 
 # Cloud Run sets $PORT and expects the container to listen on it;
 # entrypoint.sh reads it for the MCP server and sets OBGL_TRANSPORT=http
-# for it. The table server only ever listens on 127.0.0.1:9790, inside
-# the container -- nothing external reaches it directly: the browser table
-# at /table is the MCP server's (mcp/table_web.py), which proxies the page
-# and the API calls it allows, as the signed-in owner.
+# for it. The heads-up table server only ever listens on 127.0.0.1:9790,
+# inside the container; the MCP server no longer serves it to anyone.
 ENV OBGL_TABLE_URL=http://127.0.0.1:9790/
 ENV OBGL_TRANSPORT=http
 # Session state (hands.jsonl) lives under its own path, separate from

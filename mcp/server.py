@@ -13,11 +13,6 @@ Two transports, one server:
 - **Streamable HTTP** (`OBGL_TRANSPORT=http`) -- the transport
   claude.ai custom connectors speak, and what deploy/cloudrun/ serves.
 
-The agent played the heads-up table through MCP tools of its own (table,
-state, act, next_hand, score) until the six-seat table replaced them; the
-heads-up table itself, its page and its API stay for the user and their
-programs (below).
-
 Run:
   python server.py                                   # stdio (default)
   OBGL_TRANSPORT=http PORT=8080 python server.py      # Streamable HTTP
@@ -42,11 +37,7 @@ Unset: no auth.
 
 With OAuth on, the same process also serves the site's sign-in, header
 and Your bots, the page where a user makes their program token and sees
-the bots they submitted (account_web.py), the browser table at /table
-(table_web.py: the Go table's own page, proxied, with sign-in), and
-tables.py gives each account one heads-up table, played by the user in
-the browser and the user's programs (programs.py): whoever moves first on
-a decision makes it.
+the bots they submitted (account_web.py).
 
 OBGL_RING_URL, if set, points at the six-seat ring table, to watch or play
 (poker/arena/cmd/ringtable), served at /table/ring/ with the same sign-in
@@ -57,11 +48,6 @@ runner wrote (poker/arena/session/cmd/session -out <dir>/<id>), shown to
 their owners at /table/sessions/ with the same sign-in (session_web.py).
 OBGL_SESSION_HANDS_BUCKET, instead, shows the sessions the session worker
 filed in the store and that bucket (session_store.py).
-
-OBGL_TABLE_URL points at the table; defaults to
-http://localhost:9777/poker/ for a local non-container run. Inside the
-deploy/cloudrun/ container the entrypoint sets it to the table's own
-in-container address.
 """
 
 from __future__ import annotations
@@ -99,7 +85,6 @@ from play_web import PlayWeb, register_play_routes  # noqa: E402
 from account_web import BOTS_PATH, AccountWeb, ApiError, register_account_routes  # noqa: E402
 from league_header import LANDING_TABLE, REPLAY_PATH, SITE_PATH  # noqa: E402
 from ring_web import RING_PATH, RingWeb, register_ring_routes  # noqa: E402
-from table_web import TableWeb, register_table_routes  # noqa: E402
 from ring_view import view as ring_view  # noqa: E402
 from bot_web import bots_from_env, register_bot_routes  # noqa: E402
 from bots import Bots  # noqa: E402
@@ -109,7 +94,6 @@ from credits import Credits  # noqa: E402
 from session_queue import QueueError, queue_from_env  # noqa: E402
 from session_start import SessionStarter, session_starter_from_env  # noqa: E402
 from programs import ProgramTokens  # noqa: E402
-from tables import Tables  # noqa: E402
 
 _REPO_DIR = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 DOCS_DIR = os.path.join(_REPO_DIR, "docs")
@@ -537,7 +521,7 @@ def _register_session_tools(server: MCPServer, starter: SessionStarter, account:
         return {**started, "url": pages + started["session"]}
 
 
-def build_server(base_url: str | None = None, oauth: OAuthConfig | None = None, bots: Bots | None = None,
+def build_server(oauth: OAuthConfig | None = None, bots: Bots | None = None,
                  ring_url: str | None = None,
                  sessions_dir: str | None = None, session_starter: SessionStarter | None = None) -> MCPServer:
     """ring_url: the six-seat ring table (the arena's cmd/ringtable), served
@@ -549,7 +533,6 @@ def build_server(base_url: str | None = None, oauth: OAuthConfig | None = None, 
     session_starter: where a coach starts a session, queued for the session
     job (session_start.py, session_queue.py), or None: no sessions are
     started here. It needs the cloud's session pages, where they are watched."""
-    client = TableClient(base_url)
     ring_url = ring_url or os.environ.get("OBGL_RING_URL")
     sessions_dir = sessions_dir or os.environ.get("OBGL_SESSIONS_DIR")
     cloud_sessions = session_store_from_env(os.environ, oauth.store) if oauth else None
@@ -594,14 +577,11 @@ def build_server(base_url: str | None = None, oauth: OAuthConfig | None = None, 
     )
     _register_docs_routes(server, oauth)
     # With sign-in: the site's sign-in, header and Your bots with the
-    # program token (account_web.py, programs.py); each account's one table
-    # and who is at it (tables.py), and the browser table at /table
-    # (table_web.py) on top of them.
+    # program token (account_web.py, programs.py).
     web = AccountWeb(provider, ProgramTokens(oauth.store), oauth.public_url, oauth.resource_url) if oauth else None
     if provider is not None:
         register_login_routes(server, provider)
         register_account_routes(server, web)
-        register_table_routes(server, TableWeb(web, Tables(oauth.store, client), client))
         if ring_url:
             ring = RingWeb(web, TableClient(ring_url))
             register_ring_routes(server, ring)
@@ -864,7 +844,6 @@ def _register_ring_tools(server: MCPServer, ring: RingWeb, account: Callable[[],
 
 
 def main() -> None:
-    base_url = os.environ.get("OBGL_TABLE_URL")
     if os.environ.get("OBGL_TRANSPORT", "stdio") == "http":
         # OAuth only exists over HTTP: stdio has no bearer tokens (its one
         # client is whoever launched the process).
@@ -880,7 +859,7 @@ def main() -> None:
         # is set (session_queue.queue_from_env); a half-set env stops here.
         session_starter = session_starter_from_env(os.environ, queue_from_env(os.environ, oauth.store if oauth else None),
                                                    bots)
-        server = build_server(base_url, oauth, bots, session_starter=session_starter)
+        server = build_server(oauth, bots, session_starter=session_starter)
         host = os.environ.get("HOST", "0.0.0.0")
         port = int(os.environ.get("PORT", "8080"))
         app = server.streamable_http_app(streamable_http_path=MCP_PATH, host=host)
@@ -900,7 +879,7 @@ def main() -> None:
         sockets = [socket.socket(fileno=int(listen))] if listen else None
         anyio.run(uvicorn.Server(config).serve, sockets)
     else:
-        build_server(base_url).run("stdio")
+        build_server().run("stdio")
 
 
 if __name__ == "__main__":

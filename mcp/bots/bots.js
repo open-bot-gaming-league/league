@@ -93,7 +93,7 @@
   // The submitted versions, by bot and version, each with its division (bots.py; the help bubble in the column's head
   // says what each is); where submissions are not set up here (503), the error says so. Submitted and Plays at are
   // left out at a phone's width (bots.css).
-  var PLAYS = { 1: "Heads-up tables", 2: "Six-seat and heads-up tables" };
+  var PLAYS = { 1: "Nowhere (heads-up)", 2: "Six-seat tables" };
   var DIVISIONS = { beginner: "Beginner", practice: "Practice Bot", league: "League Bot" };
   function showVersions() {
     return call("GET", "bots").then(function (b) {

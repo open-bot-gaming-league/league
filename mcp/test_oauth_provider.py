@@ -61,7 +61,7 @@ def config(idp_base):
 @pytest_asyncio.fixture
 async def http(config, idp_base):
     """A browser/client: our app over ASGI at BASE; the fake IdP over its socket."""
-    app = server_module.build_server("http://127.0.0.1:1/", config).streamable_http_app()
+    app = server_module.build_server(config).streamable_http_app()
     async with httpx2.AsyncClient(
         transport=httpx2.ASGITransport(app=app), base_url=BASE, mounts={idp_base: httpx2.AsyncHTTPTransport()}
     ) as client:

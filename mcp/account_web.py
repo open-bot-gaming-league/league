@@ -3,7 +3,16 @@ sign-in, the site's header and Feedback, the account's program token,
 and Your bots, the page where a user makes that token and sees the bots
 they have submitted. Its URLs are under /table, where the heads-up
 table's page first had them; the SDK and users' programs call them
-there, so they stay.
+there, so they stay. The heads-up table itself has closed: its old
+links and API answer as below.
+
+    GET  /table/                     where sign-in lands: on to the account's sessions, or Your bots where this
+                                     server has no session pages (home)
+    GET  /table/watch/<anything>     an old heads-up watch link: the same
+    GET  /table/results/<id>         an old ranked table's link: a page saying ranked tables have ended (410)
+    GET  /table/api/info             who is asking, for a program checking its token: {league: {account: {name} or
+                                     null, signIn, signOut}}; a token that is not one is 401
+    GET  /table/api/state, POST /table/api/{act,next,new}   the heads-up table's: 410, with why
 
     GET  /table/bots/                Your bots: the program token and the submitted versions (sign-in first if needed)
     GET  /table/bots/static/<file>   its files (bots.js, bots.css)
@@ -28,8 +37,7 @@ there, so they stay.
 
 The APIs a program plays or submits through take its token as
 `Authorization: Bearer obgl_pt_...` by AccountWeb.api and caller: the
-heads-up table's (table_web.py), the bot submissions (bot_web.py) and
-the six-seat table's (ring_web.py). A program over its rate
+bot submissions (bot_web.py) and the six-seat table's (ring_web.py). A program over its rate
 (programs.py) gets 429 with Retry-After.
 
 Sign-in. The site is an OAuth client of this same server (registered
@@ -73,7 +81,7 @@ import anyio
 from mcp.server.mcpserver import MCPServer
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 from starlette.requests import Request
-from starlette.responses import FileResponse, JSONResponse, RedirectResponse, Response
+from starlette.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 
 import feedback
 import programs
@@ -82,6 +90,7 @@ from feedback import Feedback
 from league_header import FEEDBACK_PAGE, FEEDBACK_PATH, REPLAY_FILES, REPLAY_PATH, SITE_FILES, SITE_PATH
 from oauth.provider import LeagueOAuthProvider, pkce_pair
 from oauth.web import SITE_CLIENT_ID, league_page
+from pages import render
 from programs import ProgramTokens
 
 TABLE_CLIENT_ID = SITE_CLIENT_ID  # the sign-in page knows it as the site's own (oauth/web.py)
@@ -104,6 +113,9 @@ SIGNED_IN_HOME = TABLE_PATH + "/"
 BOTS_PATH = TABLE_PATH + "/bots"  # Your bots
 BOTS_STATIC = Path(__file__).parent / "bots"
 BOTS_FILES = ("bots.js", "bots.css")
+# What an old program or page calling the heads-up table's API is told (410).
+HEADS_UP_CLOSED = ("the heads-up table has closed: the league plays six-seat no-limit hold'em now. "
+                   "Submit a bot for a session (docs: /docs/sdk), or play the six-seat table")
 SIGNIN_TTL = 10 * 60
 REFRESH_MAX_AGE = 30 * 24 * 60 * 60
 
@@ -211,7 +223,7 @@ class AccountWeb:
         self.secure = self.public_url.startswith("https://")
         self._client_info: OAuthClientInformationFull | None = None
         self._locks: dict[str, anyio.Lock] = {}
-        # What the league's header links to besides the heads-up table and Your bots: set as those pages are registered.
+        # What the league's header links to besides Your bots: set as those pages are registered.
         self.nav = {"sessions": False, "ring": False}
         # The account's compute credits, for the header: set where sessions are queued (server.py).
         self.credits: Credits | None = None
@@ -457,6 +469,34 @@ class AccountWeb:
         return {"name": rec.get("display_name") or "you"}
 
 
+    # ---- /table/ itself, and what the heads-up table left ------------------------
+
+    async def home(self, request: Request) -> Response:  # noqa: ARG002
+        """/table/ (and an old /table/watch/<token>): where sign-in lands.
+        The account's sessions, or Your bots where this server has none; a
+        browser not signed in is sent on to sign in by the page itself."""
+        to = SESSIONS_PATH + "/" if self.nav["sessions"] else BOTS_PATH + "/"
+        return RedirectResponse(to, status_code=303, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+
+    async def info(self, request: Request, account: str | None, party: Party | None) -> dict:  # noqa: ARG002
+        """/table/api/info: who is asking, so a program can check its token
+        (api: a token that is not one is 401 before this)."""
+        return {"league": {"account": await self.who(account), "signIn": self.signin_url(SIGNED_IN_HOME),
+                           "signOut": TABLE_PATH + "/signout"}}
+
+    @staticmethod
+    async def results(request: Request) -> Response:  # noqa: ARG004
+        """/table/results/<id>: a link to a ranked table's results, from
+        before the league stopped playing them. A page that says so."""
+        body = ("<h1>Ranked tables have ended</h1><p>The league no longer plays ranked tables, and their results "
+                "are no longer shown. Every bot you submit now plays a session: see "
+                f'<a href="{SESSIONS_PATH}/">your sessions</a>.</p>')
+        return HTMLResponse(render("Ranked tables have ended", body, here=""), status_code=410, headers=_PAGE_HEADERS)
+
+    @staticmethod
+    async def heads_up_closed(request: Request) -> Response:  # noqa: ARG004
+        return JSONResponse({"error": HEADS_UP_CLOSED}, status_code=410, headers={"Cache-Control": "no-store"})
+
     # ---- Your bots -------------------------------------------------------------
 
     async def bots_page(self, request: Request) -> Response:
@@ -515,10 +555,19 @@ class AccountWeb:
 
 
 def register_account_routes(server: MCPServer, web: AccountWeb) -> None:
-    """Sign-in, the site's header and Feedback, Your bots, and the program
-    token's API. Both spellings of a page answer directly (as /docs does):
-    Starlette's slash redirect would be built from the request scheme,
-    http:// behind Cloud Run's TLS termination."""
+    """Sign-in, the site's header and Feedback, Your bots, the program
+    token's API, and /table/ with what the heads-up table left. Both
+    spellings of a page answer directly (as /docs does): Starlette's slash
+    redirect would be built from the request scheme, http:// behind Cloud
+    Run's TLS termination."""
+    for path in (TABLE_PATH, TABLE_PATH + "/"):
+        server.custom_route(path, methods=["GET"])(web.home)
+    server.custom_route(TABLE_PATH + "/watch/{token}", methods=["GET"])(web.home)
+    server.custom_route(TABLE_PATH + "/results/{id}", methods=["GET"])(web.results)
+    server.custom_route(TABLE_PATH + "/api/info", methods=["GET"])(web.api(web.info, auth=False))
+    server.custom_route(TABLE_PATH + "/api/state", methods=["GET"])(web.heads_up_closed)
+    for name in ("act", "next", "new"):
+        server.custom_route(f"{TABLE_PATH}/api/{name}", methods=["POST"])(web.heads_up_closed)
     server.custom_route(TABLE_PATH + "/signin", methods=["GET"])(web.signin)
     server.custom_route(TABLE_PATH + "/signin/callback", methods=["GET"])(web.callback)
 

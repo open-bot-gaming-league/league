@@ -5,9 +5,6 @@ across a server restart. Every test runs with the file store, and again
 with Firestore when FIRESTORE_EMULATOR_HOST names an emulator
 (test_oauth_store.py says how to start one).
 
-The table-touching test skips itself if the live table at
-localhost:9777/poker/ is not reachable; the rest need no table.
-
     python -m pytest mcp/test_oauth_http.py -q
 """
 
@@ -24,16 +21,6 @@ import pytest
 import oauth_testing as ot
 from conftest import USER_A, USER_B, league_app
 from oauth.store import FileStore, FirestoreStore
-from table_client import TableClient
-from tables import Tables
-
-
-def _table_up() -> bool:
-    try:
-        TableClient().info()
-        return True
-    except Exception:
-        return False
 
 
 INIT = {
@@ -101,34 +88,6 @@ async def test_sign_in_then_tools(oauth_server):
         _, tok = await ot.sign_in_tokens(base)
         async with ot.mcp_client(f"{base}/mcp", tok["access_token"]) as mcp:
             assert "no-limit hold'em at six seats" in (await mcp.call_tool("docs", {"name": "rules"})).content[0].text
-
-
-@pytest.mark.asyncio
-@pytest.mark.skipif(not _table_up(), reason="live table not reachable at localhost:9777")
-async def test_each_accounts_table_is_recorded_durably(oauth_server, open_store):
-    """The table a signed-in browser plays is its account's, recorded in
-    the OAuth store, so it outlives the server process; each account has
-    its own."""
-    base, start, fake = oauth_server
-    sessions = {}
-    with start():
-        for who, user in (("a", USER_A), ("b", USER_B)):
-            fake.userinfo = user
-            async with httpx2.AsyncClient(timeout=30) as http:
-                await ot.table_sign_in(http, base)
-                r = await http.get(f"{base}/table/api/state")
-                assert r.status_code == 200, r.text
-                sessions[who] = r.json()["session"]
-    # The server is gone; read the store a restarted one would.
-    store = open_store()
-    tables = Tables(store, TableClient())
-    owner = {"a": "github:1001", "b": "github:2002"}
-    sid_a, sid_b = sessions["a"], sessions["b"]
-    assert sid_a != sid_b
-    assert await tables.current(owner["a"]) == sid_a and await tables.current(owner["b"]) == sid_b
-    assert (await store.get("table-sessions", sid_a))["owner"] == owner["a"]
-    with pytest.raises(LookupError):
-        await tables.resolve(owner["b"], sid_a)
 
 
 @pytest.mark.asyncio

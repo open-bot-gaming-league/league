@@ -77,6 +77,9 @@ async def test_the_session_pages_need_sign_in(sessions_site):
         assert (await http.get("/table/sessions/static/sessions.js")).status_code == 200
         for path in ("/table/sessions/static/nothing.js", "/table/sessions/static/..%2Fsession_web.py"):
             assert (await http.get(path)).status_code == 404, path
+        # Where sign-in lands, /table/, goes on to the sessions where the league has them.
+        r = await http.get("/table/")
+        assert r.status_code == 303 and r.headers["location"] == "/table/sessions/"
 
 
 @pytest.mark.asyncio
@@ -213,7 +216,7 @@ def test_both_session_sources_refuse_to_start(monkeypatch, tmp_path):
     monkeypatch.setenv("OBGL_SESSION_HANDS_BUCKET", "hands")
     monkeypatch.setattr(session_blobs, "GcsBlobs", lambda bucket: session_blobs.MemoryBlobs())
     with pytest.raises(SystemExit, match="set one"):
-        league_app("http://127.0.0.1:1", "http://127.0.0.1:2", MemoryStore(), None, None)
+        league_app("http://127.0.0.1:1", "http://127.0.0.1:2", MemoryStore(), None)
 
 
 @pytest.mark.asyncio

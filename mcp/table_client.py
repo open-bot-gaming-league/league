@@ -1,19 +1,16 @@
-"""Thin sync HTTP client for the Bot Poker table API.
-
-Talks to the table's HTTP API (see the table's API.md). No game
+"""Thin sync HTTP client for a table server's API: the six-seat ring
+table's (poker/arena/cmd/ringtable/API.md), for ring_web.RingWeb. No game
 logic lives here -- just request/response plumbing and error mapping.
 """
 
 from __future__ import annotations
 
 import json
-import os
 import urllib.error
 import urllib.request
 from typing import Any
 
 
-DEFAULT_BASE_URL = "http://localhost:9777/poker/"
 DEFAULT_TIMEOUT = 10.0
 
 
@@ -35,10 +32,7 @@ class TableError(Exception):
 class TableClient:
     """Talks to one table server. Stateless: every call is a full request."""
 
-    def __init__(self, base_url: str | None = None, timeout: float = DEFAULT_TIMEOUT):
-        # Default: $OBGL_TABLE_URL, else DEFAULT_BASE_URL; the server and the
-        # tests read the same variable.
-        base_url = base_url or os.environ.get("OBGL_TABLE_URL") or DEFAULT_BASE_URL
+    def __init__(self, base_url: str, timeout: float = DEFAULT_TIMEOUT):
         self.base_url = base_url if base_url.endswith("/") else base_url + "/"
         self.timeout = timeout
 
@@ -74,16 +68,15 @@ class TableClient:
             raise TableError(0, f"table unreachable: {e.reason}") from e
 
     def request_json(self, method: str, path: str, *, query: dict | None = None, body: dict | None = None) -> dict:
-        """Any JSON call: for a server whose API this client does not
-        spell out (the ring table, ring_web.RingWeb)."""
+        """Any JSON call (the ring table, ring_web.RingWeb)."""
         if method == "GET":
             return self._get(path, **(query or {}))
         return self._post(path, body or {})
 
     def asset(self, path: str) -> tuple[int, str, bytes]:
         """A file of the table's page ("" is index.html): (status, content
-        type, body). For the MCP server's /table, which serves the page the
-        table binary embeds rather than a copy of it."""
+        type, body). For the MCP server's /table/ring/, which serves the page
+        the table binary embeds rather than a copy of it."""
         req = urllib.request.Request(self.base_url + path, method="GET")
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
@@ -92,39 +85,3 @@ class TableClient:
             return e.code, "text/plain; charset=utf-8", b""
         except urllib.error.URLError as e:
             raise TableError(0, f"table unreachable: {e.reason}") from e
-
-    # -- API.md endpoints --------------------------------------------------
-
-    def info(self) -> dict:
-        return self._get("api/info")
-
-    def new(self, seat: str = "alternate", opponent: str | None = None) -> dict:
-        return self._post("api/new", {"seat": seat, "opponent": opponent})
-
-    def state(self, session: str, since: int | None = None) -> dict:
-        """since: only the finished hands after that one, with their events
-        (at most the table's last 200), for a page replaying them."""
-        return self._get("api/state", session=session, since=since)
-
-    def act(
-        self,
-        session: str,
-        hand: int,
-        step: int,
-        action: int | None = None,
-        kind: str | None = None,
-        amount: int | None = None,
-    ) -> dict:
-        """Either form of api/act: `action`, a button's index (the old
-        form, kept for one release), or `kind` with `amount` (any legal
-        size; amount is the "raise to" chips -- see API.md "Bet sizes")."""
-        return self._post(
-            "api/act",
-            {"session": session, "hand": hand, "step": step, "action": action, "kind": kind, "amount": amount},
-        )
-
-    def next(self, session: str, hand: int, seat: str | None = None, opponent: str | None = None) -> dict:
-        return self._post(
-            "api/next",
-            {"session": session, "hand": hand, "seat": seat, "opponent": opponent},
-        )

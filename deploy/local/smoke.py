@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """smoke.py: prove a running Open Bot Gaming League stack answers, over HTTP only.
 
-  smoke.py --url http://127.0.0.1:9792 --repo DIR [--sha SHA] [--require oauth,version,docs,ring] [--allowlist on|off] [--sign-in IDP] [--stay-on-base]
+  smoke.py --url http://127.0.0.1:9792 --repo DIR [--sha SHA] [--require oauth,version,docs,account,ring] [--allowlist on|off] [--sign-in IDP] [--stay-on-base]
 
 Needs the `mcp` package (run it with the venv python run.sh built, or any
 venv with mcp==2.3.0). Checks, printing one line each:
@@ -21,24 +21,24 @@ venv with mcp==2.3.0). Checks, printing one line each:
   docs     GET /docs/AGENTS.md == DIR/docs/AGENTS.md naming --docs-origin (default --url) as
            doc_address.served does, byte for byte; and GET /docs/privacy
            and /docs/terms are 200 text/html (the pages the sign-in screens link to)
-  table    GET /table/api/info is 200 and lists the bots (public: no sign-in). Then the
-           browser table at /table/ (with OAuth: only with --sign-in): a browser
-           (a cookie jar) signs in through /table/signin and the sign-in page, gets the page,
-           reads its table, resets it and acts; makes a program token, reads the same
-           table with it, revokes it (then 401); without the cookie the API answers 401
+  account  GET /table/api/info is 200 and names no one (public: no sign-in). Then (with
+           OAuth: only with --sign-in) a browser (a cookie jar) signs in at /table/ through
+           /table/signin and the sign-in page and lands on its sessions or Your bots;
+           api/info names it; the heads-up table's API answers 410; it makes a program
+           token, api/info names the account with it, revokes it (then 401)
   ring     GET /table/ring/api/info without sign-in is 401 (the ring table's route is
            mounted, which the image does only once its ring table server answered
            /health: entrypoint.sh, OBGL_RING=1); absent (404) when the ring is off
 --sign-in IDP: click that IdP's button ("github") on the sign-in page. Only a server
 wired to a test IdP (mcp/oauth_testing.FakeIdP, as in mcp/test_smoke.py) lets a script
 through it; a real deployment or the local stack (run.sh) has no such IdP, so there the
-signed-in steps (mcp, table) are skipped, and printed as skipped. The table step
+signed-in steps (mcp, account) are skipped, and printed as skipped. The account step
 calls api/token/regenerate, which revokes that account's existing program token:
 use --sign-in against a test IdP's account only, never a real person's.
 A check whose route is missing (404) prints "absent" and passes unless it is
-named in --require. Exit 1 on any failure.
+named in --require; a name --require does not know is an error. Exit 1 on any failure.
 
---stay-on-base: the table check's browser follows redirects to the OAuth issuer
+--stay-on-base: the account check's browser follows redirects to the OAuth issuer
 (the server's OBGL_PUBLIC_URL) on --url's origin instead. Use it when --url is not
 the issuer, e.g. a Cloud Run revision tagged with --no-traffic, so every request
 goes to the revision under test.
@@ -55,6 +55,10 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from urllib.parse import parse_qs, urlencode, urlparse
+
+
+# What --require may name: every check that prints "absent" when its route is missing.
+CHECKS = {"oauth", "version", "docs", "account", "ring"}
 
 
 def get(url):
@@ -191,71 +195,58 @@ class StayOnBase(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def table_info(base):
-    """The table's public info route, no sign-in: (ok, detail), or None if /table is absent."""
+def account_info(base):
+    """/table/api/info with no sign-in: (ok, detail), or None if it is absent."""
     status, _, body = get(base + "/table/api/info")
     if status == 404:
         return None
-    bots = [b["id"] for b in json.loads(body).get("bots", [])] if status == 200 else []
-    return status == 200 and bool(bots), f"GET /table/api/info -> {status}, bots {', '.join(bots) or 'none'} (no sign-in)"
+    who = json.loads(body).get("league", {}).get("account", "missing") if status == 200 else "missing"
+    return status == 200 and who is None, f"GET /table/api/info -> {status}, account {who!r} (no sign-in)"
 
 
-def table(base, idp, issuer=None):
-    """The browser table, as a browser signed in with `idp`: (ok, detail).
-    With `issuer`, redirects to the issuer's origin stay on `base` (--stay-on-base)."""
+def account(base, idp, issuer=None):
+    """The account's pages and program token, as a browser signed in with
+    `idp`: (ok, detail). With `issuer`, redirects to the issuer's origin
+    stay on `base` (--stay-on-base)."""
     jar = http.cookiejar.CookieJar()
     handlers = [urllib.request.HTTPCookieProcessor(jar)] + ([StayOnBase(issuer, base)] if issuer else [])
     browser = urllib.request.build_opener(*handlers)
 
-    def call(method, path, body=None):
+    def call(method, path, body=None, token=None):
+        headers = {"Content-Type": "application/json"} if body is not None else {}
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
         req = urllib.request.Request(base + path, method=method, data=json.dumps(body).encode() if body is not None else None,
-                                     headers={"Content-Type": "application/json"} if body is not None else {})
+                                     headers=headers)
         try:
-            with browser.open(req, timeout=10) as r:
+            with (urllib.request.urlopen if token else browser.open)(req, timeout=10) as r:
                 return r.status, json.load(r)
         except urllib.error.HTTPError as e:
             return e.code, json.load(e)
 
     # /table/ -> /table/signin -> /authorize -> the sign-in page; click the `idp` button;
-    # -> /table/signin/callback (sets the cookies) -> /table/, the page.
+    # -> /table/signin/callback (sets the cookies) -> /table/ -> the account's sessions or Your bots.
     with browser.open(base + "/table/", timeout=10) as r:
         request_id = parse_qs(urlparse(r.url).query)["request"][0]
     form = urlencode({"request": request_id}).encode()
     with browser.open(urllib.request.Request(f"{base}/login/{idp}", data=form, method="POST"), timeout=10) as r:
-        page = r.read().decode()
-        assert urlparse(r.url).path == "/table/" and re.search(r'<base href="/table/">', page), r.url
-    print(f"table    {idp} sign-in at /table/: cookies {sorted(c.name for c in jar)}, page {len(page)} bytes")
+        landed = urlparse(r.url).path
+        assert landed in ("/table/sessions/", "/table/bots/"), r.url
+    print(f"account  {idp} sign-in at /table/: cookies {sorted(c.name for c in jar)}, landed on {landed}")
     status, info = call("GET", "/table/api/info")
-    assert status == 200 and info["league"]["account"]["name"], info
-    status, s = call("GET", "/table/api/state")
-    assert status == 200 and s["session"] and "presence" in s, (status, s)
-    status, s = call("POST", "/table/api/new", {"seat": "alternate", "opponent": "turtle"})
-    assert status == 200 and s["hand"] == 1, (status, s)
-    while s["over"]:
-        status, s = call("POST", "/table/api/next", {"hand": s["hand"]})
-        assert status == 200, (status, s)
-    a = next((x for x in s["actions"] if x["kind"] in ("check", "call")), s["actions"][0])
-    status, s2 = call("POST", "/table/api/act", {"hand": s["hand"], "step": s["step"], "action": a["index"]})
-    assert status == 200 and s2["presence"]["last"]["name"] == "you", (status, s2)
-    print(f"table    api/state + api/new (reset) + api/act({a['kind']}): session {s['session'][:8]}... hand {s2['hand']} step {s['step']} -> {s2['step']}")
-    # A program token: made by the signed-in page, it plays the same table, then is revoked.
+    assert status == 200 and info["league"]["account"]["name"], (status, info)
+    gone_status, gone = call("GET", "/table/api/state")
+    assert gone_status == 410 and "heads-up" in gone["error"], (gone_status, gone)
+    # A program token: made by the signed-in page, it names the same account, then is revoked.
     status, made = call("POST", "/table/api/token/regenerate", {"label": "smoke"})
     assert status == 200 and made["token"].startswith("obgl_pt_"), (status, made)
-    prog = urllib.request.Request(base + "/table/api/state", headers={"Authorization": f"Bearer {made['token']}"})
-    with urllib.request.urlopen(prog, timeout=10) as r:
-        ps = json.load(r)
-    assert ps["session"] == s2["session"] and ps["step"] == s2["step"], ps
+    status, mine = call("GET", "/table/api/info", token=made["token"])
+    assert status == 200 and mine["league"]["account"] == info["league"]["account"], (status, mine)
     status, _ = call("POST", "/table/api/token/revoke", {})
     assert status == 200, status
-    try:
-        urllib.request.urlopen(prog, timeout=10)
-        raise AssertionError("a revoked program token still reads the table")
-    except urllib.error.HTTPError as e:
-        assert e.code == 401, e.code
-    status, _, _ = get(f"{base}/table/api/state")
-    assert status == 401, status
-    return True, (f"program token {made['id']} read the same table (hand {ps['hand']} step {ps['step']}), then revoked: 401; "
-                  "no cookie: 401")
+    status, _ = call("GET", "/table/api/info", token=made["token"])
+    assert status == 401, f"a revoked program token still answers {status}"
+    return True, f"api/info names {info['league']['account']['name']!r}; heads-up api/state {gone_status}; program token {made['id']} named the same account, then revoked: 401"
 
 def doc_as_served(repo, want, origin):
     """The bytes a server whose public docs origin is `origin` serves for
@@ -281,9 +272,11 @@ def main():
     ap.add_argument("--allowlist", choices=("on", "off"),
                     help="GET /version must report the sign-in allowlist on (staging) or off (prod)")
     ap.add_argument("--stay-on-base", action="store_true",
-                    help="the table check follows redirects to the OAuth issuer on --url's origin")
+                    help="the account check follows redirects to the OAuth issuer on --url's origin")
     a = ap.parse_args()
     base, required, failed = a.url.rstrip("/"), set(filter(None, a.require.split(","))), False
+    if required - CHECKS:
+        ap.error(f"--require: no such check {', '.join(sorted(required - CHECKS))} (the checks: {', '.join(sorted(CHECKS))})")
 
     def check(name, ok, detail):
         nonlocal failed
@@ -321,17 +314,17 @@ def main():
             got = json.loads(body).get("sha") if status == 200 else None
             check("version", got == a.sha, f"GET /version -> {status} {body.decode().strip()}")
 
-    # The browser table signs in through the same OAuth server: none without it.
+    # The account's pages sign in through the same OAuth server: none without it.
     issuer = (prm.get("authorization_servers") or [prm["resource"]])[0] if a.stay_on_base and prm else None
-    info = table_info(base)
+    info = account_info(base)
     if info is None:
-        check("table", None, "GET /table/api/info")
+        check("account", None, "GET /table/api/info")
     else:
-        check("table", *info)
+        check("account", *info)
         if token is not None:
-            check("table", *table(base, a.sign_in, issuer))
+            check("account", *account(base, a.sign_in, issuer))
         elif prm is not None:
-            print("table    skipped: the signed-in steps need a signed-in account (--sign-in against a server wired to a test IdP)")
+            print("account  skipped: the signed-in steps need a signed-in account (--sign-in against a server wired to a test IdP)")
 
     status, _, _ = get(base + "/table/ring/api/info")
     check("ring", status == 401 if status != 404 else None,
