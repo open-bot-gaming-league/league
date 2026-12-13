@@ -133,8 +133,10 @@ fault there (out of memory, a trap) is never a refusal. A bot that
 catches a failed allocation under the check's 512 MiB and returns it as
 an error is refused, though it might start with a seat's 2 GiB; it is
 not started again with 2 GiB, which inside this job's own 2 GiB could
-end the job. Bots that are not measured (heads-up, or over the data
-cap) are not started at the check, so this does not reach them.
+end the job. A bot over the data cap is not measured, so it is not
+started at the check and this does not reach it. A heads-up bot never
+gets this far: the check refuses it before measuring, since nothing in
+the league could seat it.
 
 In a measured stress case the measurement fit the job's 2 GiB with about
 0.4 GB to spare: a 63 MB module (the cap is 64 MB) of generated code,

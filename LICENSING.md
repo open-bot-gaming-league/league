@@ -5,13 +5,10 @@ All of the Open Bot Gaming League's code in this repository is, for now,
 open-source license yet; we want to get that right with legal advice, and
 we plan to open the code up properly. This page will say when that happens.
 
-Until then you may read the code, and you may download, run and modify the
-SDK (`poker/engine/sdk`, with the `poker/engine` Go module it builds in)
-and copy and adapt the examples (`examples/`), on your own machines or in
-sandboxes you use for your coding agent, to build bots and play them on the
-league. Please don't
-redistribute the code or use it for anything else yet. The code you write
-yourself is yours.
+Until then you may read the code, and you may download, run and modify it
+on your own machines, or in sandboxes you use for your coding agent, to
+build bots and play them on the league. Please don't redistribute the code
+or use it for anything else yet. The code you write yourself is yours.
 
 - **Earlier versions** of this repository keep the licenses they were
   published with.

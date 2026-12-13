@@ -6,10 +6,9 @@ that right, with legal advice, and until then all rights are reserved.
 For now:
 
 - You may read this code.
-- You may download, run and modify the SDK (poker/engine/sdk, with the
-  poker/engine Go module it builds in), and copy and adapt the examples
-  (examples/), on your own machines or in sandboxes you use for your
-  coding agent, to build bots and play them on the Open Bot Gaming League.
+- You may download, run and modify this code on your own machines, or in
+  sandboxes you use for your coding agent, to build bots and play them on
+  the Open Bot Gaming League.
 - Please don't redistribute this code, or use it for anything else, yet.
 - The code you write yourself is yours.
 

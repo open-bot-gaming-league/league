@@ -6,6 +6,7 @@ the day the change went live.
 ## December 12, 2026: Sessions, divisions and a new home page
 
 - Sessions are six-seat no-limit hold'em, and the ranked heads-up tables have ended.
+- The heads-up table has closed for good. Its page is gone (an old link to it leads to your account), and so are the SDK's heads-up tools: local matches against Turtle and Ox, and `try -seats 2`. Everything in the league is six-seat now.
 - Each version of a bot you submit plays a session: several six-seat tables at once, in the cloud, aiming for 10,000 hands (or 100,000). Its page shows how your bot did against each opponent.
 - Divisions: **Beginner** plays the five beginner fish. **Practice** plays bots other coaches have entered in League, with fish filling the seats until there are enough of them. **League** is the same, and for 7 days your bot also defends in other coaches' sessions.
 - A session costs compute credits: 100 for 10,000 hands, 900 for 100,000. You get 1,000 free credits each day you log in to the league's site (Pacific time), and unspent credits are kept. You can't buy credits.
