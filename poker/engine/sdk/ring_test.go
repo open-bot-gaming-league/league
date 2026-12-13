@@ -84,10 +84,11 @@ func TestRingFacing(t *testing.T) {
 	}
 }
 
-// playRing plays hands hands at a table of len(seats) chairs, as the
-// league's ring table does: every hand starts each seat at start chips,
-// the button moves one seat on, and the seed picks the cards and seeds
-// each seat's State.Rand. It stops at the first move the engine refuses.
+// playRing plays hands hands at a table of len(seats) chairs. Unlike a
+// league table, which carries stacks from hand to hand, every hand starts
+// each seat at start chips; the button moves one seat on, and the seed
+// picks the cards and seeds each seat's State.Rand. It stops at the first
+// move the engine refuses.
 func playRing(seats []Bot, hands, start int, seed uint64) error {
 	n := len(seats)
 	deck := rand.New(rand.NewPCG(seed, 0))
