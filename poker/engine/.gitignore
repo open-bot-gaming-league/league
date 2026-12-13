@@ -1,8 +1,8 @@
-# Bucket tables, blueprints and run logs are large and reproducible; see README.md.
+# Outputs of the research tools that lived here (in the repo's history up to
+# the six-seat engine): ignored still, for checkouts that have them.
 /data/
 /runs/
 /scripts/table_browser_test.png
-# `go build ./cmd/X` without -o drops the binary here. Build into runs/ or bin/.
 /buckets
 /cfrbr
 /exploit

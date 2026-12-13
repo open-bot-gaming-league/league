@@ -33,7 +33,7 @@
 //	go run ./sdk/cmd/bot report [-log] [-seat NAME] SESSION   # how a session went: its result and each opponent
 //
 // It builds nothing: it uploads what you give it. The program token comes
-// from OBGL_TOKEN or obgl-token.txt (as for playing your table); OBGL_TABLE
+// from OBGL_TOKEN or obgl-token.txt (sdk.FindToken); OBGL_TABLE
 // names another league server. Output is one plain line a step. A failed
 // upload can be resumed: run the same submit again, and it sends only what
 // the league does not have yet.

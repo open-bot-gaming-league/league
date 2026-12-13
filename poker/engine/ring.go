@@ -6,10 +6,9 @@ import (
 )
 
 // A ring hand: no-limit hold'em for 2 to 9 seats, with each seat's own
-// stack, side pots and a moving button. TableHand is the heads-up hand at
-// fixed stacks; RingHand is the hand of a table whose stacks carry from one
-// hand to the next. Chips are integers, as in TableHand, and wagers are
-// "to" amounts: the chips a seat will have in this betting round, blinds
+// stack, side pots and a moving button: the hand of a table whose stacks
+// carry from one hand to the next. Chips are integers, and wagers are "to"
+// amounts: the chips a seat will have in this betting round, blinds
 // included.
 //
 // The rules:
@@ -41,6 +40,31 @@ import (
 //     tied winners in seat order from the first seat after the button.
 //   - Runout. When at most one seat can still bet, the rest of the board is
 //     dealt at once.
+
+// ActionKind is a move's kind.
+type ActionKind uint8
+
+const (
+	ActFold ActionKind = iota
+	ActCheck
+	ActCall
+	ActBet // a bet or raise, to a "to" amount
+)
+
+// TableLegal is everything the seat to act may do. A bet or raise may
+// take the seat to any whole number of chips in this round from MinTo to
+// MaxTo; MaxTo is all-in. When the seat is short of a full minimum raise,
+// all-in is its only wager: MinTo == MaxTo.
+type TableLegal struct {
+	Fold  bool
+	Check bool
+	Call  int  // chips a call adds; 0 when there is nothing to call (Check)
+	Wager bool // a bet or raise is possible: MinTo and MaxTo are set
+	// Raise says what a wager is called: a raise when a seat has chips in
+	// this round (the blinds count), else a bet.
+	Raise        bool
+	MinTo, MaxTo int
+}
 
 // RingSeat is one chair in a ring hand.
 type RingSeat struct {

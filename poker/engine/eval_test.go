@@ -8,7 +8,7 @@ import "testing"
 func TestHoldemStrengthFiveCardCategoryCounts(t *testing.T) {
 	want := [9]int{1302540, 1098240, 123552, 54912, 10200, 5108, 3744, 624, 40}
 	var got [9]int
-	forEachCombo(52, 5, 0, func(cs []Card) { got[holdemStrength(cs)>>catShift]++ })
+	forEachCombo(52, 5, func(cs []Card) { got[holdemStrength(cs)>>catShift]++ })
 	if got != want {
 		t.Fatalf("5-card category counts\n got %v\nwant %v", got, want)
 	}
@@ -20,7 +20,7 @@ func TestHoldemStrengthSevenCardCategoryCounts(t *testing.T) {
 	}
 	want := [9]int{23294460, 58627800, 31433400, 6461620, 6180020, 4047644, 3473184, 224848, 41584}
 	var got [9]int
-	forEachCombo(52, 7, 0, func(cs []Card) { got[holdemStrength(cs)>>catShift]++ })
+	forEachCombo(52, 7, func(cs []Card) { got[holdemStrength(cs)>>catShift]++ })
 	if got != want {
 		t.Fatalf("7-card category counts\n got %v\nwant %v", got, want)
 	}
@@ -79,4 +79,49 @@ func TestHoldemStrengthOrdering(t *testing.T) {
 	if a, b := holdemStrength(hand("Ac", "Kd", "Qh", "Js", "9c")), holdemStrength(hand("Ad", "Kh", "Qs", "Jc", "9d")); a != b {
 		t.Errorf("same ranks, different suits: %#x != %#x", a, b)
 	}
+}
+
+func TestHandCategory(t *testing.T) {
+	cards := func(names ...string) []Card {
+		out := make([]Card, len(names))
+		for i, n := range names {
+			out[i], _ = ParseCard(n)
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		hole, board []Card
+		want        string
+	}{
+		{cards("As", "Kd"), cards("2c", "7h", "9s", "Jd", "3c"), "high card"},
+		{cards("As", "Ad"), cards("2c", "7h", "9s", "Jd", "3c"), "a pair"},
+		{cards("As", "Kd"), cards("Ac", "Kh", "9s", "Jd", "3c"), "two pair"},
+		{cards("9h", "Th"), cards("Jh", "Qh", "Kh", "2d", "3c"), "a straight flush"},
+	} {
+		if got := CategoryName(HandCategory(Strength(tc.hole, tc.board))); got != tc.want {
+			t.Errorf("%v %v: %s, want %s", tc.hole, tc.board, got, tc.want)
+		}
+	}
+}
+
+// forEachCombo calls fn with every ascending k-subset of the deck's
+// cards. fn must not keep the slice.
+func forEachCombo(deck, k int, fn func(cards []Card)) {
+	buf := make([]Card, k)
+	if k == 0 {
+		fn(buf)
+		return
+	}
+	var rec func(pos, maxCard int)
+	rec = func(pos, maxCard int) {
+		for c := pos; c < maxCard; c++ {
+			buf[pos] = Card(c)
+			if pos == 0 {
+				fn(buf)
+			} else {
+				rec(pos-1, c)
+			}
+		}
+	}
+	rec(k-1, deck)
 }

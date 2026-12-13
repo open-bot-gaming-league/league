@@ -24,25 +24,17 @@ const LeagueTable = "https://obgl.truemirrorgames.com/table/"
 // program token and sees the bots they have submitted.
 const LeagueBots = "https://obgl.truemirrorgames.com/table/bots/"
 
-// Table plays a bot at a table over the table's HTTP API
-// (poker/engine/cmd/table/API.md): the requests the table page makes,
-// so the page shows the bot's hands as it plays them.
+// Table is the league's API as your account: submit a bot (SubmitBot),
+// start a session (StartSession), list your bots (Bots) and read a
+// session's report (SessionReport).
 type Table struct {
-	// URL is the table page's address, ending in "/"; the API is under it
-	// (URL + "api/act"). A table you run yourself, `go run ./cmd/table`,
-	// is "http://127.0.0.1:9790/".
+	// URL is the league's table address, ending in "/" (LeagueTable); the
+	// API is under it.
 	URL string
 	// Token, when set, is sent as "Authorization: Bearer <Token>": a
-	// program token, made on the league's Your bots page (LeagueBots). It plays
-	// your account's table as you.
+	// program token, made on the league's Your bots page (LeagueBots). It
+	// acts as your account.
 	Token string
-	// Session is the table session to play. Empty: at the league, your
-	// account's one table; at a table you run, a new session. Play sets it.
-	Session string
-	// Opponent is the table bot's id for a new session at a table you run
-	// (see api/info); empty is the table's default. At the league you pick
-	// the bot on the table page.
-	Opponent string
 	// HTTP is the client requests go through; nil is one with a 30 s
 	// timeout.
 	HTTP *http.Client
@@ -54,10 +46,10 @@ type Table struct {
 const TokenFile = "obgl-token.txt"
 
 // TableFromEnv is the table named by the environment: OBGL_TABLE (the
-// page's address; default LeagueTable), with the program token from
+// league's address; default LeagueTable), with the program token from
 // FindToken. At the league a token is required: with none it is an error
-// that says where to make one. A table you run yourself (OBGL_TABLE set)
-// may need none.
+// that says where to make one. Another server (OBGL_TABLE set, such as a
+// local stack) may need none.
 func TableFromEnv() (*Table, error) {
 	t := &Table{URL: os.Getenv("OBGL_TABLE")}
 	token, err := FindToken()

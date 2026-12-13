@@ -48,12 +48,10 @@ const (
 // String is the category in words: "two pair", "a flush".
 func (c Category) String() string { return engine.CategoryName(int(c)) }
 
-var holdem = engine.HoldemRules(13)
-
 // Strength is the showdown value of the best five cards from hole and a
 // board of 3 to 5 cards: of two hands on the same board, the higher
 // value wins and equal values split the pot.
-func Strength(hole, board []Card) uint32 { return holdem.Strength(hole, board) }
+func Strength(hole, board []Card) uint32 { return engine.Strength(hole, board) }
 
 // Made is the category of the best hand the seat holds now, the board
 // included (a paired board is a Pair for everyone). Before the flop it

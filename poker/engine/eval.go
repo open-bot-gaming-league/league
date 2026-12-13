@@ -20,6 +20,27 @@ const (
 
 const catShift = 26
 
+// Strength is the showdown value of the best five cards among the two hole
+// cards and a board of 3 to 5 cards: of two hands on the same board, the
+// higher value wins and equal values split the pot.
+func Strength(hole, board []Card) uint32 {
+	var cs [7]Card
+	k := copy(cs[:], hole)
+	k += copy(cs[k:], board)
+	return holdemStrength(cs[:k])
+}
+
+var categoryNames = [...]string{"high card", "a pair", "two pair", "three of a kind", "a straight",
+	"a flush", "a full house", "four of a kind", "a straight flush"}
+
+// HandCategory is the category of a showdown strength (what Strength
+// returns): 0, high card, to 8, a straight flush, in the order of
+// CategoryName.
+func HandCategory(strength uint32) int { return int(strength >> catShift) }
+
+// CategoryName is a hand category in words: "two pair", "a flush".
+func CategoryName(category int) string { return categoryNames[category] }
+
 // holdemStrength evaluates the best five-card hand among cards (5-7 cards,
 // rank = card>>2 in 0..12 with 12 the ace, suit = card&3).
 func holdemStrength(cards []Card) uint32 {

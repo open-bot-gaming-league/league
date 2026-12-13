@@ -14,7 +14,7 @@ import (
 // the bot's /data, read from the host path it maps to, and the folders
 // above the names (a/b.bin puts a file b.bin in a folder a) are made up
 // from them. It is how one set of files on the host serves several bots,
-// each seeing only its own: the house bots' bucket files, or a submitted
+// each seeing only its own: the house bots' data, or a submitted
 // bot's files kept under their sha256. A name is a valid fs.ValidPath
 // other than "."; a name that is also a folder of another name is a file.
 type Files map[string]string
