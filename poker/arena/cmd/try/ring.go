@@ -142,11 +142,7 @@ func ring(w io.Writer, path, data, fishData string, hands, seconds int, seed uin
 	}
 	switch {
 	case me.Fault != "":
-		why := "STOPPED: " + me.Fault
-		if strings.HasPrefix(me.Fault, "abi ") {
-			why += "; for the heads-up check instead, run try with -seats 2"
-		}
-		return refused(w, why)
+		return refused(w, "STOPPED: "+me.Fault)
 	case me.Illegal+me.Errors > 0:
 		return refused(w, fmt.Sprintf("%d of %d decisions played for it (%d illegal, %d errors); first: %s",
 			me.Illegal+me.Errors, me.Decisions, me.Illegal, me.Errors, me.FirstError))

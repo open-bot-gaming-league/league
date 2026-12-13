@@ -4,8 +4,6 @@ import (
 	"math/rand/v2"
 	"strings"
 	"testing"
-
-	"github.com/open-bot-gaming-league/league/poker/engine"
 )
 
 // caller checks or calls, always: no randomness.
@@ -246,9 +244,6 @@ func TestOddSizesAreAccepted(t *testing.T) {
 	}
 	if len(seen) == 0 || seen[201] == 0 { // preflop min-raise from the small blind: 200, so 201
 		t.Fatalf("no raise to 201 seen: %v", seen)
-	}
-	if _, err := Match(&oddSizer{}, testHouse(t, engine.UniformStrategy{}), 400, 2); err != nil {
-		t.Fatal(err)
 	}
 }
 

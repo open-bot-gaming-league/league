@@ -15,8 +15,8 @@ import (
 )
 
 // ringBuilt builds each guest (a package directory, from this one) as a
-// ring module into dir, as <base>.wasm, and a heads-up shark as
-// shark-hu.wasm.
+// ring module into dir, as <base>.wasm, and a heads-up (ABI 1) caller as
+// caller-hu.wasm.
 func ringBuilt(t *testing.T, guests ...string) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -29,11 +29,11 @@ func ringBuilt(t *testing.T, guests ...string) string {
 			t.Fatal(err)
 		}
 	}
-	wasm, err := arena.Build("../../guests/shark")
+	wasm, err := arena.Build("../../testdata/guests/caller")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "shark-hu.wasm"), wasm, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "caller-hu.wasm"), wasm, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	return dir
@@ -50,19 +50,19 @@ func withFish(t *testing.T, fs []fish) {
 // The six-seat check, the default: the bot at a table with the five fish,
 // and refused if it stops or a decision is played for it.
 func TestTryRing(t *testing.T) {
-	dir := ringBuilt(t, "../../guests/dove", "../../guests/clam", "../../guests/shark",
+	dir := ringBuilt(t, "../../testdata/guests/caller",
 		"../../testdata/guests/panic", "../../testdata/guests/loop", "../../testdata/guests/ctorerr")
 	in := func(n string) string { return filepath.Join(dir, n+".wasm") }
-	withFish(t, []fish{{"Dove", in("dove"), ""}, {"Clam", in("clam"), ""}, {"Shark", in("shark"), ""},
-		{"Dove2", in("dove"), ""}, {"Clam2", in("clam"), ""}})
+	withFish(t, []fish{{"Ann", in("caller"), ""}, {"Bo", in("caller"), ""}, {"Cy", in("caller"), ""},
+		{"Di", in("caller"), ""}, {"Ed", in("caller"), ""}})
 	var out bytes.Buffer
-	if err := run([]string{in("shark"), "-hands", "100"}, &out); err != nil {
-		t.Fatalf("shark: %v\n%s", err, out.String())
+	if err := run([]string{in("caller"), "-hands", "100"}, &out); err != nil {
+		t.Fatalf("caller: %v\n%s", err, out.String())
 	}
 	s := out.String()
 	for _, want := range []string{"chairs: ", "100 hands (stopped: cap)", "your bot: ", "ok: no fault"} {
 		if !strings.Contains(s, want) {
-			t.Errorf("shark: no %q in\n%s", want, s)
+			t.Errorf("caller: no %q in\n%s", want, s)
 		}
 	}
 	// The whole field: each fish once, and the bot, in the six chairs.
@@ -70,19 +70,19 @@ func TestTryRing(t *testing.T) {
 	for _, n := range strings.Split(chairsOf(s), ", ") {
 		seated[n]++
 	}
-	for _, n := range []string{"You", "Dove", "Clam", "Shark", "Dove2", "Clam2"} {
+	for _, n := range []string{"You", "Ann", "Bo", "Cy", "Di", "Ed"} {
 		if seated[n] != 1 {
-			t.Errorf("shark: %s in %d chairs, want 1: %s", n, seated[n], chairsOf(s))
+			t.Errorf("caller: %s in %d chairs, want 1: %s", n, seated[n], chairsOf(s))
 		}
 	}
 	if strings.Contains(s, "not the beginner field") {
-		t.Errorf("shark: a full field called short:\n%s", s)
+		t.Errorf("caller: a full field called short:\n%s", s)
 	}
 	for _, c := range []struct{ bot, want string }{
 		{"panic", "decisions played for it"},
 		{"loop", "STOPPED: decision fuel"},
-		{"shark-hu", "STOPPED: abi at loading"},
-		{"shark-hu", "run try with -seats 2"},
+		{"caller-hu", "STOPPED: abi at loading"},
+		{"caller-hu", "build a Go bot with -tags obgl_ring"},
 	} {
 		out.Reset()
 		err := run([]string{in(c.bot), "-hands", "100"}, &out)
@@ -95,18 +95,18 @@ func TestTryRing(t *testing.T) {
 // A fish that does not start, or whose data is not there, is left out, and
 // its chair drawn from the others; the bot is not refused for it.
 func TestTryRingLeavesOutFishThatDoNotStart(t *testing.T) {
-	dir := ringBuilt(t, "../../guests/dove", "../../guests/shark", "../../testdata/guests/ctorerr")
+	dir := ringBuilt(t, "../../testdata/guests/caller", "../../testdata/guests/ctorerr")
 	in := func(n string) string { return filepath.Join(dir, n+".wasm") }
-	withFish(t, []fish{{"Dove", in("dove"), ""}, {"Broken", in("ctorerr"), ""}, {"Needy", in("dove"), "needy"}})
+	withFish(t, []fish{{"Ann", in("caller"), ""}, {"Broken", in("ctorerr"), ""}, {"Needy", in("caller"), "needy"}})
 	var out bytes.Buffer
-	if err := run([]string{in("shark"), "-hands", "50"}, &out); err != nil {
+	if err := run([]string{in("caller"), "-hands", "50"}, &out); err != nil {
 		t.Fatalf("%v\n%s", err, out.String())
 	}
 	s := out.String()
 	chairs := chairsOf(s)
 	if !strings.Contains(s, "Broken is left out: it does not start here") || !strings.Contains(s, "Needy is left out: it needs its data") ||
 		!strings.Contains(s, "not the beginner field: 1 of the 3 fish play here") ||
-		strings.Contains(chairs, "Broken") || strings.Contains(chairs, "Needy") || strings.Count(chairs, "Dove") != 5 {
+		strings.Contains(chairs, "Broken") || strings.Contains(chairs, "Needy") || strings.Count(chairs, "Ann") != 5 {
 		t.Errorf("\n%s", s)
 	}
 	// With its data there, Needy plays.
@@ -115,11 +115,11 @@ func TestTryRingLeavesOutFishThatDoNotStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	out.Reset()
-	if err := run([]string{in("shark"), "-hands", "50", "-fish-data", fd}, &out); err != nil || strings.Contains(out.String(), "Needy is left out") {
+	if err := run([]string{in("caller"), "-hands", "50", "-fish-data", fd}, &out); err != nil || strings.Contains(out.String(), "Needy is left out") {
 		t.Errorf("with its data: %v\n%s", err, out.String())
 	}
 	withFish(t, []fish{{"Broken", in("ctorerr"), ""}})
-	if err := run([]string{in("shark"), "-hands", "50"}, &out); err == nil || !strings.Contains(err.Error(), "no beginner fish starts") {
+	if err := run([]string{in("caller"), "-hands", "50"}, &out); err == nil || !strings.Contains(err.Error(), "no beginner fish starts") {
 		t.Errorf("no fish: %v", err)
 	}
 }
@@ -140,9 +140,9 @@ func (c *ticking) Now() time.Time {
 // The table stops at -hands or after -clock of play, 60 s if not given, and
 // says which; -clock 0 plays every hand.
 func TestTryClock(t *testing.T) {
-	dir := ringBuilt(t, "../../guests/dove", "../../guests/shark")
+	dir := ringBuilt(t, "../../testdata/guests/caller")
 	in := func(n string) string { return filepath.Join(dir, n+".wasm") }
-	withFish(t, []fish{{"Dove", in("dove"), ""}})
+	withFish(t, []fish{{"Ann", in("caller"), ""}})
 	tryClock = &ticking{t: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
 	t.Cleanup(func() { tryClock = nil })
 	var out bytes.Buffer
@@ -156,7 +156,7 @@ func TestTryClock(t *testing.T) {
 		{[]string{"-hands", "500", "-clock", "0"}, []string{"up to 500 hands (no clock)", "500 hands (stopped: cap)"}, false},
 	} {
 		out.Reset()
-		if err := run(append([]string{in("shark")}, c.args...), &out); err != nil {
+		if err := run(append([]string{in("caller")}, c.args...), &out); err != nil {
 			t.Fatalf("%v: %v\n%s", c.args, err, out.String())
 		}
 		s := out.String()
@@ -190,13 +190,11 @@ func TestTryFlags(t *testing.T) {
 		args []string
 		want string
 	}{
-		{[]string{"bot.wasm", "-vs", "dove"}, "-vs is for heads-up matches"},
-		{[]string{"bot.wasm", "-seats", "2", "-fish-data", "x"}, "-fish-data is for the six-seat table"},
-		{[]string{"bot.wasm", "-seats", "3"}, "-seats 3: 6 or 2"},
+		{[]string{"bot.wasm", "-seats", "2"}, "flag provided but not defined: -seats"},
+		{[]string{"bot.wasm", "-vs", "dove"}, "flag provided but not defined: -vs"},
 		{[]string{"bot.wasm", "-hands", "0"}, "-hands 0"},
 		{[]string{"bot.wasm", "-clock", "-1s"}, "-clock -1s: whole seconds"},
 		{[]string{"bot.wasm", "-clock", "1500ms"}, "-clock 1.5s: whole seconds"},
-		{[]string{"bot.wasm", "-seats", "2", "-clock", "5s"}, "-clock is for the six-seat table"},
 	} {
 		if err := run(c.args, &out); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%v: error %v, want %q", c.args, err, c.want)

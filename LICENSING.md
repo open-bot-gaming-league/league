@@ -22,5 +22,3 @@ yourself is yours.
 - **The table's card deck** (`poker/arena/cmd/ringtable/static/cards/`, the
   52 card faces) is dedicated to the public domain under CC0 1.0, as
   [its README](poker/arena/cmd/ringtable/static/cards/README.md) says.
-- **The `house-bots-1` release** (Turtle and Ox's files) is not part of the
-  SDK; the NOTICE.txt shipped with those files governs them.

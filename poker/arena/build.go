@@ -5,8 +5,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-
-	"github.com/open-bot-gaming-league/league/poker/engine/sdk"
 )
 
 // Build compiles the Go bot in package directory dir to a wasm bot
@@ -26,24 +24,4 @@ func Build(dir string, flags ...string) ([]byte, error) {
 		return nil, fmt.Errorf("arena: building %s: %v\n%s", dir, err, b)
 	}
 	return os.ReadFile(out)
-}
-
-// HouseData is a trained house bot's files in the house-bot cache, as the
-// house guest's data: /data/buckets.bin and /data/blueprint.bp.
-func HouseData(id string) (Files, error) {
-	hb, ok := sdk.Houses().Bots[id]
-	if !ok {
-		return nil, fmt.Errorf("arena: no house bot %q", id)
-	}
-	dir, err := sdk.HouseCacheDir()
-	if err != nil {
-		return nil, err
-	}
-	f := Files{"buckets.bin": filepath.Join(dir, hb.Buckets), "blueprint.bp": filepath.Join(dir, hb.Blueprint)}
-	for _, path := range f {
-		if _, err := os.Stat(path); err != nil {
-			return nil, fmt.Errorf("arena: %s is not downloaded (%v): go run ./sdk/cmd/house download %s, in poker/engine", hb.Name, err, id)
-		}
-	}
-	return f, nil
 }

@@ -19,7 +19,7 @@
 #   try       <sha>'s cmd/try, built inside the release's archive, so against the
 #             release's session package, wasm sandbox and beginner fish: it plays
 #             the bot as the release's sessions do, at a six-seat table of up to
-#             300 hands with a ring seat's limits (try -seats 6), and must exit 0,
+#             300 hands with a ring seat's limits, and must exit 0,
 #             so no fault and no decision played for it. This tests the release's
 #             session code, not the try command it shipped, which may predate the
 #             six-seat check. A release whose session code lacks what try calls
@@ -104,7 +104,7 @@ for n in example seats; do
     echo "FAIL $n: the release's botcheck says '$(printf '%s\n' "$abi" | head -n 1)', not abi 2 (a six-seat bot)"; fail=1; continue
   fi
   # try runs from poker/arena: it builds the beginner fish from their source there.
-  if ! out=$("$WORK/try" "$WORK/bots/$n.wasm" -seats 6 -hands "$HANDS" -fish-data "$WORK/fish" 2>&1); then
+  if ! out=$("$WORK/try" "$WORK/bots/$n.wasm" -hands "$HANDS" -fish-data "$WORK/fish" 2>&1); then
     echo "FAIL $n: the six-seat try refuses it at the release's table, or cannot run:"; printf '%s\n' "$out" | sed 's/^/    /'; fail=1; continue
   fi
   played=$(printf '%s\n' "$out" | sed -n 's/^\([0-9]*\) hands (stopped: \([a-z_]*\)).*/\1 hands, stopped: \2/p')
