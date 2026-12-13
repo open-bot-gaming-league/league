@@ -13,7 +13,7 @@ const RECORDING = /^\/table\/site\/[a-z0-9-]+\.json$/;
 // the landing page's own cards do below it (the same links, icons and the site's ways.css; links leave the frame).
 export const WAYS = [
   { href: '/table/ring/', icon: 'ace', label: 'Take this seat' },
-  { href: '/docs/readme', icon: 'chat', label: 'Play with my AI' },
+  { href: '/docs/connect', icon: 'chat', label: 'Play with my AI' },
   { href: '/docs/sdk', icon: 'code', label: 'Build a Bot' },
 ];
 export const WAYS_CSS = '/table/site/ways.css';

@@ -519,6 +519,8 @@ a client that cannot reach GitHub still learns to play:
 - `GET /docs/readme`, `/docs/coding-agent` and `/docs/sdk`: the docs a
   person reads, as HTML pages rendered the same way, each opening with
   this server's address for the document, to give to their AI.
+- `GET /docs/connect`: the Claude connector setup guide, with this server's
+  connector URL, five screenshots and the copy script served under `/docs/connect/`.
 - MCP tool `docs(name)` with name `readme`, `agents`, `ways-to-play`,
   `privacy`, `terms` or `rules`; the server instructions tell the agent to call `docs('agents')`
   first.

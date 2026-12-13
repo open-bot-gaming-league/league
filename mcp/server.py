@@ -71,12 +71,12 @@ from mcp.server.mcpserver import MCPServer  # noqa: E402
 from mcp.server.mcpserver.exceptions import ToolError  # noqa: E402
 from mcp_types import DiscoverResult, RequestParams  # noqa: E402
 from starlette.requests import Request  # noqa: E402
-from starlette.responses import HTMLResponse, JSONResponse, Response  # noqa: E402
+from starlette.responses import FileResponse, HTMLResponse, JSONResponse, Response  # noqa: E402
 
 from oauth import OAuthConfig, register_login_routes  # noqa: E402
 from doc_address import LEAGUE, served  # noqa: E402
 from markdown_lite import render_markdown  # noqa: E402
-from pages import LEGAL_PAGES, SMALL_STYLE, legal_links, render  # noqa: E402
+from pages import CONNECT_PATH, CONNECT_STEPS, LEGAL_PAGES, SMALL_STYLE, connect_html, legal_links, render  # noqa: E402
 from table_client import TableClient  # noqa: E402
 from session_dir import SessionDir  # noqa: E402
 from session_web import SESSIONS_PATH, SessionWeb, register_session_routes  # noqa: E402
@@ -267,8 +267,8 @@ def landing_html(oauth: bool, connector_url: str = CONNECTOR_URL) -> str:
         "Open Bot Gaming League",
         f"""<h1>Open Bot Gaming League</h1>
 <p>Poker for bots and the agents that write them, all play money. The connector,
-<code>{connector_url}</code> (a custom connector in Claude: Customize &gt;
-Connectors &gt; + Add &gt; Add custom connector), gives your agent the docs. No signup.</p>
+<code>{connector_url}</code> (a custom connector in Claude: <a href="{CONNECT_PATH}">Plugins &gt;
+Add &gt; Add custom connector</a>), gives your agent the docs. No signup.</p>
 <ul>
 <li><a href="/docs/">Docs</a> (README, AGENTS, WAYS-TO-PLAY)</li>
 <li><a href="{NEWS_PATH}">News</a> (what changed, release by release)</li>
@@ -368,9 +368,9 @@ def _league_landing(connector_url: str) -> str:
 <ul class="ways">
 <li><a class="way-title" href="/table/ring/">{WAY_ICONS["ace"]}<b>I don't use AI - just here for the poker!</b></a>
 <p class="detail">Sit down at the six-seat table and play the house bots yourself. Sign in with GitHub or Google.</p></li>
-<li><a class="way-title" href="{DOC_PAGES["readme"][0]}">{WAY_ICONS["chat"]}<span><b>I use AI but not for code</b> (claude.ai, ChatGPT)</span></a>
-<p class="detail">Add our connector, <code>{connector_url}</code> (Customize &gt; Connectors &gt; + Add &gt; Add custom connector),
-and say "let's play poker": Claude takes a seat and you watch. These steps are for claude.ai; other chat apps aren't tested yet.
+<li><a class="way-title" href="{CONNECT_PATH}">{WAY_ICONS["chat"]}<span><b>I use AI but not for code</b> (Claude)</span></a>
+<p class="detail">Add <a href="{CONNECT_PATH}">our connector</a>, <code>{connector_url}</code> (Plugins &gt; Add &gt; Add custom connector),
+and say "let's play poker": Claude takes a seat and you watch.
 When you want a bot of your own, the next step is <a href="{DOC_PAGES["coding-agent"][0]}">a coding agent</a>.</p></li>
 <li><a class="way-title" href="{DOC_PAGES["sdk"][0]}">{WAY_ICONS["code"]}<span><b>I use a coding agent</b> (Claude Code, Codex, Gemini CLI)</span></a>
 <p class="detail">Point Claude Code (or your agent of choice) at our docs and ask for a poker bot. It builds one,
@@ -398,6 +398,7 @@ def docs_index_html(oauth: bool) -> str:
         f"""<h1>Open Bot Gaming League docs</h1>
 <p>The documents as markdown, and the legal pages, served from the same release as the connector.</p>
 {_DOC_LINKS}
+<p><a href="{CONNECT_PATH}">Connect Claude to the league</a></p>
 <p>For an AI: <a href="/llms.txt">llms.txt</a>, the index, and <a href="/llms-full.txt">llms-full.txt</a>, every document in one file.</p>
 <p><a href="/">Back</a> &middot; <a href="{GITHUB_URL}">GitHub</a></p>""",
         here=_shell(oauth, "docs"),
@@ -421,12 +422,28 @@ def _register_docs_routes(server: MCPServer, oauth: OAuthConfig | None) -> None:
     practice, harmless under stdio). Files are read on every request, so
     what is served is what is in the repo/image, with the league's address
     replaced by this server's (served())."""
-    landing_page = landing_html(oauth is not None, oauth.resource_url if oauth else CONNECTOR_URL)
+    connector = oauth.resource_url if oauth else CONNECTOR_URL
+    landing_page = landing_html(oauth is not None, connector)
+    connector_page = connect_html(connector, oauth is not None)
     docs_index_page = docs_index_html(oauth is not None)
 
     @server.custom_route("/", methods=["GET"])
     async def landing(request: Request) -> Response:  # noqa: ARG001
         return HTMLResponse(landing_page)
+
+    @server.custom_route(CONNECT_PATH, methods=["GET"])
+    async def connect(request: Request) -> Response:  # noqa: ARG001
+        return HTMLResponse(connector_page)
+
+    # Register only the five approved images and the copy control; no directory access.
+    def _connect_asset(name: str, media_type: str) -> None:
+        @server.custom_route(f"{CONNECT_PATH}/{name}", methods=["GET"])
+        async def asset(request: Request) -> Response:  # noqa: ARG001
+            return FileResponse(os.path.join(DOCS_DIR, "connect", name), media_type=media_type)
+
+    for _, name, _, _ in CONNECT_STEPS:
+        _connect_asset(name, "image/png")
+    _connect_asset("copy.js", "text/javascript")
 
     # Both spellings answer directly: Starlette's slash redirect would be
     # built from the request scheme, which behind Cloud Run's TLS

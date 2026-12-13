@@ -16,7 +16,7 @@ Every way to play starts with signing in with GitHub or Google: https://obgl.tru
 
 **You use an AI chat app, but not for code (claude.ai).** Let Claude play your seat:
 
-1. In Claude, open **Customize > Connectors**, click **+ Add**, then **Add custom connector**, and enter this URL:
+1. In Claude, open **Plugins**, select **Add**, then **Add custom connector**. Use **Open Bot Gaming League** as the name and enter this URL:
 
        https://obgl.truemirrorgames.com/mcp
 

@@ -303,16 +303,43 @@ def test_landing_page_names_this_servers_connector():
     assert server_module.CONNECTOR_URL in prod and "This server's connector" not in prod
 
 
+def test_connect_guide_serves_link_and_five_illustrated_steps(base):
+    status, kind, body = _get(base + "/docs/connect")
+    assert status == 200 and "text/html" in kind
+    page = body.decode()
+    assert f'<code id="connector-address">{server_module.CONNECTOR_URL}</code>' in page
+    assert 'id="copy-connector" type="button"' in page
+    assert 'src="/docs/connect/copy.js"' in page
+    status, kind, js = _get(base + "/docs/connect/copy.js")
+    assert status == 200 and "javascript" in kind and b"clipboard.writeText(address.textContent)" in js
+    images = re.findall(r'<img src="([^"]+)"[^>]* alt="([^"]+)"', page)
+    assert [src.rsplit("/", 1)[-1] for src, _ in images] == [
+        "01-plugins.png", "02-add.png", "03-add-custom-connector.png", "04-connector-fields.png", "05-sign-in.png",
+    ]
+    for src, alt in images:
+        assert src.startswith("/docs/connect/") and alt.strip()
+        status, kind, png = _get(base + src)
+        assert status == 200 and kind == "image/png" and png.startswith(b"\x89PNG\r\n\x1a\n")
+    assert _get(base + "/docs/connect/README.md")[0] == 404
+    assert 'href="/docs/connect"' in _get(base + "/docs/")[2].decode()
+
+
+def test_connect_guide_uses_configured_connector_on_staging():
+    from pages import connect_html
+
+    page = connect_html("https://staging.example/mcp", True)
+    assert '<code id="connector-address">https://staging.example/mcp</code>' in page
+    assert server_module.CONNECTOR_URL not in page
+    assert '<body class="lg-page">' in page
+
+
 def test_every_page_and_doc_names_the_connector_path_claude_shows():
-    """Claude's settings add a connector at Customize > Connectors > + Add >
-    Add custom connector: the README a person follows and the page without
-    the shell say so, and no doc a person or agent reads names the old
-    Settings path."""
+    """Claude adds a connector from Plugins > Add > Add custom connector."""
     with open(FILES["/docs/README.md"], encoding="utf-8") as f:
         readme = f.read()
-    assert "open **Customize > Connectors**, click **+ Add**, then **Add custom connector**" in readme
+    assert "open **Plugins**, select **Add**, then **Add custom connector**" in readme
     plain = " ".join(server_module.landing_html(False, server_module.CONNECTOR_URL).split())
-    assert "Customize &gt; Connectors &gt; + Add &gt; Add custom connector" in plain
+    assert "Plugins &gt; Add &gt; Add custom connector" in plain
     for path in (FILES["/docs/README.md"], FILES["/docs/AGENTS.md"], FILES["/docs/SDK.md"], FILES["/docs/CODING-AGENT.md"]):
         with open(path, encoding="utf-8") as f:
             text = " ".join(f.read().split())
@@ -343,7 +370,7 @@ def test_the_leagues_landing_page_is_a_recorded_table_what_it_is_the_news_and_th
     assert news[0] == ("Sessions, divisions and a new home page", "December 12, 2026")
     # The ways in: one card each, with its icon, no number; the recorded table's buttons go to the same pages.
     cards = re.findall(r'<li><a class="way-title" href="([^"]+)"><span class="way-icon way-([a-z]+)"', page)
-    assert cards == [("/table/ring/", "ace"), ("/docs/readme", "chat"), ("/docs/sdk", "code")], cards
+    assert cards == [("/table/ring/", "ace"), ("/docs/connect", "chat"), ("/docs/sdk", "code")], cards
     assert "<ol" not in page and "counter" not in page and "Where are you starting from?" not in page
     with open(os.path.join(REPO, "poker", "arena", "cmd", "ringtable", "static", "replay.js"), encoding="utf-8") as f:
         replay = f.read()
@@ -352,10 +379,10 @@ def test_the_leagues_landing_page_is_a_recorded_table_what_it_is_the_news_and_th
         assert f"{icon}: '{markup}'" in replay, icon  # one markup for both, drawn by ways.css
     assert f'href="{server_module.DOC_PAGES["coding-agent"][0]}"' in page and 'href="/docs/AGENTS.md"' in page
     # The chat route's steps are Claude's; the coding route's hands are a session's target, not a promise.
-    assert "These steps are for claude.ai; other chat apps aren't tested yet." in page
+    assert '<a href="/docs/connect">our connector</a>' in page
     assert "a 10,000-hand session" in page and "play 10,000 hands" not in page
     # The connector as Claude's settings name it today.
-    assert "Customize &gt; Connectors &gt; + Add &gt; Add custom connector" in page and "Settings &gt;" not in page
+    assert "Plugins &gt; Add &gt; Add custom connector" in page and "Settings &gt;" not in page
     for gone in ("[COPY", "Facts:", "ranked", "Ox", "Turtle", "heads-up", "delet", "track", "open source", "Open Source",
                  "sign in with GitHub or Google. <", "class=\"under\""):
         assert gone not in page, gone

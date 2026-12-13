@@ -18,7 +18,7 @@ import urllib.parse
 import urllib.request
 
 NAV = ["Sessions", "Six-seat table", "Your bots", "Docs"]  # signed in
-WAYS = ["/table/ring/", "/docs/readme", "/docs/sdk"]  # the landing page's ways in: its cards, and its table's buttons
+WAYS = ["/table/ring/", "/docs/connect", "/docs/sdk"]  # the landing page's ways in: its cards, and its table's buttons
 # The window shapes the landing page must fit (FOLD): a phone both ways, a tablet, laptops, 1080p, ultrawide, short-wide.
 SHAPES = [("phone-portrait", 390, 844), ("phone-landscape", 844, 390), ("tablet", 768, 1024), ("small-laptop", 1024, 600),
           ("laptop", 1366, 768), ("fhd", 1920, 1080), ("ultrawide", 2560, 1080), ("short-wide", 1600, 560)]
@@ -151,7 +151,7 @@ def header(page):
 HEADER_KEYS = ["Enter", "r", "f", "c", "k", " "]
 
 # The site's public pages (no sign-in): each in the league's shell.
-PUBLIC = ["/", "/news", "/docs/", "/docs/privacy", "/docs/terms", "/docs/readme", "/docs/coding-agent", "/docs/sdk", "/table/feedback/"]
+PUBLIC = ["/", "/news", "/docs/", "/docs/privacy", "/docs/terms", "/docs/connect", "/docs/readme", "/docs/coding-agent", "/docs/sdk", "/table/feedback/"]
 
 
 def press_on_header(page):
@@ -1115,6 +1115,30 @@ def main():
                 page.goto(base + "/docs/privacy")
                 page.wait_for_selector("header.league-header #league-signin", timeout=10000)
                 page.screenshot(path=os.path.join(shots, "public-privacy-1280.png"))
+
+        @step("CONNECT: the phone guide loads all five illustrations and copies the displayed address")
+        def _():
+            page.set_viewport_size({"width": 390, "height": 844})
+            page.goto(base + "/docs/connect", wait_until="load")
+            assert page.evaluate("document.documentElement.scrollWidth === innerWidth"), "guide overflows"
+            images = page.locator(".connect-steps img")
+            assert images.count() == 5 and images.evaluate_all("imgs => imgs.every(i => i.naturalWidth === 700 && i.alt)")
+            url = page.locator("#connector-address").inner_text()
+            button = page.get_by_role("button", name="Copy URL")
+            # Observe the real click handler at the clipboard boundary without relying on host clipboard state.
+            page.evaluate("""Object.defineProperty(navigator, 'clipboard', {value: {
+                writeText: async text => { window.copiedConnector = text; }
+            }, configurable: true})""")
+            button.click()
+            assert page.evaluate("window.copiedConnector") == url
+            assert page.locator("#copy-status").inner_text() == "Copied."
+            # A block returns undefined; Playwright must not invoke the stub itself.
+            page.evaluate("""() => {
+                navigator.clipboard.writeText = async () => { throw new Error('denied'); };
+            }""")
+            button.click()
+            assert page.locator("#copy-status").inner_text().startswith("Could not copy automatically.")
+            assert page.evaluate("window.getSelection().toString()") == url
 
         for name, fn in steps:
             try:
