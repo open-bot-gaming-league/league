@@ -24,6 +24,7 @@ import pytest
 from conftest import USER_A, USER_B, _site
 from oauth.store import MemoryStore
 import session_dir
+from test_session_queue import sessionplan  # noqa: F401  (the fixture: the real plan drawer)
 
 FIXTURE = Path(__file__).parent / "testdata" / "sessions" / "fixture-1"  # owner github:1001, USER_A
 
@@ -854,3 +855,101 @@ async def test_the_sdks_bot_report_prints_a_session_of_its_accounts(sessions_sit
     assert done.returncode == 0 and done.stdout.splitlines()[:len(lines)] == lines and "log: Plan: 2 tables" in done.stdout
     done = await anyio.to_thread.run_sync(lambda: bot("report", "bobs"))
     assert done.returncode == 1 and "no such session" in done.stderr, done.stdout + done.stderr
+
+
+@pytest.fixture(params=["beginner", "league"])
+def queued_site(request, sessionplan, serve_asgi, free_port, monkeypatch):
+    """A session just filed by the queue as staging files one: an open plan
+    drawn by the real sessionplan, whose tables are drawn wave by wave, so
+    its plan's table is null until the end (Go's nil slice). Beginner: Alice's
+    against house bots; league: Alice's League version against Bob's
+    defending version and house bots."""
+    import dataclasses
+    import session_blobs
+    from test_session_queue import MINE, POOL, open_queue
+    store = MemoryStore()
+    asyncio.run(store.put("credits", f"github:{USER_A['id']}", {"balance": 1000, "day": "2026-12-08"}))
+    mine, pool = MINE, POOL
+    if request.param == "league":
+        mine = dataclasses.replace(MINE, division="league")
+        house = [dataclasses.replace(POOL[1], name=n) for n in ("Orca", "Perch", "Pike", "Trout", "Carp")]
+        pool = [dataclasses.replace(POOL[0], account=f"github:{USER_B['id']}", version=1), *house]
+    ix = asyncio.run(open_queue(sessionplan, store).add(f"github:{USER_A['id']}", mine, pool, session_id="s-q"))
+    assert ix["plan"]["table"] is None and ix["state"] == "queued"  # the case: as staging files it
+    monkeypatch.delenv("OBGL_SESSIONS_DIR", raising=False)
+    monkeypatch.setenv("OBGL_SESSION_HANDS_BUCKET", "hands")
+    monkeypatch.setattr(session_blobs, "GcsBlobs", lambda bucket: session_blobs.MemoryBlobs())
+    with _site(serve_asgi, free_port, store) as s:
+        yield s, request.param
+
+
+@pytest.mark.asyncio
+async def test_a_session_whose_tables_are_drawn_as_it_plays_reads(queued_site):
+    """A session run in waves is filed with no tables in its plan (table:
+    null): its page, its list row and its boards read as a session waiting
+    for its tables, for its owner; no 500. (A League one's defending
+    coach reads nothing of it until their version sits at a table.)"""
+    site, division = queued_site
+    if division == "league":  # Bob's version defends, but has sat at no table yet: nothing of the session is his to read
+        async with site.browser(USER_B) as b:
+            assert (await b.get("/table/sessions/api/s/s-q")).status_code == 404
+    for user in (USER_A,):
+        async with site.browser(user) as b:
+            r = await b.get("/table/sessions/api/s/s-q")
+            assert r.status_code == 200, (user["login"], r.text)
+            s = r.json()["session"]
+            assert s["state"] in ("queued", "running") and s["tables"] == [] and not s["plan"].get("table"), s
+            assert "seed" not in s["plan"]
+            rows = (await b.get("/table/sessions/api/list")).json()
+            assert [x["id"] for x in rows["sessions"]] == ["s-q"] and rows["sessions"][0]["state"] == s["state"], rows
+            assert (await b.get("/table/sessions/s-q")).status_code == 200
+
+
+@pytest.fixture
+def open_done_site(serve_asgi, free_port, monkeypatch):
+    """The fixture session played to its end as an open one (Open: table
+    null in its plan, as staging files every session run in waves), its
+    tables' messages filed by the worker, served from that store."""
+    import session_blobs
+    from test_session_open import Open, tables_messages
+    w = Open(stop="target")
+    assert [w.send(m).status for m in tables_messages()] == ["filed"] * len(tables_messages())
+    assert w.index()["plan"]["table"] is None and w.index()["state"] == "done"
+    monkeypatch.delenv("OBGL_SESSIONS_DIR", raising=False)
+    monkeypatch.setenv("OBGL_SESSION_HANDS_BUCKET", "hands")
+    monkeypatch.setattr(session_blobs, "GcsBlobs", lambda bucket: w.blobs)
+    with _site(serve_asgi, free_port, w.open()) as site:
+        yield site
+
+
+@pytest.mark.asyncio
+async def test_an_open_session_played_to_the_end_shows_its_tables_results_and_hand_logs(open_done_site):
+    """An open session (table null in its plan, as staging files every
+    session run in waves) whose tables played and filed their records:
+    its page has every table's record (hands, nets, how it stopped), the
+    result and the boards, and its owner downloads its hand logs. The
+    same results as the session played as a fixed plan."""
+    from test_session_open import FIXED_RESULT
+    from test_session_worker import SID, TABLES
+    site = open_done_site
+    want = [json.loads((FIXTURE / "tables" / f"{t}.json").read_text()) for t in range(TABLES)]
+    async with site.browser(USER_A) as alice:
+        r = await alice.get(f"/table/sessions/api/s/{SID}")
+        assert r.status_code == 200, r.text
+        page = r.json()
+        s = page["session"]
+        assert s["state"] == "done" and s["plan"]["table"] is None and s["plan"]["tables"] == 0
+        assert [t["table"] for t in s["tables"]] == list(range(TABLES))
+        for got, rec in zip(s["tables"], want):
+            assert got["hands"] == rec["hands"] > 0 and got["stop_reason"] == rec["stop_reason"]
+            assert [(e["name"], e["net"]) for e in got["entries"]] == [(e["name"], e["net"]) for e in rec["entries"]]
+            assert "table_seed" not in got
+        assert s["result"]["hands"] == FIXED_RESULT["hands"] and s["result"]["table"] == FIXED_RESULT["table"]
+        assert page["row"]["state"] == "done" and page["row"]["hands"] == FIXED_RESULT["hands"]
+        st = await alice.get(f"/table/sessions/api/s/{SID}/stats")
+        assert st.status_code == 200 and st.json(), st.text
+        h = await alice.get(f"/table/sessions/api/s/{SID}/hands.jsonl.gz")
+        assert h.status_code == 200, h.text
+        logs = b"".join((FIXTURE / "hands" / f"{t}.jsonl").read_bytes() for t in range(TABLES))
+        assert gzip.decompress(h.content) == logs
+        assert (await alice.get(f"/table/sessions/{SID}")).status_code == 200

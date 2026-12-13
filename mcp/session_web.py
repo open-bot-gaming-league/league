@@ -287,7 +287,7 @@ def public_plan(plan: dict, account: str) -> dict:
     out = {k: v for k, v in _unseeded(plan).items() if k != "owner" or v == account}
     if "pool" in plan:
         out["pool"] = [{k: v for k, v in e.items() if k != "account" or v == account} for e in plan["pool"]]
-    if "table" in plan:
+    if plan.get("table"):  # null in an open plan: its tables are drawn as it plays (Go session.OpenPlan), never filed in it
         out["table"] = [_unseeded(t) for t in plan["table"]]
     return out
 

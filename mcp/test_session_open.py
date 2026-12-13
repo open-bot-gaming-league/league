@@ -63,11 +63,11 @@ def test_done_waits_the_grace_for_a_wave_with_no_table_heard_from():
 
 class Open(World):
     """The fixture session as an open one: its secret says so, its plan
-    has no tables, and its progress has started its tables in one wave."""
+    has no tables (table null, as sessionplan files one), and its progress has started its tables in one wave."""
 
     def __init__(self, stop=None):
         super().__init__()
-        plan = {**json.loads(PLAN), "tables": 0}
+        plan = {**json.loads(PLAN), "tables": 0, "table": None}  # as Go writes an open plan (OpenPlan): no tables, null
         store = self.open()
         run(store.transact([("session-secrets", SID), ("sessions", SID), (so.PROGRESS, SID)], lambda got: {
             ("session-secrets", SID): {**got[("session-secrets", SID)], "open": True},
