@@ -78,15 +78,24 @@ type server struct {
 
 	log *slog.Logger // a JSON line when a seat faults and when a table ends (report)
 
+	// snapshots: every answer that changed a table carries its snapshot,
+	// and api/restore takes one back (snapshot.go). For a server whose only
+	// caller keeps them and takes them off before anything reaches a page:
+	// a snapshot holds the table's seed.
+	snapshots bool
+
 	mu     sync.Mutex
 	tables map[string]*table
 	mine   map[string]string // each owner's play table: the one they opened last
 	codes  map[string]string // each seat code's table (seats.go)
+	// restoring is the tables being restored (api/restore), by id.
+	restoring map[string]bool
 }
 
 func newServer(pool []entrant, hands, maxTables int, idle time.Duration) *server {
 	return &server{pool: pool, hands: hands, maxTables: maxTables, idle: idle, now: time.Now, seed: randomSeed,
-		log: slog.New(slog.NewJSONHandler(os.Stderr, nil)), tables: map[string]*table{}, mine: map[string]string{}, codes: map[string]string{}}
+		log: slog.New(slog.NewJSONHandler(os.Stderr, nil)), tables: map[string]*table{}, mine: map[string]string{}, codes: map[string]string{},
+		restoring: map[string]bool{}}
 }
 
 // randomSeed is a seed no one can guess: never 0, which asks for one.
@@ -114,6 +123,7 @@ type table struct {
 	unloaded map[int]bool // pool bots that failed to load here, by pooled (draw)
 	swapped  int          // the bots seated so far where an AI was
 	t        *session.Table
+	seq      int64     // the snapshots the table has emitted (snapshot.go)
 	players  []*player // every bot that has sat here, to close
 	names    map[string]bool
 	used     atomic.Int64 // when it was last asked about, unix nanoseconds: read without mu
@@ -141,6 +151,7 @@ func (s *server) handler(page fs.FS) http.Handler {
 	m.HandleFunc("POST /api/act", s.api(s.act))
 	m.HandleFunc("POST /api/chair", s.api(s.chair))
 	m.HandleFunc("POST /api/join", s.api(s.join))
+	m.HandleFunc("POST /api/restore", s.api(s.restore))
 	return m
 }
 
@@ -324,16 +335,29 @@ func (s *server) newTable(r *http.Request) (any, error) {
 		}
 		ps[i] = p
 	}
-	// A live table is for no one seat. Every seat that goes bust buys in
-	// again in place, keeping its name and its net, bots as well as the
-	// owner and an agent at a seat: the table's numbers are each chair's
-	// whole story, losses included. A bot that stops for good (a fault)
-	// stands up and a fresh one from the pool takes its chair.
-	t, err := session.NewTable(session.Config{
-		Seed:       q.Seed,
-		Players:    ps,
+	t, err := session.NewTable(tb.config(ps, s.hands))
+	if err != nil {
+		tb.close()
+		return nil, err
+	}
+	tb.t = t
+	st := s.saved(tb, tb.view(tb.you, true)) // before add: from then on another request can find it
+	s.add(tb)
+	return st, nil
+}
+
+// config is the session table of tb, with players in its chairs. A live
+// table is for no one seat. Every seat that goes bust buys in again in
+// place, keeping its name and its net, bots as well as the owner and an
+// agent at a seat: the table's numbers are each chair's whole story,
+// losses included. A bot that stops for good (a fault) stands up and a
+// fresh one from the pool takes its chair.
+func (tb *table) config(players []sdk.Bot, hands int) session.Config {
+	return session.Config{
+		Seed:       tb.seed,
+		Players:    players,
 		Challenger: session.NoChallenger,
-		HandCap:    s.hands,
+		HandCap:    hands,
 		Retire: func(b sdk.Bot) { // free a bot's sandbox before another takes its chair
 			if p, ok := b.(*player); ok {
 				if f := p.Fault(); f != nil && f.Decision == 0 && p.pooled > 0 {
@@ -343,16 +367,9 @@ func (s *server) newTable(r *http.Request) (any, error) {
 			}
 		},
 		Replace: func(k int) (sdk.Bot, error) {
-			return tb.seat(tb.draw(q.Seed, k, -1)) // the faulted bot has stood up (Retire)
+			return tb.seat(tb.draw(tb.seed, k, -1)) // the faulted bot has stood up (Retire)
 		},
-	})
-	if err != nil {
-		tb.close()
-		return nil, err
 	}
-	tb.t = t
-	s.add(tb)
-	return tb.view(tb.you, true), nil
 }
 
 // shuffle is 0..n-1 in an order that depends only on seed.
@@ -622,7 +639,7 @@ func (s *server) next(r *http.Request) (any, error) {
 		return nil, err
 	}
 	tb.acted(q.Seat)
-	return tb.view(you, q.Seat == ""), nil
+	return s.saved(tb, tb.view(you, q.Seat == "")), nil
 }
 
 // open finds the table and locks it, refusing one that has closed, and

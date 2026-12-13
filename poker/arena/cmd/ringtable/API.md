@@ -202,6 +202,43 @@ buys in again in place before the next hand: it keeps its chair, its name
 and its net (`rebuys` goes up by one, and the buy-in counts as chips put
 in).
 
+## Snapshots
+
+With `-snapshots`, a table can be saved and opened again, on this server
+or another with the same pool. Every answer that changed a table (`new`,
+`next`, `act`, `chair`, and a `join` that joined) carries `snapshot`: the
+table as `api/restore` takes it back. A state read (`api/state`) carries
+none. A snapshot holds the table's seed, which shows every card to come,
+and its seat codes: it is for the one caller that keeps it (the site), which
+takes it off before anything goes on to a page or an agent. Without
+`-snapshots` no answer carries one and `api/restore` answers 404.
+
+- `seq` counts the table's snapshots, from 1; `from` is the `seq` of the
+  table the change started from. A caller that keeps a table writes a
+  snapshot only over the one whose `seq` is its `from` (compare and set),
+  so a copy of the table that fell behind can't overwrite a newer one.
+- `session` is the table's cards, numbers and each chair's random source
+  (session.Snapshot), and the hand in progress as its opening stacks and
+  the moves played in it; `deck` is the version of the deal it was dealt
+  under. The rest is who holds each chair, who is queued for one, the seat
+  codes, and every name taken, by name: a bot from the pool by its pool name.
+
+`POST api/restore {snapshot}` opens the table again, with its id, its owner
+and its seat codes, and answers the owner's state (with no snapshot:
+restoring changes nothing a caller keeps). Its bots start fresh, with no
+memory of the table. A pool bot that failed to load at the table, and was
+not drawn there again, may be drawn again: whether a bot loads is the
+server's, and on this one it may. So a restored table's random draws are
+the old table's only while no bot had failed to load. A hand in progress is played again from its moves,
+none of them asked again, and waits where it waited; one dealt under
+another version of the deal is void instead: every chair has its chips as
+the hand began, the hand counts nowhere, and the next `api/next` deals that
+hand number afresh. Between hands the restored table has no last hand to
+show: its state has the seats and their numbers, with no board or moves. A
+table still open on the server is refused (409): its own copy is newer than
+any snapshot. A snapshot that names a bot not in the pool, or whose parts
+don't fit together, is refused (400).
+
 ## Log
 
 Besides its start-up line, the server writes one JSON line to stderr (Go's

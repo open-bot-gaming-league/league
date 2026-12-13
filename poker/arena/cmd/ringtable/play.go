@@ -69,7 +69,7 @@ func (s *server) act(r *http.Request) (any, error) {
 			return nil, err
 		}
 	}
-	return tb.view(you, q.Seat == ""), nil
+	return s.saved(tb, tb.view(you, q.Seat == "")), nil
 }
 
 // move reads an act request's kind and amount as the person's move. bet

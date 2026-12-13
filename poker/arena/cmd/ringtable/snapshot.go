@@ -1,0 +1,387 @@
+package main
+
+import (
+	"encoding/hex"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/open-bot-gaming-league/league/poker/arena/session"
+	"github.com/open-bot-gaming-league/league/poker/engine/sdk"
+)
+
+// snapshot is a table as a server with -snapshots answers it, for its
+// caller to keep and give back to api/restore, on this server or another
+// with the same pool: the session table's own (session.Snapshot) and
+// who holds each chair, who is queued for one and the seat codes, by
+// name. Bots come back fresh, with no memory of the table (session.Resume).
+// It holds the seed, which shows every card to come, and the seat codes:
+// its caller keeps it to itself.
+type snapshot struct {
+	// Seq counts the snapshots the table has emitted: each answer that
+	// changed it carries the next. From is the Seq of the table the change
+	// started from, so a caller can keep only a change made to the table it
+	// kept (compare and set) and refuse one from a copy that fell behind.
+	Seq     int64            `json:"seq"`
+	From    int64            `json:"from"`
+	Table   string           `json:"table"`
+	Owner   string           `json:"owner,omitempty"`
+	Owned   bool             `json:"owned,omitempty"`
+	You     int              `json:"you"`             // the owner's chair, or -1
+	Stood   bool             `json:"stood,omitempty"` // the owner sits in no chair: a bot holds chair you
+	Me      int              `json:"me"`              // the owner's seat, in Players, or -1 if they never sat
+	Swapped int              `json:"swapped"`         // the random draws for chairs so far (draw's k)
+	Names   []string         `json:"names"`           // every name taken at the table, in the order taken
+	Players []seatedPlayer   `json:"players"`         // each one the table holds: in a chair, queued, the owner's seat
+	Chairs  []int            `json:"chairs"`          // each chair's player, in Players
+	Next    []queued         `json:"next,omitempty"`  // who sits down in a chair at the next hand
+	AIs     []aiSnapshot     `json:"ais,omitempty"`   // the chairs given to AIs
+	Session session.Snapshot `json:"session"`
+}
+
+// seatedPlayer is a player at the table: a bot from the pool, by its name
+// there, or a person (the owner, or an AI that has joined).
+type seatedPlayer struct {
+	Name  string `json:"name"`            // as the table shows it
+	Bot   string `json:"bot,omitempty"`   // the pool bot's name; none for a person
+	Owner bool   `json:"owner,omitempty"` // the owner's seat
+	Gone  bool   `json:"gone,omitempty"`  // a person who has left: their moves are checked or folded for them
+	Drawn bool   `json:"drawn,omitempty"` // queued by a random draw (settle may draw again)
+}
+
+// queued is a player queued for a chair.
+type queued struct {
+	Chair  int `json:"chair"`
+	Player int `json:"player"`
+}
+
+// aiSnapshot is a chair given to an AI: its seat code, when it was made,
+// and once it has joined, its seat (in Players) and name.
+type aiSnapshot struct {
+	Chair  int    `json:"chair"`
+	Code   string `json:"code"`
+	Made   int64  `json:"made"` // unix nanoseconds
+	Seat   int    `json:"seat"` // -1 until it joins
+	Name   string `json:"name,omitempty"`
+	Acted  bool   `json:"acted,omitempty"`
+	Joined bool   `json:"joined,omitempty"`
+}
+
+// saved is st with the table's snapshot, on a server with -snapshots:
+// for an answer that changed the table. The caller holds tb.mu.
+func (s *server) saved(tb *table, st state) state {
+	if !s.snapshots {
+		return st
+	}
+	snap, err := tb.snapshot()
+	if err != nil { // only a generator that cannot marshal: the answer goes without, and the caller keeps the last
+		tb.log.Error("table snapshot", "table", tb.id, "error", err.Error())
+		return st
+	}
+	st.Snapshot = &snap
+	return st
+}
+
+// snapshot is the table as it is now, the next of its snapshots. The
+// caller holds tb.mu.
+func (tb *table) snapshot() (snapshot, error) {
+	ss, err := tb.t.Snapshot()
+	if err != nil {
+		return snapshot{}, err
+	}
+	s := snapshot{From: tb.seq, Seq: tb.seq + 1, Table: tb.id, Owner: tb.owner, Owned: tb.owned, You: tb.you, Stood: tb.stood,
+		Me: -1, Swapped: tb.swapped, Chairs: make([]int, seats), Session: ss}
+	index := map[*player]int{}
+	add := func(p *player) int {
+		if i, ok := index[p]; ok {
+			return i
+		}
+		sp := seatedPlayer{Name: p.name, Owner: p.owner, Drawn: p.drawn}
+		if p.pooled > 0 {
+			sp.Bot = tb.pool[p.pooled-1].Name
+		} else {
+			sp.Gone = p.Bot.(*person).gone
+		}
+		index[p] = len(s.Players)
+		s.Players = append(s.Players, sp)
+		return index[p]
+	}
+	for c := range seats {
+		s.Chairs[c] = add(tb.t.Seated(c).Player.(*player))
+	}
+	for c := range seats {
+		if p := tb.next[c]; p != nil && !p.closed && tb.t.Seated(c).Player != p {
+			s.Next = append(s.Next, queued{Chair: c, Player: add(p)})
+		}
+	}
+	if tb.me != nil {
+		s.Me = add(tb.me)
+	}
+	for c := range seats {
+		a := tb.ais[c]
+		if a == nil || tb.expired(a) {
+			continue
+		}
+		as := aiSnapshot{Chair: c, Code: a.code, Made: a.made.UnixNano(), Seat: -1, Name: a.name, Acted: a.acted, Joined: a.p != nil}
+		if a.seated != nil {
+			as.Seat = add(a.seated)
+		}
+		s.AIs = append(s.AIs, as)
+	}
+	for n := range tb.names {
+		s.Names = append(s.Names, n)
+	}
+	slices.Sort(s.Names)
+	tb.seq++
+	return s, nil
+}
+
+// restore opens the table a snapshot was taken of: {snapshot}, as an
+// answer of this server or another with the same pool gave it. The table
+// keeps its id, its owner and its seat codes; its bots start fresh, and
+// so does its list of pool bots that failed to load (draw): that list is
+// about the server it was made on, and here they may load. A
+// table this server still has is refused (409): its own is newer than
+// any copy. The answer is the owner's state, with no snapshot: restoring
+// changes nothing a caller keeps. A server without -snapshots answers 404.
+func (s *server) restore(r *http.Request) (any, error) {
+	if !s.snapshots {
+		return nil, refuse(http.StatusNotFound, "this server keeps no snapshots: it restores none (-snapshots)")
+	}
+	var q struct {
+		Snapshot *snapshot `json:"snapshot"`
+	}
+	if err := body(r, &q); err != nil {
+		return nil, err
+	}
+	sn := q.Snapshot
+	if sn == nil {
+		return nil, refuse(http.StatusBadRequest, "restore needs the snapshot")
+	}
+	if err := s.check(sn); err != nil {
+		return nil, refuse(http.StatusBadRequest, "not a snapshot of a table here: %v", err)
+	}
+	if !s.reserve(sn) {
+		return nil, refuse(http.StatusConflict, "table %q is open here already, or being restored", sn.Table)
+	}
+	ok := false
+	defer func() { s.release(sn, ok) }()
+	tb := &table{id: sn.Table, owner: sn.Owner, owned: sn.Owned, seed: sn.Session.Seed, you: sn.You, stood: sn.Stood,
+		names: map[string]bool{}, log: s.log, logged: map[int]bool{}, ais: map[int]*ai{}, next: map[int]*player{},
+		now: s.now, pool: s.pool, unloaded: map[int]bool{}, swapped: sn.Swapped, seq: sn.Seq}
+	ps := make([]*player, len(sn.Players))
+	for i, sp := range sn.Players {
+		if sp.Bot == "" {
+			ps[i] = &player{Bot: &person{gone: sp.Gone}, name: sp.Name, owner: sp.Owner}
+			tb.players = append(tb.players, ps[i])
+			continue
+		}
+		p, err := tb.seat(slices.IndexFunc(s.pool, func(e entrant) bool { return e.Name == sp.Bot }))
+		if err != nil {
+			tb.close()
+			return nil, err
+		}
+		p.name, p.drawn = sp.Name, sp.Drawn // its name as it was: seat took a fresh one
+		ps[i] = p
+	}
+	tb.names = map[string]bool{} // as they were: seat took fresh names for the bots
+	for _, n := range sn.Names {
+		tb.names[n] = true
+	}
+	if sn.Me >= 0 {
+		tb.me = ps[sn.Me]
+	}
+	chairs := make([]sdk.Bot, seats)
+	for c, i := range sn.Chairs {
+		chairs[c] = ps[i]
+	}
+	t, err := session.Resume(tb.config(chairs, s.hands), sn.Session)
+	if err != nil {
+		tb.close()
+		return nil, refuse(http.StatusBadRequest, "not a snapshot of a table here: %v", err)
+	}
+	tb.t = t
+	for _, nq := range sn.Next {
+		p := ps[nq.Player]
+		if err := tb.t.Swap(nq.Chair, p); err != nil {
+			tb.close()
+			return nil, refuse(http.StatusBadRequest, "not a snapshot of a table here: %v", err)
+		}
+		tb.next[nq.Chair] = p
+	}
+	for _, as := range sn.AIs {
+		a := &ai{code: as.Code, made: time.Unix(0, as.Made), name: as.Name, acted: as.Acted}
+		if as.Joined {
+			a.seated = ps[as.Seat]
+			a.p = a.seated.Bot.(*person)
+		}
+		tb.ais[as.Chair] = a
+	}
+	if _, waits := tb.t.Waiting(); waits {
+		tb.since = s.now()
+	}
+	tb.used.Store(s.now().UnixNano())
+	st := tb.view(tb.you, true) // before add: from then on another request can find it
+	s.add(tb)                   // its seat codes were reserved: they find it from here on
+	ok = true
+	return st, nil
+}
+
+// reserve claims sn's table id and seat codes for a restore, unless the
+// server has the table or a code already, or another restore has claimed
+// them: two restores of one snapshot can't both open it. A code reserved
+// names the table before the table is added, and finds no table (404)
+// until then.
+func (s *server) reserve(sn *snapshot) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.tables[sn.Table] != nil || s.restoring[sn.Table] {
+		return false
+	}
+	for _, a := range sn.AIs {
+		if s.codes[a.Code] != "" {
+			return false
+		}
+	}
+	s.restoring[sn.Table] = true
+	for _, a := range sn.AIs {
+		s.codes[a.Code] = sn.Table
+	}
+	return true
+}
+
+// release ends sn's restore: a restore that failed gives its seat codes
+// back.
+func (s *server) release(sn *snapshot, opened bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.restoring, sn.Table)
+	if !opened {
+		for _, a := range sn.AIs {
+			if s.codes[a.Code] == sn.Table {
+				delete(s.codes, a.Code)
+			}
+		}
+	}
+}
+
+// check refuses a snapshot whose parts don't fit together or name what
+// this server doesn't have; session.Resume checks the session table's.
+func (s *server) check(sn *snapshot) error {
+	if b, err := hex.DecodeString(sn.Table); err != nil || len(b) != 8 {
+		return fmt.Errorf("table id %q", sn.Table)
+	}
+	n := len(sn.Players)
+	in := func(i int) bool { return i >= 0 && i < n }
+	switch {
+	case !sn.Owned && (sn.Owner != "" || sn.You != -1 || sn.Me != -1 || len(sn.AIs) > 0 || len(sn.Next) > 0):
+		return fmt.Errorf("a table only watched, with owner %q, chair %d, AIs or seat changes", sn.Owner, sn.You)
+	case len(sn.Chairs) != seats:
+		return fmt.Errorf("%d chairs", len(sn.Chairs))
+	case sn.You < -1 || sn.You >= seats || sn.Me != -1 && !in(sn.Me) || (sn.You >= 0) != (sn.Me >= 0):
+		return fmt.Errorf("the owner's chair %d and seat %d", sn.You, sn.Me)
+	case sn.Seq < 0 || sn.Swapped < 0:
+		return fmt.Errorf("seq %d, swapped %d", sn.Seq, sn.Swapped)
+	}
+	if sn.Me >= 0 && (sn.Players[sn.Me].Bot != "" || !sn.Players[sn.Me].Owner) {
+		return fmt.Errorf("the owner's seat %d is not theirs", sn.Me)
+	}
+	for i, sp := range sn.Players {
+		if sp.Bot != "" && (sp.Owner || sp.Gone || !slices.ContainsFunc(s.pool, func(e entrant) bool { return e.Name == sp.Bot })) {
+			return fmt.Errorf("player %d: bot %q", i, sp.Bot)
+		}
+		if sp.Name == "" || !sn.taken(sp.Name) {
+			return fmt.Errorf("player %d: %q", i, sp.Name)
+		}
+	}
+	seen := map[int]bool{}
+	for c, i := range sn.Chairs {
+		if !in(i) || seen[i] {
+			return fmt.Errorf("chair %d's player %d", c, i)
+		}
+		seen[i] = true
+	}
+	queuedFor := map[int]bool{}
+	for _, nq := range sn.Next {
+		if nq.Chair < 0 || nq.Chair >= seats || queuedFor[nq.Chair] || !in(nq.Player) || seen[nq.Player] {
+			return fmt.Errorf("a player queued for chair %d", nq.Chair)
+		}
+		queuedFor[nq.Chair], seen[nq.Player] = true, true
+	}
+	aiFor := map[int]bool{}
+	for _, a := range sn.AIs {
+		code, ok := strings.CutPrefix(a.Code, "seat_")
+		if b, err := hex.DecodeString(code); !ok || err != nil || len(b) != 16 {
+			return fmt.Errorf("chair %d's seat code", a.Chair)
+		}
+		if a.Chair < 0 || a.Chair >= seats || aiFor[a.Chair] || a.Joined != (a.Seat >= 0) || a.Seat >= 0 && (!in(a.Seat) || sn.Players[a.Seat].Bot != "") {
+			return fmt.Errorf("the AI of chair %d", a.Chair)
+		}
+		aiFor[a.Chair] = true
+	}
+	return sn.people()
+}
+
+// people checks where the table's people sit (players with no bot: the
+// owner's seat, the AIs that joined, and anyone leaving), as only the
+// table's own moves can put them:
+//   - the owner's seat sits in chair you or is queued for it, unless they
+//     stood up; then it sits nowhere but chair you, to the end of the
+//     hand, and has left (gone). Gone, the owner's seat has stood up.
+//   - a joined AI's seat is the owner's when its chair is theirs (an agent
+//     sharing it); else a person who sits in its chair or is queued for it,
+//     and the seat of that AI alone.
+//   - anyone else with no bot is leaving: gone, and still in a chair to the
+//     end of the hand. An owner's seat from before they moved chairs is one.
+func (sn *snapshot) people() error {
+	chairOf, queuedAt := map[int]int{}, map[int]int{}
+	for c, i := range sn.Chairs {
+		chairOf[i] = c
+	}
+	for _, nq := range sn.Next {
+		queuedAt[nq.Player] = nq.Chair
+	}
+	at := func(i, c int) bool { // i sits in chair c or is queued for it
+		ch, in := chairOf[i]
+		q, queued := queuedAt[i]
+		return in && ch == c || queued && q == c
+	}
+	if sn.Me >= 0 {
+		me := sn.Players[sn.Me]
+		_, seated := chairOf[sn.Me]
+		_, queued := queuedAt[sn.Me]
+		switch {
+		case me.Gone != sn.Stood:
+			return fmt.Errorf("the owner's seat gone %v, stood %v", me.Gone, sn.Stood)
+		case sn.Stood && (queued || seated && chairOf[sn.Me] != sn.You):
+			return fmt.Errorf("the owner stood up, and their seat is still at the table beyond chair %d", sn.You)
+		case !sn.Stood && !at(sn.Me, sn.You):
+			return fmt.Errorf("the owner's seat neither in chair %d nor queued for it", sn.You)
+		}
+	}
+	aiSeat := map[int]bool{}
+	for _, a := range sn.AIs {
+		switch {
+		case a.Seat < 0:
+		case (a.Seat == sn.Me) != (a.Chair == sn.You):
+			return fmt.Errorf("the AI of chair %d sits as the owner's seat, or the owner's chair's AI does not", a.Chair)
+		case a.Seat != sn.Me && (aiSeat[a.Seat] || sn.Players[a.Seat].Gone || !at(a.Seat, a.Chair)):
+			return fmt.Errorf("the AI of chair %d: its seat %d is not in its chair", a.Chair, a.Seat)
+		}
+		aiSeat[a.Seat] = true
+	}
+	for i, sp := range sn.Players {
+		if sp.Bot != "" || i == sn.Me || aiSeat[i] {
+			continue
+		}
+		if _, in := chairOf[i]; !sp.Gone || !in {
+			return fmt.Errorf("player %d: a person who is no one's seat, and not leaving a chair", i)
+		}
+	}
+	return nil
+}
+
+// taken says whether name is among the table's names.
+func (sn *snapshot) taken(name string) bool { return slices.Contains(sn.Names, strings.ToLower(name)) }

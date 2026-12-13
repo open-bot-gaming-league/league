@@ -175,6 +175,9 @@ type Table struct {
 	res      Result
 	chair    []int        // each chair's entry
 	rands    []*rand.Rand // each chair's Rand: its entry's
+	pcgs     []*rand.PCG  // the source of each chair's Rand, whose state a Snapshot keeps
+	entries  int          // the entries sat so far: the next one's number, which names its Rand
+	numbers  []int        // each chair's entry's number
 	replaced int
 	button   int              // of the next hand
 	k        int              // the current hand's number; 0 before the first
@@ -188,6 +191,20 @@ type Table struct {
 // NewTable seats a table's players and places its button. No hand is
 // dealt until the first Advance.
 func NewTable(cfg Config) (*Table, error) {
+	t, err := table(cfg)
+	if err != nil {
+		return nil, err
+	}
+	for i, p := range cfg.Players {
+		t.sit(i, p)
+	}
+	t.challenger()
+	t.button = stream(cfg.Seed, "button", 0).IntN(len(cfg.Players))
+	return t, nil
+}
+
+// table is a table with no one seated yet, if cfg can be one.
+func table(cfg Config) (*Table, error) {
 	n := len(cfg.Players)
 	if n < 2 || n > 9 {
 		return nil, fmt.Errorf("session: a table has 2 to 9 seats, not %d", n)
@@ -201,16 +218,17 @@ func NewTable(cfg Config) (*Table, error) {
 	if cfg.ReplaceBusted && cfg.Replace == nil {
 		return nil, fmt.Errorf("session: a table that replaces the busted needs Replace")
 	}
-	t := &Table{cfg: cfg, chair: make([]int, n), rands: make([]*rand.Rand, n)}
-	for i, p := range cfg.Players {
-		t.sit(i, p)
-	}
-	if cfg.Challenger != NoChallenger {
-		t.res.Entries[cfg.Challenger].Challenger = true
-	}
-	t.button = stream(cfg.Seed, "button", 0).IntN(n)
+	t := &Table{cfg: cfg, chair: make([]int, n), rands: make([]*rand.Rand, n), pcgs: make([]*rand.PCG, n),
+		numbers: make([]int, n)}
 	t.res.Stopped = StopCap
 	return t, nil
+}
+
+// challenger marks the challenger's entry, if the table has one.
+func (t *Table) challenger() {
+	if t.cfg.Challenger != NoChallenger {
+		t.res.Entries[t.chair[t.cfg.Challenger]].Challenger = true
+	}
 }
 
 // Done reports whether the table has ended, an error included
@@ -383,11 +401,20 @@ func (t *Table) entry(chair int) *Entry { return &t.res.Entries[t.chair[chair]] 
 
 // sit seats p in the chair with a buy-in, from the next hand.
 func (t *Table) sit(chair int, p sdk.Bot) {
-	e := len(t.res.Entries)
-	t.res.Entries = append(t.res.Entries, Entry{Chair: chair, Player: p, From: t.res.Hands + 1, To: t.res.Hands,
-		Stack: BuyIn, Bought: BuyIn})
-	t.chair[chair] = e
-	t.rands[chair] = stream(t.cfg.Seed, "entry", uint64(e))
+	t.enter(chair, Entry{Chair: chair, Player: p, From: t.res.Hands + 1, To: t.res.Hands, Stack: BuyIn, Bought: BuyIn},
+		t.entries, nil)
+	t.entries++
+}
+
+// enter puts e in the chair as the table's entry number n, its Rand from
+// the "entry" stream n or, for a table resumed, the state it had (pcg).
+func (t *Table) enter(chair int, e Entry, n int, pcg *rand.PCG) {
+	t.res.Entries = append(t.res.Entries, e)
+	t.chair[chair] = len(t.res.Entries) - 1
+	if pcg == nil {
+		pcg = streamPCG(t.cfg.Seed, "entry", uint64(n))
+	}
+	t.pcgs[chair], t.rands[chair], t.numbers[chair] = pcg, rand.New(pcg), n
 }
 
 // Swap seats p in a defender's chair from the next hand: the player there

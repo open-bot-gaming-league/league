@@ -31,8 +31,13 @@ import (
 //	"seats"   k = 0:  the challenger's chair at a session's table (DrawTable)
 //	"defenders" k = 0: the defenders a session's table seats (DrawTable)
 func stream(seed uint64, label string, k uint64) *rand.Rand {
+	return rand.New(streamPCG(seed, label, k))
+}
+
+// streamPCG is the generator of stream(seed, label, k).
+func streamPCG(seed uint64, label string, k uint64) *rand.PCG {
 	h := digest(seed, label, k)
-	return rand.New(rand.NewPCG(binary.BigEndian.Uint64(h[0:8]), binary.BigEndian.Uint64(h[8:16])))
+	return rand.NewPCG(binary.BigEndian.Uint64(h[0:8]), binary.BigEndian.Uint64(h[8:16]))
 }
 
 // deckStream is the "deck" stream of hand k: ChaCha8 keyed with the name's

@@ -65,6 +65,7 @@ func main() {
 	native := flag.String("native", "", "a directory the image owns with the pool's precompiled modules (ringtable precompile)")
 	recordTo := flag.String("record", "", "write a recording of one watched table to this file (-seed, -hands) instead of serving")
 	seed := flag.String("seed", "1", "with -record: the table's seed, a decimal string")
+	snapshots := flag.Bool("snapshots", false, "answer each table's snapshot with every change, and take one back by api/restore (API.md): only behind a caller that keeps them from pages, as they hold the seed")
 	flag.Parse()
 	if len(bots) == 0 {
 		log.Fatal("ringtable: no -bot: the pool is empty")
@@ -85,6 +86,7 @@ func main() {
 		pool = append(pool, e)
 	}
 	s := newServer(pool, *hands, *maxTables, *idle)
+	s.snapshots = *snapshots
 	page, err := fs.Sub(static, "static")
 	if err != nil {
 		log.Fatal(err)

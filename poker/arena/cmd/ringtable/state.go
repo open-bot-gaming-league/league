@@ -36,6 +36,10 @@ type state struct {
 	Events   []session.Event `json:"events"`
 	Pots     []session.Pot   `json:"pots"`               // the pots as the hand left them: main first, then side pots
 	Returned *session.Blind  `json:"returned,omitempty"` // a bet no one called, which went back to its seat
+	// Snapshot is the table as it can be restored, on an answer that changed
+	// it, from a server with -snapshots only (snapshot.go). It holds the
+	// seed: never for a page.
+	Snapshot *snapshot `json:"snapshot,omitempty"`
 }
 
 // seat is a chair: who sits there, how the last hand went for them, and

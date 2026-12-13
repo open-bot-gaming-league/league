@@ -201,7 +201,7 @@ func (s *server) chair(r *http.Request) (any, error) {
 			return nil, err
 		}
 	}
-	return tb.view(tb.you, true), nil
+	return s.saved(tb, tb.view(tb.you, true)), nil
 }
 
 // toBot gives chair c to a bot from the pool: the one named, or one drawn
@@ -403,6 +403,7 @@ func (s *server) join(r *http.Request) (any, error) {
 			}
 			a.p, a.seated, a.name = p.Bot.(*person), p, p.name
 		}
+		return s.saved(tb, tb.view(c, false)), nil
 	}
 	return tb.view(c, false), nil
 }
