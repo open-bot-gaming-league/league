@@ -149,7 +149,11 @@ def _serving_asgi(app, port: Port | None = None):
 
     owned = port is None
     port = _port(port)
-    server = uvicorn.Server(uvicorn.Config(app, log_level="warning", lifespan="on"))
+    # Keep-alive well past every interval the pages poll at (sessions.js POLL_MS 1 s, IDLE_MS 5 s, LATE_MS 15 s;
+    # league.js REFRESH_MS 60 s): at an interval equal to it, a poll can go out as the server closes the idle
+    # connection, and the browser checks' route.fetch (which reuses it) fails with ECONNRESET. At uvicorn's
+    # default 5 s that was IDLE_MS.
+    server = uvicorn.Server(uvicorn.Config(app, log_level="warning", lifespan="on", timeout_keep_alive=120))
     thread = threading.Thread(target=server.run, kwargs={"sockets": [port.socket()]}, daemon=True)
     thread.start()
     try:
