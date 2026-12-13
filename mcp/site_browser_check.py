@@ -22,19 +22,18 @@ WAYS = ["/table/ring/", "/docs/readme", "/docs/sdk"]  # the landing page's ways 
 # The window shapes the landing page must fit (FOLD): a phone both ways, a tablet, laptops, 1080p, ultrawide, short-wide.
 SHAPES = [("phone-portrait", 390, 844), ("phone-landscape", 844, 390), ("tablet", 768, 1024), ("small-laptop", 1024, 600),
           ("laptop", 1366, 768), ("fhd", 1920, 1080), ("ultrawide", 2560, 1080), ("short-wide", 1600, 560)]
-# The landing page's windows past the shapes (FOLD): every 10 px from where the phone's layout ends to 1920 px wide
-# by every 20 px from 380 to 940 px tall; each width where the layout changes, one px either side, at every height;
-# and every height from 560 to 700 px (where the table reaches its least height, and a short window puts the heading
-# under the table) at every 40 px of width. A grid alone lets a gap at a breakpoint hide between its steps. 'How do
-# you want to play?' must show above the fold in each.
-LAYOUT_W = (641, 861)  # the first width of each layout past the phone's (server.LANDING_STYLE)
-HEAD_WINDOWS = sorted({(w, h) for w in range(641, 1921, 10) for h in range(380, 941, 20)}
-                      | {(w, h) for e in LAYOUT_W for w in (e - 1, e, e + 1) if w >= 641 for h in range(380, 941)}
-                      | {(w, h) for w in range(641, 1921, 40) for h in range(560, 701)})
-# Where the heading can't fit (a phone's widths, and windows under 380 px tall, where the table is at its least
-# height), that nothing overlaps the table and nothing scrolls sideways.
-CLEAR_WINDOWS = sorted({(w, h) for w in (*range(320, 641, 10), 639, 640) for h in range(480, 941, 20)}
-                       | {(w, h) for w in range(641, 1921, 40) for h in range(300, 380, 4)})
+# The landing page's windows past the shapes that its layout has broken at before (FOLD), each a regression check:
+# the heading above the fold where it is needed (641 px wide and up, 380 px tall and up), and everywhere nothing over
+# the table and no sideways scroll. The dense sweep of every window is landing_sweep_check.py, run on demand.
+EDGE_WINDOWS = [
+    (640, 700), (641, 700),  # either side of where the phone's layout ends
+    (800, 680),  # one column, below 861 px: two columns there left the blurb too narrow and the heading below the fold
+    (881, 800),  # two columns, the headline on two lines: a fixed table budget pushed the heading below the fold
+    (861, 601), (861, 630), (861, 631),  # either side of where a short window puts the heading under the table
+    (900, 320),  # under 380 px tall the table at its least height: the column must not shrink past it
+    (300, 640), (320, 640), (340, 640),  # a phone: a three-line headline, and the league's address in the cards
+]
+HEAD_MIN_W, HEAD_MIN_H = 641, 380  # where 'How do you want to play?' must show above the fold
 # At a window: the heading inside it, the table ending above what comes under it (the column's box can end before
 # the table does, and the table would then overlap what follows), and no sideways scroll. Read straight after a
 # resize: the layout is the page's own, not the frame's.
@@ -197,6 +196,28 @@ def copy_works(page, origin, button, code):
     assert page.evaluate("() => getSelection().toString().trim()") == text, "with no clipboard, Copy did not select the text"
     page.wait_for_function("b => document.querySelector(b + ' span').textContent === 'Copy'", arg=button, timeout=4000)
     return text
+
+
+def name_league_connector(page):
+    """Puts the league's own connector address ($OBGL_LEAGUE_CONNECTOR) in the landing page's cards: it is longer
+    than a local server's, and a long address could widen a phone's page unseen."""
+    named = page.evaluate("""u => { const cs = [...document.querySelectorAll('.ways code')].filter(c => c.textContent.endsWith('/mcp'));
+  cs.forEach(c => { c.textContent = u; }); return cs.length; }""", os.environ["OBGL_LEAGUE_CONNECTOR"])
+    assert named == 1, ("the connector's address in the cards", named)
+
+
+def windows_wrong(page, windows):
+    """The landing page at each window: those where 'How do you want to play?' is needed and below the fold, and
+    those where the table is over what follows or the page scrolls sideways (with which)."""
+    below, overlaps = [], []
+    for w, h in windows:
+        page.set_viewport_size({"width": w, "height": h})
+        head, clear, narrow = page.evaluate(HEAD_IN)
+        if w >= HEAD_MIN_W and h >= HEAD_MIN_H and not head:
+            below.append((w, h))
+        if not (clear and narrow):
+            overlaps.append((w, h, clear, narrow))
+    return below, overlaps
 
 
 def downloaded_token(download):
@@ -932,9 +953,8 @@ def main():
 
         @step("FOLD: at every window shape, the table fits its frame (every plate whole) and the frame the window's width, "
               "either the ways under the table's bottom seat or the three cards are whole on screen without scrolling, "
-              "'How do you want to play?' is above the fold at every shape and in every one of HEAD_WINDOWS, nothing overlaps the table "
-              "there or in CLEAR_WINDOWS, "
-              "and the header is one line")
+              "'How do you want to play?' is above the fold at every shape and in each of EDGE_WINDOWS where it is needed, nothing overlaps "
+              "the table there, and the header is one line")
         def _():
             seen = {}
             for name, w, h in SHAPES:
@@ -954,21 +974,10 @@ def main():
             print("     ", {n: ("ways" if g["ways"] else "") + ("+cards" if g["cards"] else "") for n, g in seen.items()}, flush=True)
             # The cards name this server's connector; the league's own address is longer than a local one, so the
             # windows are measured with it (OBGL_LEAGUE_CONNECTOR), or a long address could widen a phone's page unseen.
-            league = os.environ["OBGL_LEAGUE_CONNECTOR"]
-            named = page.evaluate("""u => { const cs = [...document.querySelectorAll('.ways code')].filter(c => c.textContent.endsWith('/mcp'));
-  cs.forEach(c => { c.textContent = u; }); return cs.length; }""", league)
-            assert named == 1, ("the connector's address in the cards", named)
-            below, overlaps = [], []
-            for windows, need in ((HEAD_WINDOWS, True), (CLEAR_WINDOWS, False)):
-                for w, h in windows:
-                    page.set_viewport_size({"width": w, "height": h})
-                    head, clear, narrow = page.evaluate(HEAD_IN)
-                    if need and not head:
-                        below.append((w, h))
-                    if not (clear and narrow):
-                        overlaps.append((w, h, clear, narrow))
-            assert not below, ("'How do you want to play?' below the fold", len(below), below[:20])
-            assert not overlaps, ("the table over what follows, or a sideways scroll", len(overlaps), overlaps[:20])
+            name_league_connector(page)
+            below, overlaps = windows_wrong(page, EDGE_WINDOWS)
+            assert not below, ("'How do you want to play?' below the fold", below)
+            assert not overlaps, ("the table over what follows, or a sideways scroll", overlaps)
             page.set_viewport_size({"width": 1280, "height": 800})
 
         @step("TABORDER: at a phone's width, Tab goes through the landing page's ways and news in the order they show, down the page")
