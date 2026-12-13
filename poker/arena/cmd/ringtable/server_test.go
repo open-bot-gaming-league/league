@@ -497,47 +497,117 @@ func (shover) Act(s sdk.State) sdk.Action {
 	return s.CheckOrCall()
 }
 
-// At a watch table a bot that goes bust stands up and a fresh bot from the
-// pool, under a name not yet used, takes its chair with a buy-in: no bot
-// rebuys, in any chair.
-func TestBustedBotsAreReplaced(t *testing.T) {
+// tiring is a shover that stops for good after its nth decision, as a bot
+// that runs past its deadline does: a fresh one each time it is seated.
+type tiring struct {
+	shover
+	n, acted int
+	closed   *atomic.Int32
+}
+
+func (b *tiring) Act(s sdk.State) sdk.Action { b.acted++; return b.shover.Act(s) }
+
+func (b *tiring) Fault() *arena.Fault {
+	if b.acted < b.n {
+		return nil
+	}
+	return &arena.Fault{Kind: arena.FaultDeadline, Decision: b.acted, Detail: "a test bot that tires"}
+}
+
+func (b *tiring) Close() error { b.closed.Add(1); return nil }
+
+// tired is a pool bot that stops for good after n decisions.
+func tired(name string, n int, closed *atomic.Int32) entrant {
+	return entrant{Name: name, Seat: func() (sdk.Bot, error) { return &tiring{n: n, closed: closed}, nil }}
+}
+
+// At a watch table a bot that goes bust buys in again in place: the same
+// bot in the same chair, its rebuys up by one, its net still counting what
+// it lost. No bot stands up.
+func TestBustedBotsRebuyInPlace(t *testing.T) {
 	var closed atomic.Int32
 	ts := serve(t, newServer([]entrant{native("Shove", closingShover{closed: &closed}), native("Caller", session.Caller{})}, 60, 4, time.Hour))
 	st := open(t, ts, 9)
-	names := map[string]bool{}
-	for _, s := range st.Seats {
-		names[s.Name] = true
-	}
-	replaced, shoves, chairs := 0, 0, map[int]bool{}
+	rebought, chairs := 0, map[int]bool{}
 	for !st.Done {
 		var next state
 		if c := call(t, ts, "POST", "/api/next", map[string]any{"table": st.Table, "hand": st.Hand}, &next); c != 200 {
 			t.Fatalf("next at hand %d: %d", st.Hand, c)
 		}
 		for c, s := range next.Seats {
-			if s.Rebuys != 0 {
-				t.Fatalf("hand %d: %s in chair %d rebought", next.Hand, s.Name, c)
+			was := st.Seats[c]
+			if s.Name != was.Name {
+				t.Fatalf("hand %d chair %d: %s became %s", next.Hand, c, was.Name, s.Name)
 			}
-			if s.Name == st.Seats[c].Name {
+			if next.Hand == st.Hand { // the end: the last hand again
 				continue
 			}
-			if st.Seats[c].Stack != 0 || names[s.Name] || s.Hands != 1 || s.Start != session.BuyIn {
-				t.Fatalf("hand %d chair %d: %s (left with %d) became %s, %d hands from %d chips",
-					next.Hand, c, st.Seats[c].Name, st.Seats[c].Stack, s.Name, s.Hands, s.Start)
-			}
-			names[s.Name], chairs[c] = true, true
-			replaced++
-			if strings.HasPrefix(st.Seats[c].Name, "Shove") {
-				shoves++
-				if int(closed.Load()) < shoves { // closed when it stood up, not when the table goes
-					t.Fatalf("hand %d: %s stood up but %d of %d busted Shoves were closed", next.Hand, st.Seats[c].Name, closed.Load(), shoves)
+			if st.Hand > 0 && was.Stack == 0 {
+				if s.Rebuys != was.Rebuys+1 || s.Start != session.BuyIn || s.Hands != was.Hands+1 {
+					t.Fatalf("hand %d chair %d: %s busted, then rebuys %d (was %d), start %d, hands %d (was %d)",
+						next.Hand, c, s.Name, s.Rebuys, was.Rebuys, s.Start, s.Hands, was.Hands)
 				}
+				rebought++
+				chairs[c] = true
+			} else if st.Hand > 0 && s.Rebuys != was.Rebuys {
+				t.Fatalf("hand %d chair %d: %s rebought with %d chips left", next.Hand, c, s.Name, was.Stack)
+			}
+			if next.Over && s.Net != s.Stack+s.Off-session.BuyIn*(1+s.Rebuys) {
+				t.Fatalf("hand %d chair %d: net %d, stack %d off %d rebuys %d", next.Hand, c, s.Net, s.Stack, s.Off, s.Rebuys)
 			}
 		}
 		st = next
 	}
-	if replaced < 3 || !chairs[0] {
-		t.Fatalf("%d bots replaced, in chairs %v: the test covers too little (chair 0 included)", replaced, chairs)
+	if rebought < 3 || !chairs[0] {
+		t.Fatalf("%d rebuys, in chairs %v: the test covers too little (chair 0 included)", rebought, chairs)
+	}
+	if n := closed.Load(); n != 0 {
+		t.Fatalf("%d bots closed before the table ended: a bot stood up", n)
+	}
+	lost := false
+	for _, s := range st.Seats {
+		lost = lost || s.Rebuys > 0 && s.Net < 0
+	}
+	if !lost {
+		t.Fatal("no seat that rebought shows a loss: the test covers too little")
+	}
+}
+
+// At a watch table a bot that stops for good stands up and a fresh bot from
+// the pool, under a name not yet used, takes its chair with a buy-in; the
+// one that stood up is closed as it goes.
+func TestFaultedBotsAreReplaced(t *testing.T) {
+	var closed atomic.Int32
+	ts := serve(t, newServer([]entrant{tired("Tire", 6, &closed), native("Caller", session.Caller{})}, 60, 4, time.Hour))
+	st := open(t, ts, 9)
+	names := map[string]bool{}
+	for _, s := range st.Seats {
+		names[s.Name] = true
+	}
+	replaced, chairs := 0, map[int]bool{}
+	for !st.Done {
+		var next state
+		if c := call(t, ts, "POST", "/api/next", map[string]any{"table": st.Table, "hand": st.Hand}, &next); c != 200 {
+			t.Fatalf("next at hand %d: %d", st.Hand, c)
+		}
+		for c, s := range next.Seats {
+			if s.Name == st.Seats[c].Name {
+				continue
+			}
+			if st.Seats[c].Fault == "" || names[s.Name] || s.Hands != 1 || s.Start != session.BuyIn {
+				t.Fatalf("hand %d chair %d: %s (fault %q) became %s, %d hands from %d chips",
+					next.Hand, c, st.Seats[c].Name, st.Seats[c].Fault, s.Name, s.Hands, s.Start)
+			}
+			names[s.Name], chairs[c] = true, true
+			replaced++
+			if int(closed.Load()) < replaced { // closed when it stood up, not when the table goes
+				t.Fatalf("hand %d: %s stood up but %d of %d were closed", next.Hand, st.Seats[c].Name, closed.Load(), replaced)
+			}
+		}
+		st = next
+	}
+	if replaced < 3 {
+		t.Fatalf("%d bots replaced, in chairs %v: the test covers too little", replaced, chairs)
 	}
 }
 
@@ -549,7 +619,7 @@ func TestReplacementsAreNotAtTheTable(t *testing.T) {
 	var closed atomic.Int32
 	var pool []entrant
 	for i := range 4 {
-		pool = append(pool, native(fmt.Sprintf("Shove%d", i), closingShover{closed: &closed}))
+		pool = append(pool, tired(fmt.Sprintf("Shove%d", i), 4+i, &closed))
 	}
 	for i := range 3 {
 		pool = append(pool, native(fmt.Sprintf("Caller%d", i), session.Caller{}))
@@ -632,15 +702,15 @@ func (unloaded) Fault() *arena.Fault {
 }
 
 // The owner gives two chairs to random bots from the pool before every
-// deal, at a table where bots go bust: the draw leaves out the bot it
+// deal, at a table where bots stop for good: the draw leaves out the bot it
 // replaces and counts the bot queued for the other chair, so no hand seats
-// a bot twice. (A bust's draw comes after the queued bots sit down.) Pools of seven (one to spare) and of six (the spare is
+// a bot twice. (A fault's draw comes after the queued bots sit down.) Pools of seven (one to spare) and of six (the spare is
 // the bot leaving).
-func TestOwnerChangesAndBustsSeatNoBotTwice(t *testing.T) {
+func TestOwnerChangesAndFaultsSeatNoBotTwice(t *testing.T) {
 	var closed atomic.Int32
 	var pool []entrant
 	for i := range 7 {
-		pool = append(pool, native(fmt.Sprintf("Shove%d", i), closingShover{closed: &closed}))
+		pool = append(pool, tired(fmt.Sprintf("Shove%d", i), 3+i%3, &closed))
 	}
 	const owner = "github:1"
 	changed := 0

@@ -739,10 +739,10 @@ async function newTable(play) {
 function showMode(s) {
   document.body.classList.toggle('playing', playing());
   $('note').textContent = replayed ? 'A recorded table: every seat is a bot, and every seat\u2019s cards show.' : playing()
-    ? 'You sit at the bottom; the other five seats are bots, or AIs you give a chair to. Change Player on any chair says who plays it: you, your agent, both of you, or a bot. You see your own cards, and the others\u2019 only at a showdown. If you or an AI run out of chips, you buy in again for 200 bb; a bot that runs out stands up and another sits down.'
+    ? 'You sit at the bottom; the other five seats are bots, or AIs you give a chair to. Change Player on any chair says who plays it: you, your agent, both of you, or a bot. You see your own cards, and the others\u2019 only at a showdown. A seat that runs out of chips, yours, an AI\u2019s or a bot\u2019s, buys in again for 200 bb and keeps its place; a bot that stops stands up and another sits down.'
     : owned()
       ? 'You are watching your own table. While every seat is a bot you see all their cards. Change Player on any chair sits you down there from the next hand, or gives it to your agent or a bot you pick; once you or an AI sit down, you see your own cards, and the others\u2019 only at a showdown.'
-      : 'Every seat is a bot, and a watched table shows every seat\u2019s cards. A bot that runs out of chips, or stops, stands up and another sits down with 200 bb.';
+      : 'Every seat is a bot, and a watched table shows every seat\u2019s cards. A bot that runs out of chips buys in again for 200 bb in its chair; one that stops stands up and another sits down.';
 }
 function show(s) {                                // a table as it stands: its seats, and a hand in play from its deal
   clearHand();

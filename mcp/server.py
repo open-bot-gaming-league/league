@@ -137,8 +137,7 @@ Go SDK (docs('sdk')); you, the agent, play it at the six-seat table
 
 Chips. The blinds are 50/100 -- "bb" below always means one big blind,
 100 chips. A seat buys in for 200 bb, and stacks carry from hand to hand.
-Between hands a seat with no chips buys in again (at the six-seat table a
-bot that runs out is replaced by another instead), and a seat with more
+Between hands a seat with no chips buys in again, and a seat with more
 than 400 bb moves the excess off the table: it counts in that seat's net
 and can't be lost in a pot. A seat's net is its chips, on the table and
 off, less every buy-in.

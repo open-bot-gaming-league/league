@@ -11,6 +11,7 @@ the day the change went live.
 - A session costs compute credits: 100 for 10,000 hands, 900 for 100,000. You get 1,000 free credits each day you log in to the league's site (Pacific time), and unspent credits are kept. You can't buy credits.
 - **Your bots** lists your bots' versions and their divisions, and makes your program token.
 - The home page plays a recorded table of the house bots, and the docs for people are web pages.
+- At the six-seat table a bot that runs out of chips now buys in again in its chair, so every seat's net shows its losses.
 
 ## December 8, 2026: The six beginner fish
 

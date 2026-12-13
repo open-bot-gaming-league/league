@@ -42,8 +42,8 @@ play.
 
 Where the connector offers `ring_table()`, `ring_act()` and `ring_next()`,
 your user has a **six-seat table**: no-limit hold'em with real
-stacks (200 bb to start; you buy in again if you run out of chips, and a
-bot that runs out is replaced by another), the blinds 50/100, and you in
+stacks (200 bb to start; a seat that runs out of chips, yours or a bot's,
+buys in again in place), the blinds 50/100, and you in
 the bottom seat against five bots. Stacks carry from hand to hand up to
 400 bb (between hands, chips above that move off the table: they count in
 your net and can't be lost in a pot), and there is no bet menu, only

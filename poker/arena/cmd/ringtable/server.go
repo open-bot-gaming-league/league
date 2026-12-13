@@ -324,16 +324,16 @@ func (s *server) newTable(r *http.Request) (any, error) {
 		}
 		ps[i] = p
 	}
-	// A live table is for no one seat: a bot in any chair that goes bust,
-	// or stops for good, stands up and a fresh one from the pool takes its
-	// chair. The owner and an agent at a seat, whose moves come by act, buy
-	// in again in place.
+	// A live table is for no one seat. Every seat that goes bust buys in
+	// again in place, keeping its name and its net, bots as well as the
+	// owner and an agent at a seat: the table's numbers are each chair's
+	// whole story, losses included. A bot that stops for good (a fault)
+	// stands up and a fresh one from the pool takes its chair.
 	t, err := session.NewTable(session.Config{
-		Seed:          q.Seed,
-		Players:       ps,
-		Challenger:    session.NoChallenger,
-		HandCap:       s.hands,
-		ReplaceBusted: true,
+		Seed:       q.Seed,
+		Players:    ps,
+		Challenger: session.NoChallenger,
+		HandCap:    s.hands,
 		Retire: func(b sdk.Bot) { // free a bot's sandbox before another takes its chair
 			if p, ok := b.(*player); ok {
 				if f := p.Fault(); f != nil && f.Decision == 0 && p.pooled > 0 {
@@ -343,7 +343,7 @@ func (s *server) newTable(r *http.Request) (any, error) {
 			}
 		},
 		Replace: func(k int) (sdk.Bot, error) {
-			return tb.seat(tb.draw(q.Seed, k, -1)) // the busted or faulted bot has stood up (Retire)
+			return tb.seat(tb.draw(q.Seed, k, -1)) // the faulted bot has stood up (Retire)
 		},
 	})
 	if err != nil {

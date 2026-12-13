@@ -216,7 +216,7 @@ def test_the_rules_are_the_six_seat_games_as_the_code_plays_it():
                    "State.Legal", "docs('sdk')", "docs('agents')"):
         assert phrase in text, phrase
     for gone in ("heads-up", "Heads-up", "Bot Poker", "50 bb", "menu)", "house bots bet", "reset every hand",
-                 "ranked", "table_results"):
+                 "ranked", "table_results", "replaced by another"):
         assert gone not in text, gone
 
 
