@@ -754,9 +754,10 @@ def main():
                     # A phone: the header keeps its nav and Sign out on screen, above the felt.
                     fresh.set_viewport_size({"width": 390, "height": 844})
                     settle(fresh)
-                    assert within_viewport(fresh, "#league-signout, header.league-header nav a:not(.lg-wide)"), "the league's header is off the phone's screen"
-                    wide = fresh.locator("header.league-header nav a.lg-wide")
-                    assert wide.count() == 1 and wide.nth(0).is_hidden(), "Your bots is in a phone's nav"
+                    shown = "#league-signout, header.league-header nav a:not(.lg-cut)"
+                    assert within_viewport(fresh, shown), "the league's header is off the phone's screen"
+                    assert fresh.evaluate("() => { const h = document.querySelector('header.league-header'); return h.scrollWidth <= h.clientWidth; }"), \
+                        "the league's header overflows a phone's screen"
                     assert fresh.locator("header.league-header nav a", has_text="Docs").is_visible(), "Docs is not in a phone's nav"
                     assert not overlaps(fresh, "header.league-header", "#felt"), "the league's header covers the felt on a phone"
                     shot(fresh, "header-390")

@@ -295,10 +295,8 @@ def test_landing_page_names_this_servers_connector():
         {"OBGL_PUBLIC_URL": "https://staging.example", "OBGL_AUTH_STORE": "memory"}, server_module.MCP_PATH)
     page = server_module.landing_html(True, cfg.resource_url)
     assert "https://staging.example/mcp" in page and "truemirrorgames.com/mcp" not in page
-    # The note names the connector itself: nothing above it on this page does (the steps come after).
-    note = page[page.index("This server's connector"):]
-    assert note.startswith("This server's connector is <code>https://staging.example/mcp</code>")
-    assert "above" not in note[:200] and page.index("This server's connector") < page.index("How do you want to play?")
+    # The chat card names it; the page has no separate note of it.
+    assert "This server's connector" not in page
     # The docs it serves name this server (served()), so nothing says they describe production.
     plain = server_module.landing_html(False, cfg.resource_url)  # the plain page: its URL is in its first lines
     assert "production" not in plain and "https://staging.example/mcp" in plain
@@ -335,8 +333,10 @@ def test_the_leagues_landing_page_is_a_recorded_table_what_it_is_the_news_and_th
     # The blurb as ruled, bold as marked.
     for line in ("<p>Play with our AI, your AI, or bots you build with AI.</p>",
                  "<p>Play no-limit hold'em against other players' bots. Run thousands of hands. Revise your strategy.</p>",
-                 f'<p><b>Free. Play money only. <a href="{server_module.GITHUB_URL}">Source on GitHub</a>.</b></p>'):
+                 "<p><b>Free. Play money only.</b></p>"):
         assert line in page, line
+    # Source on GitHub is the footer's alone.
+    assert page.count(">Source on GitHub</a>") == 1 and page.index(">Source on GitHub</a>") > page.index('<ul class="ways">')
     assert page.index('class="lead"') < page.index('<aside class="news"') < page.index("How do you want to play?")
     news = re.findall(r'<li><a href="/news">([^<]+)</a><span class="date">([^<]+)</span></li>', page)
     assert news == [(t, d) for d, t in server_module.latest_news()] and len(news) == server_module.NEWS_ON_LANDING, news

@@ -5,7 +5,7 @@ header.league-header {
   --lg-win: #3fcf8e; --lg-loss: #ff6b6b;
   box-sizing: border-box; display: flex; align-items: center; gap: 24px; min-height: 48px; padding: 0 20px;
   background: var(--lg-bg); border-bottom: 1px solid var(--lg-line); color: var(--lg-text);
-  font: 14px/1.3 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; white-space: nowrap; overflow-x: auto;
+  font: 14px/1.3 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; white-space: nowrap; overflow: hidden;
   /* a grid page (the heads-up table) gives the header the whole first row */
   grid-column: 1 / -1;
 }
@@ -30,7 +30,7 @@ header.league-header .lg-spacer { flex: 1; }
 header.league-header .lg-who { color: var(--lg-dim); max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
 header.league-header a.lg-signin { border: 1px solid var(--lg-accent); border-radius: 6px; padding: 4px 10px; flex: none; }
 header.league-header button { font: inherit; background: none; border: 1px solid var(--lg-line); color: var(--lg-text); border-radius: 6px; padding: 4px 10px; cursor: pointer; flex: none; }
-/* Feedback: a box under the header, over the page (fixed: the header scrolls sideways on a phone) */
+/* Feedback: a box under the header, over the page (fixed: the header clips what overflows it) */
 header.league-header .lg-feedback { position: fixed; top: 56px; right: 20px; z-index: 1000; width: min(420px, calc(100vw - 16px));
   display: flex; flex-direction: column; gap: 8px; padding: 14px; background: var(--lg-bg); border: 1px solid var(--lg-line);
   border-radius: 8px; box-shadow: 0 8px 24px rgba(0, 0, 0, .45); white-space: normal; }
@@ -41,24 +41,24 @@ header.league-header .lg-fb-note { margin: 0; font-size: 12px; color: var(--lg-d
 header.league-header .lg-fb-row { display: flex; align-items: center; gap: 8px; }
 header.league-header .lg-fb-status { flex: 1; color: var(--lg-dim); }
 header.league-header #league-feedback-send { border-color: var(--lg-accent); color: var(--lg-accent); }
-/* a speech bubble, drawn (no glyph to go missing from a font); on a phone it stands for the word */
+/* a speech bubble, drawn (no glyph to go missing from a font); in a compact header it stands for the word */
 header.league-header .lg-fb-icon { display: none; width: 16px; height: 16px; vertical-align: -3px; background: currentColor;
   -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M2 2h12a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H7l-4 3v-3H2a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1z'/%3E%3C/svg%3E") center/contain no-repeat;
   mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M2 2h12a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H7l-4 3v-3H2a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1z'/%3E%3C/svg%3E") center/contain no-repeat; }
-/* an arrow out of a door, drawn; on a phone it stands for the words Sign out, so Docs keeps its place in the nav */
+/* an arrow out of a door, drawn; in a compact header it stands for the words Sign out */
 header.league-header .lg-out-icon { display: none; width: 16px; height: 16px; vertical-align: -3px; background: currentColor;
   -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M2 2h7v2H4v8h5v2H2z M10 4l4 4-4 4V9H6V7h4z'/%3E%3C/svg%3E") center/contain no-repeat;
   mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M2 2h7v2H4v8h5v2H2z M10 4l4 4-4 4V9H6V7h4z'/%3E%3C/svg%3E") center/contain no-repeat; }
-/* a phone: the mark, the nav and Sign out */
+/* league.js fit(): what doesn't fit on the header's one line is left out (lg-cut), labels first made short (lg-compact) */
+header.league-header .lg-cut { display: none !important; }
+header.league-header.lg-compact .lg-fb-icon, header.league-header.lg-compact .lg-out-icon { display: inline-block; }
+header.league-header.lg-compact .lg-fb-word, header.league-header.lg-compact .lg-out-word,
+header.league-header.lg-compact .lg-name, header.league-header.lg-compact .lg-long { display: none; }
+/* a phone: tighter */
 @media (max-width: 760px) {
   header.league-header { gap: 6px; padding: 0 6px; min-height: 42px; }
   header.league-header button, header.league-header a.lg-signin { padding: 4px 6px; }
-  header.league-header .lg-fb-icon { display: inline-block; }
-  header.league-header .lg-fb-word, header.league-header .lg-out-word { display: none; }
-  header.league-header .lg-out-icon { display: inline-block; }
   header.league-header .lg-feedback { top: 48px; right: 8px; }
-  header.league-header .lg-name, header.league-header .lg-stat, header.league-header .lg-who, header.league-header .lg-long,
-  header.league-header nav a.lg-wide { display: none; }
   header.league-header nav { gap: 8px; }
 }
 

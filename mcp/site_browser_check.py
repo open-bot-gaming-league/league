@@ -21,6 +21,9 @@ WAYS = ["/table/ring/", "/docs/readme", "/docs/sdk"]  # the landing page's ways 
 # The window shapes the landing page must fit (FOLD): a phone both ways, a tablet, laptops, 1080p, ultrawide, short-wide.
 SHAPES = [("phone-portrait", 390, 844), ("phone-landscape", 844, 390), ("tablet", 768, 1024), ("small-laptop", 1024, 600),
           ("laptop", 1366, 768), ("fhd", 1920, 1080), ("ultrawide", 2560, 1080), ("short-wide", 1600, 560)]
+# 'How do you want to play?' shows above the fold in a window at least this tall. Below it (a phone on its side) the
+# table at its smallest and the blurb leave no room, and the table's own buttons are what shows of the ways in.
+HEAD_MIN_H = 500
 # What is whole on screen at a window of [w, h], at its top: the table's buttons (inside the frame and the window, and drawn),
 # the three cards, every plate inside the frame, the frame inside the window's width, and any sideways scroll.
 FOLD = """([W, H]) => {
@@ -38,8 +41,23 @@ FOLD = """([W, H]) => {
   const links = [...d.querySelectorAll('#ways a.way')], ways = links.map(a => a.getBoundingClientRect());
   return { ways: ways.length === 3 && ways.every(r => inFrame(r) && inWin(shift(r))) && links.every(seen), cards: cards.length === 3 && cards.every(inWin) && items.every(e => drawn(document, e, ...centre(e.getBoundingClientRect()))),
            plates: [...d.querySelectorAll('.seat')].every(e => inFrame(e.getBoundingClientRect())),
+           head: (h => !!h && inWin(h.getBoundingClientRect()) && drawn(document, h, ...centre(h.getBoundingClientRect())))(document.querySelector('.ways-h')),
+           header_fits: (h => h.scrollWidth <= h.clientWidth)(document.querySelector('header.league-header')),
            frame_in: F.left >= -0.5 && F.right <= W + 0.5, scrolls_x: document.documentElement.scrollWidth > W,
            frame: [Math.round(F.width), Math.round(F.height)] };
+}"""
+
+
+# The league's header: whether its line fits (it never scrolls), the mark and Sign in / Sign out wholly on screen, and
+# each item it may leave out, in the order it leaves them out, with whether it shows.
+HEADER_FIT = """() => {
+  const h = document.querySelector('header.league-header'), W = innerWidth;
+  const on = e => !!e && e.getClientRects().length > 0, whole = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.left >= 0 && r.right <= W; };
+  const keys = ['nav-hu', 'nav-bots', 'nav-sessions', 'credits', 'nav-ring', 'feedback', 'nav-docs'];
+  const el = k => k === 'credits' ? h.querySelector('.lg-credits') : h.querySelector('[data-key="' + k + '"]');
+  return { fits: h.scrollWidth <= h.clientWidth,
+           always: [h.querySelector('.lg-mark'), h.querySelector('#league-signout, #league-signin')].every(e => on(e) && whole(e)),
+           order: keys.filter(k => el(k)).map(k => [k, on(el(k)) && whole(el(k))]) };
 }"""
 
 
@@ -800,19 +818,24 @@ def main():
             focus = page.evaluate("() => document.activeElement.id")
             assert focus == "league-feedback-open", focus
 
-        @step("PHONE: at 390 wide the header's nav, Docs included, Feedback and Sign out are wholly on screen; the balance goes, as the stats do, and Your bots")
+        @step("HEADER: signed in, the header is one line at every width, never scrolling: what doesn't fit is left out in "
+              "its order (Heads-up, Your bots, Sessions, Credits, Six-seat table, Feedback, Docs), the mark and Sign out always on screen")
         def _():
-            page.set_viewport_size({"width": 390, "height": 844})
-            page.wait_for_timeout(300)
-            assert not page.locator("#league-credits").is_visible()
-            # Your bots is left out of a phone's nav (no room); every other link stays, Docs too.
-            shown = page.evaluate("() => [...document.querySelectorAll('header.league-header nav a')].filter(a => a.getClientRects().length).map(a => a.textContent)")
-            assert shown == [n for n in NAV if n != "Your bots"], shown
-            inside = page.evaluate("""() => [...document.querySelectorAll('header.league-header nav a:not(.lg-wide), #league-feedback-open, #league-signout')].every(e => {
-  const r = e.getBoundingClientRect(); return r.width > 0 && r.left >= 0 && r.right <= innerWidth && r.top >= 0; })""")
-            assert inside, ("the header's nav, Feedback or Sign out is off a phone's screen", page.evaluate("""() => [...document.querySelectorAll('header.league-header nav a, #league-feedback-open, #league-signout')].map(e => { const r = e.getBoundingClientRect(); return [e.textContent, Math.round(r.left), Math.round(r.right), Math.round(r.top)]; }).concat([[innerWidth, document.querySelector('header.league-header').scrollWidth]])"""))
-            if shots:
-                page.screenshot(path=os.path.join(shots, "sessions-390.png"))
+            for width in (320, 390, 480, 760, 1024, 1280):
+                page.set_viewport_size({"width": width, "height": 844})
+                page.wait_for_timeout(300)
+                got = page.evaluate(HEADER_FIT)
+                assert got["fits"] and got["always"], (width, got)
+                flags = [on for _, on in got["order"]]
+                assert flags == sorted(flags), (width, got)  # what is left out is the first of the order, nothing after it
+                shown = [k for k, on in got["order"] if on]
+                if width == 1280:  # room for every link
+                    assert all(on for _, on in got["order"]), got
+                if width >= 390:  # Docs, the last to go, at a phone's width and up
+                    assert "nav-docs" in shown, (width, got)
+                if shots and width in (320, 390):
+                    page.screenshot(path=os.path.join(shots, f"header-{width}.png"), clip={"x": 0, "y": 0, "width": width, "height": 60})
+            page.set_viewport_size({"width": 1280, "height": 800})
 
         @step("HOME: signed in, the landing page's header says who, with Sign out")
         def _():
@@ -889,7 +912,8 @@ def main():
             page.set_viewport_size({"width": 1280, "height": 800})
 
         @step("FOLD: at every window shape, the table fits its frame (every plate whole) and the frame the window's width, "
-              "and either the ways under the table's bottom seat or the three cards are whole on screen without scrolling")
+              "either the ways under the table's bottom seat or the three cards are whole on screen without scrolling, "
+              "'How do you want to play?' is above the fold in any window at least HEAD_MIN_H tall, and the header is one line")
         def _():
             seen = {}
             for name, w, h in SHAPES:
@@ -902,6 +926,8 @@ def main():
                 seen[name] = got
                 assert got["plates"] and got["frame_in"] and not got["scrolls_x"], (name, got)
                 assert got["ways"] or got["cards"], (name, got)
+                assert got["head"] or h < HEAD_MIN_H, (name, got)  # the hint that there is more below
+                assert got["header_fits"], (name, got)
                 if shots:
                     page.screenshot(path=os.path.join(shots, f"fold-{name}-{w}x{h}.png"))
             print("     ", {n: ("ways" if g["ways"] else "") + ("+cards" if g["cards"] else "") for n, g in seen.items()}, flush=True)

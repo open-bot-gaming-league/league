@@ -38,11 +38,23 @@
   function signed(x, d) { return (x >= 0 ? "+" : "\u2212") + num(Math.abs(x), d); }
   function cls(x) { return x >= 0 ? "lg-pos" : "lg-neg"; }
 
-  // wide: a link left out at a phone's width (league.css), where the nav has no room for it.
-  function link(key, href, label, wide) {
-    var cls = (here === key ? "lg-here" : "") + (wide ? (here === key ? " " : "") + "lg-wide" : "");
-    return '<a data-key="nav-' + key + '" href="' + href + '"' + (cls ? ' class="' + cls + '"' : "") + (here === key ? ' aria-current="page"' : "") +
-      ">" + label + "</a>";
+  function link(key, href, label) {
+    return '<a data-key="nav-' + key + '" href="' + href + '"' + (here === key ? ' class="lg-here" aria-current="page"' : "") + ">" + label + "</a>";
+  }
+
+  // The header is one line at every width: it never scrolls or wraps. What doesn't fit is left out, in this
+  // order (the first left out first), until the line fits: the account's name, the session stats, then the
+  // short labels (no "OBGL" beside the mark, no "table", Feedback and Sign out as icons), then the links.
+  // The mark and Sign in / Sign out always stay.
+  var CUT = [".lg-who", ".lg-stat:not(.lg-credits)", "compact", '[data-key="nav-hu"]', '[data-key="nav-bots"]',
+    '[data-key="nav-sessions"]', ".lg-credits", '[data-key="nav-ring"]', "#league-feedback-open", '[data-key="nav-docs"]'];
+  function fit() {
+    head.classList.remove("lg-compact");
+    head.querySelectorAll(".lg-cut").forEach(function (e) { e.classList.remove("lg-cut"); });
+    for (var i = 0; i < CUT.length && head.scrollWidth > head.clientWidth; i++) {
+      if (CUT[i] === "compact") head.classList.add("lg-compact");
+      else head.querySelectorAll(CUT[i]).forEach(function (e) { e.classList.add("lg-cut"); });
+    }
   }
 
   // The 7-day bb/100 and the latest session: the session list's first page's recent (the server's sums
@@ -72,6 +84,8 @@
     }).join("") + box();
     document.body.insertBefore(head, document.body.firstChild);
     document.body.classList.add("with-league-header");
+    addEventListener("resize", fit);
+    if (document.fonts) document.fonts.ready.then(fit);  // a font that loads late changes the widths
   }
   function put(part, html) {
     var el = head.querySelector('[data-part="' + part + '"]');
@@ -92,7 +106,7 @@
     put("nav", "<nav>" + (nav.sessions ? link("sessions", SESSIONS + "/", "Sessions") : "") +
       (nav.ring ? link("ring", "/table/ring/", 'Six-seat<span class="lg-long"> table</span>') : "") +
       (site ? link("hu", "/table/", 'Heads-up<span class="lg-long"> table</span>') : "") +  // signed in only
-      (site ? link("bots", "/table/bots/", "Your bots", true) : "") + link("docs", "/docs/", "Docs") + "</nav>");  // Your bots: a phone's nav has no room for it
+      (site ? link("bots", "/table/bots/", "Your bots") : "") + link("docs", "/docs/", "Docs") + "</nav>");
     put("stats", list && list.recent ? stats(list.recent) : "");
     // The account's compute credits, where sessions are queued here: what a session costs comes out of it.
     put("credits", site && site.credits != null ? '<div class="lg-stat lg-credits" title="Your compute credits"><span class="lg-k">Credits</span>' +
@@ -104,6 +118,7 @@
       '<button type="button" id="league-signout" data-key="signout" aria-label="Sign out" title="Sign out" data-href="' + esc(site.signOut) + '">' +
       '<span class="lg-out-icon" aria-hidden="true"></span><span class="lg-out-word">Sign out</span></button>' :
       guest && guest.signIn ? '<a class="lg-signin" id="league-signin" data-key="signin" href="' + esc(guest.signIn) + '">Sign in</a>' : "");
+    fit();
   }
 
   function get(path) {

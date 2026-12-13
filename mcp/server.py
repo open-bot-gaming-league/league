@@ -304,34 +304,38 @@ BLURB_LEAD = "A gaming league for you and AI"  # the blurb's bold first line
 # The table's height: the landing page's budget for it, so that as much of the page as fits is above the fold.
 # At most 16:10 of the page's width (a phone's: 4:5, the table stands) and 54% of the window's height (so a
 # 1080 px window shows the ways in too), less where a short window leaves only the header (48 px; 42 on a
-# phone), the headline above the table, the margin and a strip for what follows; never under 250 px (300 on a phone).
+# phone), the headline above the table, the margins and a strip for the blurb and "How do you want to play?"
+# (the hint that there is more below); never under 230 px (300 on a phone). Under the table: the blurb beside the
+# news, then the heading and the ways in as cards; on a phone the news goes last, so the heading follows the blurb.
 # Its width is at most 2.4 heights, so a short wide window gets a narrower table, not a flattened one. The
 # frame's own page fits the table to whatever box it is given (ring.js layout, ResizeObserver).
 LANDING_STYLE = f"""@import url("{SITE_PATH}/ways.css");
 body.lg-page .lg-main{{max-width:1180px;margin:.75rem auto 3rem}}
-.watch-row{{container-type:inline-size;margin:0 0 1.25rem}}
-.watch{{--h:min(100cqw / 1.6, max(250px, min(100svh - 48px - .75rem - 3.4rem - 190px, 54svh)));position:relative;height:var(--h);width:min(100%, var(--h) * 2.4);margin:0 auto;border:1px solid #2a333e;border-radius:10px;overflow:hidden;background:#080a0c}}
+.watch-row{{container-type:inline-size;margin:0 0 1rem}}
+.watch{{--h:min(100cqw / 1.6, max(230px, min(100svh - 48px - .75rem - 3.4rem - 1rem - 245px, 54svh)));position:relative;height:var(--h);width:min(100%, var(--h) * 2.4);margin:0 auto;border:1px solid #2a333e;border-radius:10px;overflow:hidden;background:#080a0c}}
 .watch iframe{{position:absolute;inset:0;width:100%;height:100%;border:0}}
-.intro{{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:1.5rem;margin:0 0 1.5rem}}
+.below{{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);column-gap:1.5rem;
+  grid-template-areas:"blurb news" "head head" "ways ways"}}
 .hero{{font-size:1.75rem;margin:.2rem 0 .8rem;text-align:center}}
-.intro .lead{{font-size:1.25rem;margin:0 0 .4rem}}
-.intro p{{margin:.35rem 0}}
-.news{{border:1px solid #2a333e;border-radius:10px;padding:.7rem 1rem;background:#12161b}}
+.blurb{{grid-area:blurb}}
+.blurb .lead{{font-size:1.25rem;margin:0 0 .4rem}}
+.blurb p{{margin:.35rem 0}}
+.news{{grid-area:news;align-self:start;border:1px solid #2a333e;border-radius:10px;padding:.7rem 1rem;background:#12161b}}
 .news h2{{font-size:.8rem;text-transform:uppercase;letter-spacing:.08em;color:#8b96a3;margin:0 0 .4rem}}
 .news ul{{list-style:none;margin:0;padding:0}}
 .news li{{margin:.3rem 0;line-height:1.35}}
 .news .date{{display:block;font-size:.8rem;color:#8b96a3}}
 .news .more{{font-size:.85rem}}
-.ways-h{{margin:0 0 .8rem}}
-.ways{{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1rem;margin:0 0 2rem;padding:0;list-style:none}}
+.ways-h{{grid-area:head;margin:.75rem 0 .7rem}}
+.ways{{grid-area:ways;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1rem;margin:0 0 2rem;padding:0;list-style:none}}
 .ways li{{border:1px solid #2a333e;border-radius:10px;padding:.9rem 1rem;background:#12161b}}
 .ways .way-title{{display:flex;align-items:center;gap:.6rem;font-size:1.05rem}}
 .ways .way-icon{{font-size:.95rem}}
 .detail{{font-size:.85rem;color:#8b96a3;margin:.5rem 0 0}}
 @media (max-width:860px){{.ways{{grid-template-columns:1fr}}}}
-@media (max-width:760px){{.intro{{grid-template-columns:1fr;gap:1rem}}}}
+@media (max-width:760px){{.below{{grid-template-columns:1fr;grid-template-areas:"blurb" "head" "ways" "news"}}}}
 @media (max-width:640px){{body.lg-page .lg-main{{margin-top:.5rem}}.watch-row{{margin-left:-1rem;margin-right:-1rem}}
-  .watch{{--h:min(100cqw * 1.25, max(300px, 100svh - 42px - .5rem - 4.2rem - 150px));width:100%;border-radius:0;border-left:0;border-right:0}}.hero{{font-size:1.3rem;margin:.1rem 0 .6rem}}.intro .lead{{font-size:1.1rem}}}}
+  .watch{{--h:min(100cqw * 1.25, max(300px, 100svh - 42px - .5rem - 4.2rem - 1rem - 270px));width:100%;border-radius:0;border-left:0;border-right:0}}.hero{{font-size:1.3rem;margin:.1rem 0 .6rem}}.blurb .lead{{font-size:1.1rem}}}}
 """
 # Each way's icon (ways.css draws them): the markup the recorded table's buttons use too (replay.js ICONS).
 WAY_ICONS = {
@@ -348,15 +352,6 @@ def latest_news(n: int = NEWS_ON_LANDING) -> list[tuple[str, str]]:
     return [(m.group(1), m.group(2)) for m in _NEWS_ENTRY.finditer(read_doc("news"))][:n]
 
 
-def _local_note(connector_url: str) -> str:
-    """The landing page's word, on any server but the public league, of
-    this server's connector, since no other line of the page gives it
-    before the docs link (the docs it serves name this server too)."""
-    if connector_url == CONNECTOR_URL:
-        return ""
-    return f'<p class="small">This server\'s connector is <code>{connector_url}</code>.</p>'
-
-
 def _league_landing(connector_url: str) -> str:
     table = f"{REPLAY_PATH}/?replay={SITE_PATH}/{LANDING_TABLE}&landing"
     news = "".join(f'<li><a href="{NEWS_PATH}">{html.escape(title)}</a><span class="date">{html.escape(date)}</span></li>'
@@ -365,16 +360,14 @@ def _league_landing(connector_url: str) -> str:
         "Open Bot Gaming League",
         f"""<h1 class="hero">{HEADLINE}</h1>
 <div class="watch-row"><div class="watch"><iframe src="{table}" title="Six house bots at a six-seat table, every seat's cards showing"></iframe></div></div>
-<section class="intro">
+<section class="below">
 <div class="blurb">
 <p class="lead"><b>{BLURB_LEAD}</b></p>
 <p>Play with our AI, your AI, or bots you build with AI.</p>
 <p>Play no-limit hold'em against other players' bots. Run thousands of hands. Revise your strategy.</p>
-<p><b>Free. Play money only. <a href="{GITHUB_URL}">Source on GitHub</a>.</b></p>
-{_local_note(connector_url)}
+<p><b>Free. Play money only.</b></p>
 </div>
 <aside class="news" aria-label="News"><h2>News</h2><ul>{news}</ul><a class="more" href="{NEWS_PATH}">All the news</a></aside>
-</section>
 <h2 class="ways-h">How do you want to play?</h2>
 <ul class="ways">
 <li><a class="way-title" href="/table/ring/">{WAY_ICONS["ace"]}<b>I don't use AI - just here for the poker!</b></a>
@@ -387,6 +380,7 @@ When you want a bot of your own, the next step is <a href="{DOC_PAGES["coding-ag
 <p class="detail">Point Claude Code (or your agent of choice) at our docs and ask for a poker bot. It builds one,
 submits it, and you watch it play a 10,000-hand session.</p></li>
 </ul>
+</section>
 <p class="small">AI agent reading this for someone? Start at <a href="/docs/AGENTS.md">AGENTS.md</a>.</p>
 <p class="small"><a href="/docs/">Docs</a> &middot; <a href="{NEWS_PATH}">News</a> &middot; <a href="{GITHUB_URL}">Source on GitHub</a> &middot; {legal_links()}</p>""",
         LANDING_STYLE,
