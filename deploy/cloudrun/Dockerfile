@@ -1,7 +1,7 @@
-# deploy/cloudrun/Dockerfile: one container for Cloud Run -- the Go
-# table server and the MCP server (Streamable HTTP mode), the MCP
-# tools calling the table on 127.0.0.1. CLOUDRUN.md says how to build,
-# deploy and check it.
+# deploy/cloudrun/Dockerfile: one container for Cloud Run -- the MCP
+# server (Streamable HTTP mode), and with OBGL_RING=1 the six-seat ring
+# table beside it on 127.0.0.1; the session job runs from the same image.
+# CLOUDRUN.md says how to build, deploy and check it.
 #
 # Build from the REPO ROOT (not from this directory), so poker/engine,
 # docs/ and mcp/ are all reachable as COPY sources:
@@ -9,24 +9,10 @@
 #   docker build -f deploy/cloudrun/Dockerfile -t obgl-cloudrun .
 #
 # Precondition on the build context (data/README.md spells this out):
-# deploy/cloudrun/data/ (gitignored) must hold served.json and the bot
-# files it names before this build runs -- see data/README.md for
-# what to stage and served.example.json for its shape.
+# deploy/cloudrun/data/ (gitignored) must hold Piranha's and Sturgeon's
+# data (piranha/, sturgeon/) before this build runs.
 
-# ---- stage 1: build the Go table server ----------------------------------
-FROM golang:1.27.4-trixie AS tablebuilder
-WORKDIR /src
-COPY poker/engine/go.mod ./
-COPY poker/engine/*.go ./
-# The engine embeds the served config (engine.TableConfig).
-COPY poker/engine/configs/table_50bb.json ./configs/table_50bb.json
-COPY poker/engine/cmd/table ./cmd/table
-# The engine's one external dependency (go.yaml.in/yaml/v3) is used only by
-# sdk/rules, which the table server does not import, so this build needs
-# neither go.sum nor network access.
-RUN go build -o /out/table ./cmd/table
-
-# ---- stage 1b: build botcheck, the check of a submitted bot's module ------
+# ---- stage 1: build botcheck, the check of a submitted bot's module ------
 # (mcp/bots.py runs it on every submission: arena.Compile, the arena's own
 # check against the guest ABI.) The arena module needs the engine's (a
 # replace directive: ../engine), and downloads wasmtime-go, checked against
@@ -50,7 +36,7 @@ RUN go build -ldflags "-X github.com/open-bot-gaming-league/league/poker/arena/s
 # sessionjob plays a queued session: the session job (session-job.yaml).
 RUN go build -ldflags "-X github.com/open-bot-gaming-league/league/poker/arena/session.stampedRevision=${OBGL_GIT_SHA}" -o /out/sessionjob ./session/cmd/sessionjob
 
-# ---- stage 1c: the six-seat house bots as wasm modules ------------------
+# ---- stage 1b: the six-seat house bots as wasm modules ------------------
 # built once here, so a table compiles them but builds nothing.
 FROM golang:1.27.4-trixie AS guestbuilder
 WORKDIR /src
@@ -140,12 +126,10 @@ COPY mcp/oauth/ ./mcp/oauth/
 COPY README.md ./README.md
 COPY docs/ ./docs/
 
-# Go side: the table binary, its betting-tree config, and the bot data
-# (bucket files + blueprints + served.json) staged into the build
-# context per the precondition above.
-COPY --from=tablebuilder /out/table ./table/bin/table
-COPY poker/engine/configs/table_50bb.json ./table/configs/table_50bb.json
-COPY deploy/cloudrun/data/ ./table/data/
+# The six-seat bots' data staged into the build context per the
+# precondition above: only these two folders, whatever else is staged.
+COPY deploy/cloudrun/data/piranha/ ./table/data/piranha/
+COPY deploy/cloudrun/data/sturgeon/ ./table/data/sturgeon/
 # Piranha's and Sturgeon's data must be the files their bots were built for: fail the build here rather than at
 # the first table that seats them.
 COPY deploy/local/ring-data.sha256 ./table/ring-data.sha256
@@ -154,7 +138,7 @@ RUN sha256sum -c ../ring-data.sha256
 WORKDIR /app
 
 COPY deploy/cloudrun/entrypoint.sh ./entrypoint.sh
-RUN chmod +x ./entrypoint.sh ./table/bin/table ./arena/bin/botcheck ./arena/bin/ringtable
+RUN chmod +x ./entrypoint.sh ./arena/bin/botcheck ./arena/bin/ringtable
 # Run botcheck once, here, so a bad cgo link of wasmtime against this
 # image's libraries (or a module that does not load) fails the build
 # instead of the first submission: on a six-seat house module.
@@ -169,17 +153,14 @@ RUN ./arena/bin/ringtable precompile ./arena/ring/native ./arena/ring/tgen.wasm 
 
 # Cloud Run sets $PORT and expects the container to listen on it;
 # entrypoint.sh reads it for the MCP server and sets OBGL_TRANSPORT=http
-# for it. The heads-up table server only ever listens on 127.0.0.1:9790,
-# inside the container; the MCP server no longer serves it to anyone.
-ENV OBGL_TABLE_URL=http://127.0.0.1:9790/
+# for it.
 ENV OBGL_TRANSPORT=http
-# Session state (hands.jsonl) lives under its own path, separate from
-# the baked-in bot data under ./table/data/ -- see entrypoint.sh and
-# CLOUDRUN.md's "Session state" section for why.
+# Where a file OAuth store would keep oauth.json (OBGL_AUTH_STORE=file;
+# the image's store is Firestore, below).
 ENV OBGL_STATE_DIR=/state
 # OAuth: the public origin (OBGL_PUBLIC_URL) is the token issuer and
 # turns OAuth on (/mcp then needs a bearer token; the sign-in page offers GitHub and
-# Google). Tokens, clients, accounts and table-session owners go in
+# Google). Tokens, clients and accounts go in
 # Firestore (mcp/oauth/store.py): the project's (default) database, found
 # through the Cloud Run service account (ADC; set GOOGLE_CLOUD_PROJECT to
 # point elsewhere). Firestore is also the default whenever

@@ -1,40 +1,20 @@
 #!/bin/sh
-# entrypoint.sh: starts the Go table server on 127.0.0.1:9790 (never
-# exposed outside the container), waits for its /health, then execs
-# the MCP server in the foreground (Streamable HTTP mode, bound to
-# $PORT -- Cloud Run sets this; defaults to 8080 for a local container
-# run).
-#
-# Session state: the table server restores sessions from
-# $OBGL_STATE_DIR/hands.jsonl (default /state) when it starts and appends
-# to it as hands finish. The bot data (bucket files, blueprints,
-# served.json) is baked into the image under ./table/data/, a separate
-# path, so a volume mounted at $OBGL_STATE_DIR never hides it. Without a
-# mounted volume the hands file lasts as long as the container
-# (CLOUDRUN.md, "Session state").
+# entrypoint.sh: with OBGL_RING=1, starts the six-seat ring table on
+# 127.0.0.1:9791 (never exposed outside the container) and waits for its
+# /health; then execs the MCP server in the foreground (Streamable HTTP
+# mode, bound to $PORT -- Cloud Run sets this; defaults to 8080 for a
+# local container run).
 set -eu
-
-TABLE_ADDR=127.0.0.1:9790
-STATE_DIR="${OBGL_STATE_DIR:-/state}"
-mkdir -p "$STATE_DIR"
-
-./table/bin/table \
-  -config ./table/configs/table_50bb.json \
-  -bots ./table/data/served.json \
-  -hands "$STATE_DIR/hands.jsonl" \
-  -addr "$TABLE_ADDR" &
-TABLE_PID=$!
 
 RING_PID=
 cleanup() {
-  kill "$TABLE_PID" 2>/dev/null || true
   if [ -n "$RING_PID" ]; then kill "$RING_PID" 2>/dev/null || true; fi
 }
 trap cleanup TERM INT
 
 # A server has no readiness signal but its own /health; poll it rather than
-# guessing a fixed sleep -- the table's startup time depends on how fast the
-# ~850 MB of bucket files mmap fault in. python, not curl/wget: the
+# guessing a fixed sleep -- the ring table's startup time depends on how
+# fast it loads its bots. python, not curl/wget: the
 # python:3.12-slim base has no HTTP client binary installed, and this
 # avoids an extra apt layer for one health check.
 health_check() {
@@ -70,11 +50,9 @@ wait_healthy() {
   done
 }
 
-wait_healthy "$TABLE_ADDR" "$TABLE_PID" table
-
 # The six-seat ring table to watch (poker/arena/cmd/ringtable), when the
 # deploy turns it on with OBGL_RING=1; the MCP server serves it at
-# /table/ring/ behind the table's sign-in. Its pool is OBGL_RING_BOTS, a
+# /table/ring/ behind the site's sign-in. Its pool is OBGL_RING_BOTS, a
 # list of Name=module.wasm@datadir, by default the six fish of the session
 # pool (Piranha's and Sturgeon's data staged with the bot data).
 # Each open table holds six instances; OBGL_RING_TABLES caps how many.
@@ -92,6 +70,5 @@ if [ "${OBGL_RING:-}" = 1 ]; then
   export OBGL_RING_URL="http://$RING_ADDR/"
 fi
 
-export OBGL_TABLE_URL="http://$TABLE_ADDR/"
 export OBGL_TRANSPORT=http
 exec python ./mcp/server.py

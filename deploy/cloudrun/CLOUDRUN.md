@@ -6,14 +6,15 @@ the same image tree on a machine without Docker, see
 
 ## What's here
 
-- `Dockerfile`, `entrypoint.sh` -- one container, two processes: the Go
-  table server (`poker/engine/cmd/table`) on `127.0.0.1:9790`, never
-  exposed outside the container, and the MCP server (`mcp/server.py`,
-  Streamable HTTP, `OBGL_TRANSPORT=http`) on `$PORT` (Cloud Run sets
-  it; 8080 by default). The entrypoint starts the table, waits up to
-  30 s for its `/health`, then runs the MCP server in the foreground.
-- `served.example.json`, `data/README.md` -- the bots on offer (Turtle,
-  the default, and Ox) and how to stage their data before a build.
+- `Dockerfile`, `entrypoint.sh` -- one container: the MCP server
+  (`mcp/server.py`, Streamable HTTP, `OBGL_TRANSPORT=http`) on `$PORT`
+  (Cloud Run sets it; 8080 by default), and with `OBGL_RING=1` the
+  six-seat ring table beside it on `127.0.0.1:9791`, never exposed
+  outside the container ("Ring table", below). The entrypoint starts the
+  ring table if asked, waits for its `/health`, then runs the MCP server
+  in the foreground.
+- `data/README.md` -- the six-seat bots' data and how to stage it before
+  a build.
 - `../../.gcloudignore` -- what a `gcloud` source upload includes. It
   mirrors the repo's `.gitignore` files except that it keeps
   `deploy/cloudrun/data/`, which git ignores and the build needs.
@@ -38,21 +39,20 @@ The service answers on `/mcp` (the connector), `/` and `/docs/` (see
 
 ## Bot data
 
-Not in git. Stage it in `deploy/cloudrun/data/` (`data/README.md`):
-`served.json`, two bucket files (`abs-200-200-200.bin` and
-`abs-2000-2000-2000-p3.bin`, ~405 MB each) and two blueprints
-(`turtle-k200-1500.bp`, ~3.8 MB; `ox-k2000-1e9.bp`, ~37.7 MB), and the
-data of two session-pool bots (`session-pool.json`): Piranha's
-weights, `piranha/piranha.bin` (~18.8 MB), and Sturgeon's blueprint,
-`sturgeon/cfr6.bp` (~163 MB). Every image needs all of them, whether or
-not the ring table is switched on (`OBGL_RING`, below): without the
-files in `ring-data.sha256` the image does not build.
+Not in git. Stage it in `deploy/cloudrun/data/` (`data/README.md`): the
+data of two session-pool bots (`session-pool.json`), Piranha's weights,
+`piranha/piranha.bin` (~18.8 MB), and Sturgeon's blueprint,
+`sturgeon/cfr6.bp` (~163 MB). Every image needs both, whether or not the
+ring table is switched on (`OBGL_RING`, below): without the files in
+`ring-data.sha256` the image does not build. The image copies only
+`piranha/` and `sturgeon/`; anything else staged there is left out of
+the image, though a Cloud Build upload still carries it (`data/README.md`).
 Stage real files, not symlinks: a `docker build` copies a link as a
 link, and a link to outside the context then fails the build's check.
-Check the staged files against both manifests:
+Check the staged files against the manifest:
 
 ```sh
-cd deploy/cloudrun/data && sha256sum -c ../../local/bot-data.sha256 ../../local/ring-data.sha256
+cd deploy/cloudrun/data && sha256sum -c ../../local/ring-data.sha256
 ```
 
 Before a Cloud Build upload, confirm the data is in it. From the repo
@@ -62,59 +62,23 @@ root:
 gcloud meta list-files-for-upload . | grep '^deploy/cloudrun/data/'
 ```
 
-If that prints nothing, the image would be built with an empty data
-directory, and the build itself would not fail.
+If that prints nothing, the image would be built without the data, and
+the build fails at its `ring-data.sha256` check.
 
-## Memory
+## Memory and instance state
 
-The bucket files and blueprints are `mmap`'d (`blueprint.go`,
-`holdem_abs.go`), not read into the heap: ~850 MB mapped in total. The
-service runs with a 2 GiB limit. How much of the mapped files Cloud Run
-counts against the limit has not been measured; watch the service's
-memory utilisation after a deploy before lowering it.
-
-## Session state
-
-The table appends every finished hand to `$OBGL_STATE_DIR/hands.jsonl`
-(`/state` in the image) and rebuilds its sessions from that file when
-it starts, up to 200 sessions (`poker/engine/cmd/table/API.md`,
-`main.go`). The bot data lives
-elsewhere (`./table/data/`, baked into the image), so a volume mounted
-at `/state` does not hide it.
-
-- **On the container's own disk** (the deploy command below): the file
-  lasts as long as the instance. A service that has scaled to zero
-  starts its next instance with an empty `/state`, so every session,
-  history and score is gone after a cold start.
-- **On a Cloud Storage volume**: mount a bucket at `/state` and the
-  file survives cold starts. Add to the deploy command:
-
-  ```sh
-  --add-volume name=state,type=cloud-storage,bucket=BUCKET_NAME \
-  --add-volume-mount volume=state,mount-path=/state
-  ```
-
-  The service account then needs object read/write on that bucket.
-  This has not been run with this server: test that appends through
-  the mount behave before relying on it.
-
-Either way keep `--max-instances 1`: sessions live in one table
-process, and the hands file has one writer.
-
-**A known limit: the file only grows.** Every hand ever played adds a line
-(about 1 KB), from a person, an agent or a program, and the table reads it
-all back at start. On the container's own disk `/state` is in memory and
-counts against the 2 GiB limit; a program at its 20 requests a second plays
-a few hands a second, hundreds of thousands a day. Nothing rotates or caps
-the file. The moves of each hand, which the page replays, are kept only in the
-table's memory for a session's latest 200 hands and never written to the
-file (`cmd/table` `TestHistorySinceCarriesEventsButNotTheFile` holds a
-line to what it was).
+The service runs with a 2 GiB limit: the ring table's bots, when it is on
+(its peak is measured in "Ring table", below), and the MCP server. Keep
+`--max-instances 1`: the ring table's tables, the seat codes, each
+program token's rate bucket and lookup are in the instance's memory, and
+a cold start begins with none of them. Nothing is kept on the container's
+disk (`OBGL_STATE_DIR`, `/state`, is only where a file OAuth store would
+keep `oauth.json`; the image's store is Firestore).
 
 ## Build and deploy
 
 Fill in `PROJECT`, `REGION`, `SERVICE_ACCOUNT` (a dedicated service
-account; with state on the container's disk it needs no roles) and
+account) and
 `PUBLIC_URL` (the service's public origin, e.g. `https://obgl.truemirrorgames.com`;
 the image refuses to start without it).
 
@@ -146,8 +110,8 @@ upload of the repo root (`gcloud builds submit`).
   stamped into every Go program the image builds, so the session
   records they write name it. Without it the service reports
   `unknown` and the records say `devel`.
-- `--cpu-boost`: extra CPU while an instance starts, when the mapped
-  files are first read.
+- `--cpu-boost`: extra CPU while an instance starts, when the ring
+  table loads its bots.
 - `--concurrency 80`: the Cloud Run default. Connections to the one
   instance are kept apart by `Mcp-Session-Id`.
 - `--allow-unauthenticated`: no Cloud Run IAM check; the service signs
@@ -177,11 +141,9 @@ browsers reach the service without a Google identity. With
 bearer token from the service's own OAuth server ("OAuth" below). Sign-in
 is GitHub or Google, and client registration (`/register`) is open, as
 claude.ai needs it. What bounds use: the game is play money;
-`--max-instances 1` caps compute at one instance; the table keeps at
-most 200 sessions and drops the oldest when a new one would exceed that
-(`main.go`, `dropOldest`). What does not: a caller who opens sessions
-fast enough pushes other people's sessions out of that 200, and the
-number of registered clients has no cap.
+`--max-instances 1` caps compute at one instance; the ring table caps its
+open tables (`OBGL_RING_TABLES`); a session costs credits. What does not:
+the number of registered clients has no cap.
 
 ## OAuth
 
@@ -384,11 +346,6 @@ removes them, one prefix per session it found (`--hands-bucket`, or
 would delete them after 14 days anyway; a deletion asked for should not
 wait for it.
 
-Not covered: the hands. They are in the game server's `hands.jsonl` on
-the container's disk (Session state, above), which nothing prunes by
-account; a restart of the service clears it. If `/state` is ever moved to
-a Cloud Storage volume, hands then outlive restarts, which changes
-what we keep: check that docs/PRIVACY.md still holds before doing it.
 Cloud Run's request logs are Google's, kept for its default retention.
 
 ### Feedback
@@ -473,11 +430,11 @@ then revoke it.
 
 ## Ring table (OBGL_RING)
 
-With `OBGL_RING=1` set on the service, the entrypoint also starts the
+With `OBGL_RING=1` set on the service, the entrypoint starts the
 six-seat ring table, to watch or to play at (`poker/arena/cmd/ringtable`), on
 `127.0.0.1:9791`, never exposed outside the container, waits for its
 `/health`, and sets `OBGL_RING_URL` so the MCP server serves it at
-`/table/ring/`, behind the table's sign-in. Without `OBGL_RING` nothing
+`/table/ring/`, behind the site's sign-in. Without `OBGL_RING` nothing
 starts and `/table/ring/` is not served.
 
 Its pool is `OBGL_RING_BOTS`, space-separated `Name=module.wasm@datadir`
@@ -566,7 +523,7 @@ a client that cannot reach GitHub still learns to play:
   `privacy`, `terms` or `rules`; the server instructions tell the agent to call `docs('agents')`
   first.
 
-None of it touches the table, so it also works while the table is down.
+None of it touches the ring table, so it also works while that is down.
 
 ## Post-deploy check
 
@@ -613,8 +570,7 @@ server.)
 
 - `poker/engine`: `go build ./...` and `go test ./...`
   (`poker/engine/README.md`).
-- `mcp/`: `python -m pytest mcp/ -q` (`mcp/README.md`; the end-to-end
-  suites skip without a running table, the Firestore cases without
-  `FIRESTORE_EMULATOR_HOST`; `mcp/test_oauth_store.py` says how to start
+- `mcp/`: `python -m pytest mcp/ -q` (`mcp/README.md`; the Firestore
+  cases skip without `FIRESTORE_EMULATOR_HOST`; `mcp/test_oauth_store.py` says how to start
   the emulator).
 - The whole image tree at a sha, without Docker: `deploy/local/README.md`.

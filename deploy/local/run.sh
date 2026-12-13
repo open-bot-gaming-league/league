@@ -1,7 +1,8 @@
 #!/bin/bash
 # run.sh <sha>: run the league repo at <sha> as one process tree on this
-# box, the way the Cloud Run container runs it: the Go table on a private
-# loopback port, the MCP server in Streamable HTTP mode in front of it.
+# box, the way the Cloud Run container runs it: the MCP server in
+# Streamable HTTP mode, and the ring table on a private loopback port.
+# Shas from before the heads-up table left the image need their own run.sh.
 # Local only. Read README.md in this directory for every place it differs
 # from the image. Stop it with SIGTERM/SIGINT (or `bg kill`); the whole
 # process group goes down.
@@ -9,10 +10,9 @@
 #   run.sh <sha-or-ref>
 #
 # Environment (all optional):
-#   (required: OBGL_LOCAL_ROOT, and OBGL_BOT_SRC, OBGL_PIRANHA_DATA and
+#   (required: OBGL_LOCAL_ROOT, and OBGL_PIRANHA_DATA and
 #   OBGL_STURGEON_DATA for stage-data.sh: see common.sh)
 #   OBGL_LOCAL_PORT        MCP server port (default 9792; $PORT inside the container)
-#   OBGL_LOCAL_TABLE_PORT  the table's loopback port (default 9793; 9790 in the image)
 #   OBGL_LOCAL_RING_PORT   the ring table's loopback port (default 9794; 9791 in the image)
 #   OBGL_RING              the six-seat ring table: on (1, the default here) or off (0)
 #   OBGL_LOCAL_ROOT        (required) where trees, venvs, data and state live
@@ -29,7 +29,6 @@ need OBGL_LOCAL_ROOT
 ROOT=$OBGL_LOCAL_ROOT
 REPO=${OBGL_REPO:-$(git -C "$HERE" rev-parse --show-toplevel)}
 PORT=${OBGL_LOCAL_PORT:-9792}
-TABLE_PORT=${OBGL_LOCAL_TABLE_PORT:-9793}
 RING_PORT=${OBGL_LOCAL_RING_PORT:-9794}
 
 die() { echo "run.sh: $*" >&2; exit 1; }
@@ -44,13 +43,17 @@ if [ -z "$SHA" ]; then
   SHA=$(resolve "$1" || true)
 fi
 [ -n "$SHA" ] || die "cannot resolve $1 in $REPO (a sha from another worktree: git fetch <that worktree> <branch> first)"
+# This run.sh runs images without the heads-up table; an older sha's image starts it.
+if git -C "$REPO" show "$SHA:deploy/cloudrun/entrypoint.sh" | grep -q '^TABLE_ADDR='; then
+  die "$SHA's image still starts the heads-up table: run that sha's own run.sh"
+fi
 
 # --- ports: refuse to share, never take over -----------------------------------
-for p in "$PORT" "$TABLE_PORT" "$RING_PORT"; do
+for p in "$PORT" "$RING_PORT"; do
   python3 -c "
 import socket, sys
 s = socket.socket(); s.settimeout(0.5)
-sys.exit(0 if s.connect_ex(('127.0.0.1', $p)) != 0 else 1)" || die "port $p is already in use; set OBGL_LOCAL_PORT / OBGL_LOCAL_TABLE_PORT / OBGL_LOCAL_RING_PORT"
+sys.exit(0 if s.connect_ex(('127.0.0.1', $p)) != 0 else 1)" || die "port $p is already in use; set OBGL_LOCAL_PORT / OBGL_LOCAL_RING_PORT"
 done
 
 # --- bot data (verified against the manifest every run) --------------------
@@ -71,23 +74,15 @@ if [ ! -e "$TREE/.built" ]; then
   command -v go >/dev/null || die "no go on PATH"
   python3 "$HERE/image.py" --context "$CTX" --out "$TREE/fs" --venvs "$ROOT/venvs" \
       --build-arg "OBGL_GIT_SHA=$SHA"
-  # The one edit to entrypoint.sh: its table address is hard-coded to the
-  # port the box's other table already holds. Must match exactly once.
+  # The one edit to entrypoint.sh: the ring table's address, hard-coded to
+  # the image's port, moves to RING_PORT. Must match exactly once.
   EP=$(ls "$TREE"/fs/*/app/entrypoint.sh)
-  [ "$(grep -c '^TABLE_ADDR=127.0.0.1:9790$' "$EP")" = 1 ] || die "entrypoint.sh no longer has the TABLE_ADDR line run.sh patches"
-  sed -i "s|^TABLE_ADDR=127.0.0.1:9790\$|TABLE_ADDR=127.0.0.1:$TABLE_PORT|" "$EP"
-  # Likewise the ring table's address (a sha without the ring table has none).
   if grep -q '^  RING_ADDR=' "$EP"; then
     [ "$(grep -c '^  RING_ADDR=127.0.0.1:9791$' "$EP")" = 1 ] || die "entrypoint.sh no longer has the RING_ADDR line run.sh patches"
     sed -i "s|^  RING_ADDR=127.0.0.1:9791\$|  RING_ADDR=127.0.0.1:$RING_PORT|" "$EP"
   fi
   touch "$TREE/.built"
 fi
-# A bare `cmp` is enough: served.json is a copy of this sha's example when staged
-# from the same sha; a different example is worth a loud line, not a failure.
-cmp -s "$DATA/served.json" "$TREE/context/deploy/cloudrun/served.example.json" \
-  || echo "run.sh: WARNING: $SHA's served.example.json differs from the staged served.json" >&2
-
 # --- run: the image's ENV, then the entrypoint, with the local overrides ---------
 # shellcheck disable=SC1091
 . "$TREE/fs/image.env"
@@ -118,14 +113,14 @@ esac
 # image's botcheck at its path on this box. (A sha from before them ignores both.)
 export OBGL_BOT_STORE=local:$STATE/bots OBGL_BOTCHECK=$IMAGE_WORKDIR/arena/bin/botcheck
 # The image only has OBGL_GIT_SHA if its Dockerfile has the ARG (the /version commit).
-echo "run.sh: $SHA on 127.0.0.1:$PORT (table 127.0.0.1:$TABLE_PORT, ring 127.0.0.1:$RING_PORT if OBGL_RING=1: $OBGL_RING, state $STATE)"
+echo "run.sh: $SHA on 127.0.0.1:$PORT (ring 127.0.0.1:$RING_PORT if OBGL_RING=1: $OBGL_RING, state $STATE)"
 cd "$IMAGE_WORKDIR"
-set -m   # the entrypoint execs python and leaves its table child behind: own group, killed as one
+set -m   # the entrypoint execs python and leaves its ring table child behind: own group, killed as one
 "${IMAGE_ENTRYPOINT[@]}" &
 CHILD=$!
 trap 'kill -TERM -- -$CHILD 2>/dev/null || true' TERM INT
 rc=0
 wait "$CHILD" || rc=$?
-# the MCP server is gone; take the table with it
+# the MCP server is gone; take the ring table with it
 kill -TERM -- -$CHILD 2>/dev/null || true
 exit $rc

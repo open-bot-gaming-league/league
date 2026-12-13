@@ -12,9 +12,10 @@
 # data a Cloud Build upload for this Dockerfile needs. So this file
 # exists to mirror the other .gitignore patterns by hand, MINUS
 # deploy/cloudrun/data/'s exclusion, rather than let an
-# auto-generated .gcloudignore silently drop ~850 MB of bot data from
-# the build context (the Dockerfile's COPY would then ship an empty
-# directory, with no error at build time).
+# auto-generated .gcloudignore silently drop the six-seat bots' data
+# (about 180 MB) from the build context (the image build would then
+# fail at its ring-data.sha256 check). Everything staged there is
+# uploaded, including files the Dockerfile does not copy.
 #
 # Check with `gcloud meta list-files-for-upload` that the staged
 # deploy/cloudrun/data/ files are in the upload (CLOUDRUN.md, "Bot data").
