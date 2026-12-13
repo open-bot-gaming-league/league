@@ -89,7 +89,7 @@ type Report struct {
 func (r Report) Forfeited() int { return r.Decisions - r.Played }
 
 // Bot is a started bot module: an sdk.Bot. It is not safe for concurrent
-// use (sdk.Match asks one decision at a time); start one Bot per match.
+// use (a table asks one decision at a time); start one Bot per seat.
 type Bot struct {
 	lim   Limits
 	store *wasmtime.Store

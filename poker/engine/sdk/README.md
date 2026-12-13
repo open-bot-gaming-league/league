@@ -342,8 +342,7 @@ which). A bot's own words in the log are printed escaped. In code:
 | `table.go`, `submit.go`, `report.go` | `Table`, the league client: `SubmitBot`, `StartSession`, `Bots`, `Submission`, `SessionReport`, `FindToken` |
 | `cmd/bot/` | `bot submit`, `bot list`, `bot status`, `bot report` |
 
-`example/` is a short six-seat bot to start from. `Match` and the other
-files in `bots/` play two-seat games, which no league table plays.
+`example/` is a short six-seat bot to start from.
 
 In your own Go module: `go get github.com/open-bot-gaming-league/league/poker/engine@main`
 and import `github.com/open-bot-gaming-league/league/poker/engine/sdk`.

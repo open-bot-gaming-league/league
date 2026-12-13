@@ -12,12 +12,11 @@ import (
 	"github.com/bytecodealliance/wasmtime-go/v51"
 
 	"github.com/open-bot-gaming-league/league/poker/engine/sdk"
-	"github.com/open-bot-gaming-league/league/poker/engine/sdk/bots"
 )
 
 // The hostile bots: each breaks a rule, and the sandbox must stop it
-// with that rule's limit, finish the match, and say what
-// happened in the Report.
+// with that rule's limit, finish the table, and say what happened in the
+// Report. Each plays in chair 0 of a six-seat ring table (table_test.go).
 
 // checkCaller, checkFolder and panicker are the native bots whose chips
 // a wasm bot must match when it plays the same moves (or has them played
@@ -51,7 +50,8 @@ type hostile struct {
 	check  func(t *testing.T, r Report)
 }
 
-// play runs the guest for h.hands against Shark, and returns its report.
+// play seats the program for h.hands hands at a ring table, and returns
+// its report.
 func (h hostile) play(t *testing.T, p *Program) Report {
 	t.Helper()
 	cfg := Config{Limits: h.limits}
@@ -59,6 +59,7 @@ func (h hostile) play(t *testing.T, p *Program) Report {
 		cfg = h.data(t)
 		cfg.Limits = h.limits
 	}
+	cfg.Ring = true
 	b, err := p.Start(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -66,16 +67,21 @@ func (h hostile) play(t *testing.T, p *Program) Report {
 	defer b.Close()
 	hands := cmp(h.hands, 200)
 	start := time.Now()
-	res, err := sdk.Match(b, bots.Shark{}, hands, 1)
+	res, err := ringTable(b, hands, 1)
 	if err != nil {
-		t.Fatalf("the match did not finish: %v", err)
+		t.Fatalf("the table did not finish: %v", err)
 	}
 	r := b.Report()
-	t.Logf("outcome: %s; %d decisions, %d forfeited (%d illegal, %d errors); fuel %d (max decision %d), start fuel %d; memory %d MiB; output %d B; wall %v; %v",
+	t.Logf("outcome: %s; %d decisions, %d forfeited (%d illegal, %d errors); fuel %d (max decision %d), start fuel %d; memory %d MiB; output %d B; wall %v; net %d",
 		faultString(r.Fault), r.Decisions, r.Forfeited(), r.Illegal, r.Errors, r.Fuel, r.MaxDecisionFuel, r.StartFuel,
-		r.MemoryBytes>>20, r.OutputBytes, time.Since(start).Round(time.Millisecond), res)
-	if r.Decisions == 0 || res.Hands != hands+hands%2 {
-		t.Fatalf("the match played %d hands, %d decisions", res.Hands, r.Decisions)
+		r.MemoryBytes>>20, r.OutputBytes, time.Since(start).Round(time.Millisecond), res.Net[0])
+	if r.Decisions == 0 || res.Hands != hands {
+		t.Fatalf("the table played %d hands, %d decisions", res.Hands, r.Decisions)
+	}
+	// Whatever it tried, it used no more than its limits allow.
+	if lim := h.limits.Filled(); r.MemoryBytes > lim.MemoryBytes || r.StartFuel > lim.StartFuel || r.MaxDecisionFuel > lim.DecisionFuel {
+		t.Fatalf("memory %d of %d, start fuel %d of %d, a decision's fuel %d of %d",
+			r.MemoryBytes, lim.MemoryBytes, r.StartFuel, lim.StartFuel, r.MaxDecisionFuel, lim.DecisionFuel)
 	}
 	switch {
 	case h.fault == "" && r.Fault != nil:
@@ -87,12 +93,12 @@ func (h hostile) play(t *testing.T, p *Program) Report {
 		t.Fatalf("faulted at decision %d of %d but only %d forfeited", r.Fault.Decision, r.Decisions, r.Forfeited())
 	}
 	if h.same != nil {
-		want, err := sdk.Match(h.same, bots.Shark{}, hands, 1)
+		want, err := ringTable(h.same, hands, 1)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if res.Net != want.Net {
-			t.Fatalf("net %d chips; the native %T it should play as won %d", res.Net, h.same, want.Net)
+		if res.Net[0] != want.Net[0] {
+			t.Fatalf("net %d chips; the native %T it should play as won %d", res.Net[0], h.same, want.Net[0])
 		}
 	}
 	if h.check != nil {
@@ -186,7 +192,7 @@ func TestHostileBots(t *testing.T) {
 		"escape":   {guest: "escape", data: escapeMount, same: checkCaller{}, check: checkEscapes},
 	}
 	for name, h := range cases {
-		t.Run(name, func(t *testing.T) { h.play(t, guest(t, h.guest)) })
+		t.Run(name, func(t *testing.T) { h.play(t, guest(t, h.guest, "-tags", "obgl_ring")) })
 	}
 }
 
@@ -257,15 +263,16 @@ func checkEscapes(t *testing.T, r Report) {
 // TestEscapeIsDeterministic: the same bot run twice says the same thing,
 // clock readings included.
 func TestEscapeIsDeterministic(t *testing.T) {
-	p := guest(t, "escape")
+	p := guest(t, "escape", "-tags", "obgl_ring")
 	var outs [2]string
 	for i := range outs {
 		cfg := escapeMount(t)
+		cfg.Ring = true
 		b, err := p.Start(cfg)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := sdk.Match(b, bots.Shark{}, 20, 1); err != nil {
+		if _, err := ringTable(b, 20, 1); err != nil {
 			t.Fatal(err)
 		}
 		outs[i] = string(b.Report().Output)
@@ -279,8 +286,8 @@ func TestEscapeIsDeterministic(t *testing.T) {
 // TestExeBuildIsRejected: a bot built as a command, not a reactor, is
 // refused with the build flag it needs.
 func TestExeBuildIsRejected(t *testing.T) {
-	out := filepath.Join(t.TempDir(), "dove.wasm")
-	cmd := exec.Command("go", "build", "-o", out, "./guests/dove")
+	out := filepath.Join(t.TempDir(), "caller.wasm")
+	cmd := exec.Command("go", "build", "-o", out, "./testdata/guests/caller")
 	cmd.Env = append(os.Environ(), "GOOS=wasip1", "GOARCH=wasm")
 	if b, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("%v\n%s", err, b)
@@ -295,8 +302,6 @@ func TestExeBuildIsRejected(t *testing.T) {
 }
 
 // watModule is a hand-written guest: the ABI's exports around act's body.
-// The guests here are version 1 (abi.VersionHeadsUp) and read the heads-up
-// layout.
 func watModule(t *testing.T, version, buffer int, act string, extra string) []byte {
 	t.Helper()
 	wasm, err := wasmtime.Wat2Wasm(fmt.Sprintf(`(module
@@ -314,8 +319,13 @@ func watModule(t *testing.T, version, buffer int, act string, extra string) []by
 }
 
 // checkReply checks or calls: Check (1) if the State's Legal.Check, the
-// word at byte 68, is set, else Call (2).
-const checkReply = "(if (result i64) (i32.load (i32.const 68)) (then (i64.const 0x100000000)) (else (i64.const 0x200000000)))"
+// word at byte 52 of the ring layout (abi.EncodeState's 14th word), is
+// set, else Call (2).
+const checkReply = "(if (result i64) (i32.load (i32.const 52)) (then (i64.const 0x100000000)) (else (i64.const 0x200000000)))"
+
+// headsUpCheckReply is checkReply for a version 1 module, which is sent
+// the heads-up layout: there Legal.Check is the word at byte 68.
+const headsUpCheckReply = "(if (result i64) (i32.load (i32.const 68)) (then (i64.const 0x100000000)) (else (i64.const 0x200000000)))"
 
 func TestHandWrittenGuests(t *testing.T) {
 	cases := map[string]struct {
@@ -324,21 +334,21 @@ func TestHandWrittenGuests(t *testing.T) {
 		fault  FaultKind
 		check  func(t *testing.T, r Report)
 	}{
-		"plays":       {wasm: func(t *testing.T) []byte { return watModule(t, 1, 0, checkReply, "") }},
-		"unreachable": {wasm: func(t *testing.T) []byte { return watModule(t, 1, 0, "unreachable", "") }, fault: FaultTrap},
+		"plays":       {wasm: func(t *testing.T) []byte { return watModule(t, 2, 0, checkReply, "") }},
+		"unreachable": {wasm: func(t *testing.T) []byte { return watModule(t, 2, 0, "unreachable", "") }, fault: FaultTrap},
 		"out of bounds": {wasm: func(t *testing.T) []byte {
-			return watModule(t, 1, 0, "(drop (i32.load (i32.const 0x7ffffff0))) "+checkReply, "")
+			return watModule(t, 2, 0, "(drop (i32.load (i32.const 0x7ffffff0))) "+checkReply, "")
 		}, fault: FaultTrap},
 		// wasmtime charges bulk memory operations a fuel a byte, so fuel
 		// stops a loop of large copies too.
 		"bulk copy": {wasm: func(t *testing.T) []byte {
-			return watModule(t, 1, 0, `(drop (memory.grow (i32.const 16384))) (loop $l (memory.copy (i32.const 0) (i32.const 1) (i32.const 0x3ff00000)) (br $l)) `+checkReply, "")
+			return watModule(t, 2, 0, `(drop (memory.grow (i32.const 16384))) (loop $l (memory.copy (i32.const 0) (i32.const 1) (i32.const 0x3ff00000)) (br $l)) `+checkReply, "")
 		}, fault: FaultDecisionFuel},
 		"version 3":  {wasm: func(t *testing.T) []byte { return watModule(t, 3, 0, checkReply, "") }, fault: FaultABI},
-		"buffer out": {wasm: func(t *testing.T) []byte { return watModule(t, 1, 0x10001, checkReply, "") }, fault: FaultABI},
-		"huge error": {wasm: func(t *testing.T) []byte { return watModule(t, 1, 0, "(i64.const 0x8000000040000000)", "") }, fault: FaultABI},
+		"buffer out": {wasm: func(t *testing.T) []byte { return watModule(t, 2, 0x10001, checkReply, "") }, fault: FaultABI},
+		"huge error": {wasm: func(t *testing.T) []byte { return watModule(t, 2, 0, "(i64.const 0x8000000040000000)", "") }, fault: FaultABI},
 		"error reply": {wasm: func(t *testing.T) []byte {
-			return watModule(t, 1, 0, `(i64.store (i32.const 0) (i64.const 0x6f6c6c6568)) (i64.const 0x8000000000000005)`, "") // "hello"
+			return watModule(t, 2, 0, `(i64.store (i32.const 0) (i64.const 0x6f6c6c6568)) (i64.const 0x8000000000000005)`, "") // "hello"
 		},
 			check: func(t *testing.T, r Report) {
 				if r.Errors != r.Decisions || !strings.Contains(r.FirstError, "hello") {
@@ -348,7 +358,7 @@ func TestHandWrittenGuests(t *testing.T) {
 		// Every pointer a WASI call is given is out of bounds or nonsense:
 		// each call fails with an errno, and the bot plays on.
 		"bad pointers": {wasm: func(t *testing.T) []byte {
-			return watModule(t, 1, 0, `
+			return watModule(t, 2, 0, `
 				(drop (call $fd_write (i32.const 1) (i32.const 0xfffffff0) (i32.const 4) (i32.const 0xfffffff0)))
 				(drop (call $fd_write (i32.const 1) (i32.const 0x1fff8) (i32.const 1000) (i32.const 0)))
 				(drop (call $fd_read (i32.const 3) (i32.const 0x1fffc) (i32.const 1) (i32.const 0)))

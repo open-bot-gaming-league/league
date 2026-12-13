@@ -1,5 +1,5 @@
 // Command cfr6eval plays a cfr-6 blueprint natively at six seats against
-// five copies of a starter bot (or of itself), stacks reset every hand,
+// five copies of Random or of itself, stacks reset every hand,
 // and prints its win rate and how it plays: a quick look while training,
 // not the league's measurement.
 package main
@@ -13,17 +13,20 @@ import (
 
 	"github.com/open-bot-gaming-league/league/poker/engine"
 	"github.com/open-bot-gaming-league/league/poker/engine/sdk"
-	"github.com/open-bot-gaming-league/league/poker/engine/sdk/bots"
 	"github.com/open-bot-gaming-league/league/poker/engine/sdk/cfr6"
 )
 
 func main() {
 	bpPath := flag.String("bp", "", "blueprint")
-	opp := flag.String("opp", "dove", "dove, clam, shark, random or self")
+	opp := flag.String("opp", "random", "random or self")
 	hands := flag.Int("hands", 20000, "hands")
 	depth := flag.Int("bb", 200, "stacks in big blinds, reset every hand")
 	seed := flag.Uint64("seed", 1, "seed")
 	flag.Parse()
+	if *opp != "random" && *opp != "self" {
+		fmt.Fprintf(os.Stderr, "-opp %q: random or self\n", *opp)
+		os.Exit(2)
+	}
 	data, err := os.ReadFile(*bpPath)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -36,13 +39,10 @@ func main() {
 	}
 	hero := cfr6.NewBot(bp)
 	other := func() sdk.Bot {
-		switch *opp {
-		case "self":
+		if *opp == "self" {
 			return cfr6.NewBot(bp)
-		case "random":
-			return sdk.Random{}
 		}
-		return bots.ByName[*opp]()
+		return sdk.Random{}
 	}
 	seats := make([]sdk.Bot, 6)
 	r := rand.New(rand.NewPCG(*seed, 99))

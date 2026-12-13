@@ -7,7 +7,6 @@ import (
 	"github.com/bytecodealliance/wasmtime-go/v51"
 
 	"github.com/open-bot-gaming-league/league/poker/engine/sdk"
-	"github.com/open-bot-gaming-league/league/poker/engine/sdk/bots"
 	"github.com/open-bot-gaming-league/league/poker/engine/sdk/wasmbot/abi"
 )
 
@@ -44,7 +43,7 @@ func TestHeadsUpModule(t *testing.T) {
 }
 
 // A default build, heads-up, sees Button and Seats as a native bot at a
-// heads-up match does: the seats guest replies with an error where they
+// two-seat table does: the seats guest replies with an error where they
 // disagree with the rest of the State.
 func TestHeadsUpGuestSeesSeats(t *testing.T) {
 	b, err := guest(t, "seats").Start(Config{})
@@ -52,7 +51,9 @@ func TestHeadsUpGuestSeesSeats(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer b.Close()
-	sdk.Match(b, bots.Dove{}, 200, 1)
+	if _, err := playTable([]sdk.Bot{b, raiser{}}, 200, 1); err != nil {
+		t.Fatal(err)
+	}
 	if r := b.Report(); r.Fault != nil || r.Decisions == 0 || r.Played != r.Decisions {
 		t.Fatalf("%d of %d decisions played, first error %q, fault %v", r.Played, r.Decisions, r.FirstError, r.Fault)
 	}
@@ -63,7 +64,7 @@ func TestHeadsUpGuestSeesSeats(t *testing.T) {
 // buffer: a module whose obgl_start traps (a bot that needs data it is not
 // given) passes, where Start faults it.
 func TestCheckABI(t *testing.T) {
-	p, err := Compile(watModule(t, 1, 0, checkReply, ""))
+	p, err := Compile(watModule(t, 1, 0, headsUpCheckReply, ""))
 	if err != nil {
 		t.Fatal(err)
 	}

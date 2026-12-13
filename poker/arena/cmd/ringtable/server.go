@@ -371,7 +371,7 @@ func shuffle(seed uint64, n int) []int {
 }
 
 // seat seats a fresh bot of e's under a name not yet used at the table:
-// the second Dove is "Dove 2".
+// the second Bass is "Bass 2".
 func (tb *table) seat(i int) (*player, error) {
 	e := &tb.pool[i]
 	b, err := e.Seat()

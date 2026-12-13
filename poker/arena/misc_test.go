@@ -7,39 +7,59 @@ import (
 	"testing/fstest"
 
 	"github.com/open-bot-gaming-league/league/poker/engine/sdk"
-	"github.com/open-bot-gaming-league/league/poker/engine/sdk/bots"
 )
 
-// TestConcurrentMatches: one Program serves bots in several matches at
-// once, and each match, chips and every metered figure, is the same as
+// TestConcurrentTables: one Program serves bots at several tables at
+// once, and each table, chips and every metered figure, is the same as
 // when it plays alone: fuel, bytes read and memory are deterministic.
-func TestConcurrentMatches(t *testing.T) {
-	dove, clam := guest(t, "dove"), guest(t, "clam")
+func TestConcurrentTables(t *testing.T) {
+	caller, raiserProg := guest(t, "caller", "-tags", "obgl_ring"), guest(t, "raiser", "-tags", "obgl_ring")
 	type outcome struct {
-		net                           int
+		net                           [6]int
 		fuel, maxFuel, startFuel, mem uint64
 	}
 	play := func() (outcome, error) {
-		a, err := dove.Start(Config{})
-		if err != nil {
-			return outcome{}, err
+		var o outcome
+		var bs []*Bot
+		defer func() {
+			for _, b := range bs {
+				b.Close()
+			}
+		}()
+		seats := make([]sdk.Bot, 6)
+		for i := range seats {
+			p := caller
+			if i%2 == 1 {
+				p = raiserProg
+			}
+			b, err := p.Start(Config{Ring: true})
+			if err != nil {
+				return o, err
+			}
+			bs, seats[i] = append(bs, b), b
 		}
-		defer a.Close()
-		b, err := clam.Start(Config{})
+		res, err := playTable(seats, 100, 7)
 		if err != nil {
-			return outcome{}, err
+			return o, err
 		}
-		defer b.Close()
-		res, err := sdk.Match(a, b, 100, 7)
-		ra, rb := a.Report(), b.Report()
-		return outcome{res.Net, ra.Fuel + rb.Fuel, ra.MaxDecisionFuel, ra.StartFuel + rb.StartFuel, ra.MemoryBytes + rb.MemoryBytes}, err
+		copy(o.net[:], res.Net)
+		for _, b := range bs {
+			r := b.Report()
+			o.fuel, o.startFuel, o.mem = o.fuel+r.Fuel, o.startFuel+r.StartFuel, o.mem+r.MemoryBytes
+			o.maxFuel = max(o.maxFuel, r.MaxDecisionFuel)
+		}
+		return o, nil
 	}
 	alone, err := play()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if native, err := sdk.Match(bots.Dove{}, bots.Clam{}, 100, 7); err != nil || native.Net != alone.net {
-		t.Fatalf("net %d, native %d (%v)", alone.net, native.Net, err)
+	native, err := playTable([]sdk.Bot{checkCaller{}, raiser{}, checkCaller{}, raiser{}, checkCaller{}, raiser{}}, 100, 7)
+	if err != nil || [6]int(native.Net) != alone.net {
+		t.Fatalf("nets %v, native %v (%v)", alone.net, native.Net, err)
+	}
+	if alone.net == [6]int{} {
+		t.Fatal("no chips changed hands")
 	}
 	var wg sync.WaitGroup
 	for range 6 {

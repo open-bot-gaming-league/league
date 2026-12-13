@@ -23,8 +23,7 @@
 // refuses.
 //
 // The same package still builds and runs natively (Register only records
-// the constructor there), so a bot's tests and its local Matches need no
-// change.
+// the constructor there), so a bot's own tests need no change.
 //
 // What the bot sees when it runs in the league:
 //   - Its data, if it was submitted with any, as read-only files under
@@ -32,7 +31,7 @@
 //     what a decision needs when it needs it (File.ReadAt) rather than
 //     copying a large file into memory: every read costs fuel, but memory
 //     is capped.
-//   - State.Rand: the match's own, drawn through the host, so a wasm bot
+//   - State.Rand: its seat's, drawn through the host, so a wasm bot
 //     plays the same hands the same way as the native one. Draw from it
 //     only inside Act.
 //   - Nothing else: no network, no writes, no environment. The clock is
@@ -46,7 +45,7 @@
 // decision, under a fuel and time limit. A panic in Act forfeits that
 // decision (the league checks or folds for the bot) and the bot plays on;
 // a crash that cannot be recovered (out of memory, a fatal runtime error,
-// running out of fuel or time) ends the bot's match: it checks or folds
+// running out of fuel or time) ends the bot's play: it checks or folds
 // from then on. The arena package has the limits and the exact rules.
 package wasmbot
 

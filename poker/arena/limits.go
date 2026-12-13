@@ -30,9 +30,8 @@ type Limits struct {
 }
 
 // DefaultLimits are the league's Lightweight class: 2 GiB of memory, and
-// fuel enough for ten times the work of the SDK's Dove bot (about 2 million
-// fuel a decision) on average, with a ceiling of 500 times it for any one
-// decision.
+// fuel enough for 20 million a decision on average, with a ceiling of a
+// billion for any one decision.
 //
 // Fuel is wasmtime's: about one unit per wasm instruction, and one per
 // byte that a bulk memory instruction (memory.copy, memory.fill) moves.

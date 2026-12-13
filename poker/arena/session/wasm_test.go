@@ -1,6 +1,7 @@
 package session
 
 import (
+	"os"
 	"sync"
 	"testing"
 
@@ -10,8 +11,8 @@ import (
 	"github.com/open-bot-gaming-league/league/poker/engine/sdk"
 )
 
-// programs are the wasm bots the tests seat, each built once: the sample
-// bots from ../guests, the hostile ones from ../testdata/guests, and
+// programs are the wasm bots the tests seat, each built once: the house
+// bots from ../guests, the test guests from ../testdata/guests, and
 // hand-written ones from WebAssembly text.
 var programs = struct {
 	sync.Mutex
@@ -30,9 +31,9 @@ func program(t *testing.T, name string) *arena.Program {
 	if wat, ok := wats[name]; ok {
 		wasm, err = wasmtime.Wat2Wasm(wat)
 	} else {
-		dir := "../guests/" + name
-		if name == "fuelburn" || name == "recurse" || name == "seats" || name == "steady" || name == "membomb" {
-			dir = "../testdata/guests/" + name
+		dir := "../testdata/guests/" + name
+		if _, err := os.Stat("../guests/" + name); err == nil {
+			dir = "../guests/" + name
 		}
 		wasm, err = Build(dir)
 	}
@@ -78,16 +79,17 @@ func seats(t *testing.T, names ...string) []sdk.Bot {
 	return bs
 }
 
-// pool replaces defenders with fresh Doves.
+// pool replaces defenders with fresh callers.
 func pool(t *testing.T) func(int) (sdk.Bot, error) {
-	return func(int) (sdk.Bot, error) { return seats(t, "dove")[0], nil }
+	return func(int) (sdk.Bot, error) { return seats(t, "caller")[0], nil }
 }
 
-// The sample bots, rebuilt for ABI version 2, play a full table: every
-// decision their own legal move, and nobody stands up. The seats guest
-// checks every State's Button and Seats against the rest of it.
+// Ring guests play a full table: every decision their own legal move, and
+// nobody stands up. The raisers bet, so hands go past a check-down; the
+// seats guest checks every State's Button and Seats against the rest of
+// it.
 func TestWasmTable(t *testing.T) {
-	ps := seats(t, "dove", "clam", "shark", "dove", "clam", "seats")
+	ps := seats(t, "caller", "raiser", "caller", "raiser", "caller", "seats")
 	res, err := Play(Config{Seed: 11, Players: ps, HandCap: 60})
 	if err != nil {
 		t.Fatal(err)
@@ -107,7 +109,7 @@ func TestWasmTable(t *testing.T) {
 // Defenders that run out of fuel, trap, or break the ABI in a reply stand
 // up after the hand they broke in, and a fresh defender takes each chair.
 func TestWasmDefendersStandUp(t *testing.T) {
-	ps := seats(t, "dove", "fuelburn", "recurse", "badreply", "clam", "shark")
+	ps := seats(t, "caller", "fuelburn", "recurse", "badreply", "raiser", "caller")
 	res, err := Play(Config{Seed: 11, Players: ps, Replace: pool(t), HandCap: 60})
 	if err != nil {
 		t.Fatal(err)
@@ -134,7 +136,7 @@ func TestWasmDefendersStandUp(t *testing.T) {
 
 // A challenger that traps ends the table after that hand.
 func TestWasmChallengerFault(t *testing.T) {
-	ps := seats(t, "dove", "clam", "shark", "recurse", "clam", "shark")
+	ps := seats(t, "caller", "raiser", "caller", "recurse", "raiser", "caller")
 	res, err := Play(Config{Seed: 11, Players: ps, Challenger: 3, Replace: pool(t), HandCap: 60})
 	if err != nil {
 		t.Fatal(err)
@@ -149,7 +151,7 @@ func TestWasmChallengerFault(t *testing.T) {
 // A heads-up module fails to load at a ring: as a defender it is replaced
 // before the first hand, and as the challenger the table never starts.
 func TestWasmHeadsUpModuleRefused(t *testing.T) {
-	ps := seats(t, "dove", "clam", "headsup", "dove", "clam", "shark")
+	ps := seats(t, "caller", "raiser", "headsup", "caller", "raiser", "caller")
 	res, err := Play(Config{Seed: 11, Players: ps, Replace: pool(t), HandCap: 5})
 	if err != nil {
 		t.Fatal(err)
@@ -157,7 +159,7 @@ func TestWasmHeadsUpModuleRefused(t *testing.T) {
 	if e := res.Entries[2]; e.Fault == nil || e.Fault.Kind != arena.FaultABI || e.Fault.Decision != 0 || e.To != 0 || len(res.Entries) != 7 {
 		t.Fatalf("the heads-up defender: %+v; %d entries", e, len(res.Entries))
 	}
-	ps = seats(t, "headsup", "clam", "dove", "dove", "clam", "shark")
+	ps = seats(t, "headsup", "raiser", "caller", "caller", "raiser", "caller")
 	res, err = Play(Config{Seed: 11, Players: ps, HandCap: 5})
 	if err != nil {
 		t.Fatal(err)
@@ -169,7 +171,7 @@ func TestWasmHeadsUpModuleRefused(t *testing.T) {
 
 // A Go bot built the default way is a heads-up module: a ring refuses it.
 func TestDefaultBuildIsHeadsUp(t *testing.T) {
-	wasm, err := arena.Build("../guests/dove")
+	wasm, err := arena.Build("../testdata/guests/caller")
 	if err != nil {
 		t.Fatal(err)
 	}

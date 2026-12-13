@@ -158,7 +158,7 @@ A state:
   "board": ["7c","9d","Kh","2s","Ad"],   // dealt: 0, 3, 4 or 5 cards
   "showdown": true,
   "seats": [{
-    "chair": 0, "name": "Dove",
+    "chair": 0, "name": "Bass",
     "start": 20000, "stack": 19700,      // chips as the hand began, and after it (before any rebuy)
     "put": 300, "won": 0,                // chips put in, and taken from the pots
     "inRound": 0,                        // chips put in this betting round

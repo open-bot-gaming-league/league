@@ -7,30 +7,27 @@ import (
 	"testing"
 
 	"github.com/bytecodealliance/wasmtime-go/v51"
-
-	"github.com/open-bot-gaming-league/league/poker/engine/sdk"
-	"github.com/open-bot-gaming-league/league/poker/engine/sdk/bots"
 )
 
-// net is what a program's bot wins from Shark over a short match.
+// net is what a program's bot wins in chair 0 of a short ring table.
 func net(t *testing.T, p *Program) int {
 	t.Helper()
-	b, err := p.Start(Config{})
+	b, err := p.Start(Config{Ring: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer b.Close()
-	res, err := sdk.Match(b, bots.Shark{}, 50, 1)
+	res, err := ringTable(b, 50, 1)
 	if err != nil || b.Fault() != nil {
 		t.Fatalf("%v %v", err, b.Fault())
 	}
-	return res.Net
+	return res.Net[0]
 }
 
 // A module's native artifact loads without compiling and plays as the
 // compiled module does.
 func TestNativeArtifactLoads(t *testing.T) {
-	wasm := buildGuest(t, "shark")
+	wasm := buildGuest(t, "raiser", "-tags", "obgl_ring")
 	native, err := Precompile(wasm)
 	if err != nil {
 		t.Fatal(err)
@@ -42,7 +39,7 @@ func TestNativeArtifactLoads(t *testing.T) {
 	if p.SHA256() != sum(wasm) {
 		t.Fatalf("sha %s", p.SHA256())
 	}
-	if got, want := net(t, p), net(t, guest(t, "shark")); got != want {
+	if got, want := net(t, p), net(t, guest(t, "raiser", "-tags", "obgl_ring")); got != want {
 		t.Fatalf("the precompiled module won %d, the compiled one %d", got, want)
 	}
 	// No artifact: compiled, and nothing is stale.
@@ -55,12 +52,12 @@ func TestNativeArtifactLoads(t *testing.T) {
 // with the machine code its header names, is not loaded: the module is
 // compiled, and why is said.
 func TestNativeArtifactRefused(t *testing.T) {
-	wasm := buildGuest(t, "shark")
+	wasm := buildGuest(t, "raiser", "-tags", "obgl_ring")
 	native, err := Precompile(wasm)
 	if err != nil {
 		t.Fatal(err)
 	}
-	other, err := Precompile(buildGuest(t, "dove"))
+	other, err := Precompile(buildGuest(t, "caller", "-tags", "obgl_ring"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +111,7 @@ func TestNativeArtifactRefused(t *testing.T) {
 			if stale == nil || !strings.Contains(stale.Error(), c.why) {
 				t.Fatalf("stale %v, want %q", stale, c.why)
 			}
-			if net(t, p) != net(t, guest(t, "shark")) {
+			if net(t, p) != net(t, guest(t, "raiser", "-tags", "obgl_ring")) {
 				t.Fatal("the compiled fallback plays differently")
 			}
 		})

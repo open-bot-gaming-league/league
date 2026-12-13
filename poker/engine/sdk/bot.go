@@ -7,8 +7,7 @@
 // can see and returns a move. Built as a WebAssembly module (wasmbot,
 // with the obgl_ring tag), it plays the league's sessions and its
 // six-seat table; RingState and PlayRing are a six-seat hand as a bot
-// sees it and plays it. Match, Matrix and the starter bots in bots play
-// two-seat games, which the league no longer plays.
+// sees it and plays it.
 //
 // The rules are not restated here: every move goes through the engine's
 // RingHand, the code the league's tables run. State.Legal is the
@@ -82,9 +81,8 @@ type State struct {
 	History []Event // this hand's moves so far, oldest first (posting the blinds is not a move)
 
 	BigBlind int // chips in one big blind
-	// Rand is this seat's random source, seeded by the match or the
-	// table run: draw from it, not from a global, and a seed replays
-	// the same game.
+	// Rand is this seat's random source, seeded by the table: draw
+	// from it, not from a global, and a seed replays the same game.
 	Rand *rand.Rand
 }
 

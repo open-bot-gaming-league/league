@@ -8,7 +8,7 @@
 // report: fuel, memory and any fault. A defender that faults stands up and
 // a fresh draw from the same six takes its chair.
 //
-//	go run ./session/cmd/table -hands 200 -q -wasm guests/dove,guests/clam,guests/shark,guests/dove,guests/clam,guests/shark
+//	go run ./session/cmd/table -hands 200 -q -wasm testdata/guests/caller,testdata/guests/raiser,testdata/guests/caller,testdata/guests/raiser,testdata/guests/caller,testdata/guests/raiser
 package main
 
 import (

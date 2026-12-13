@@ -74,8 +74,8 @@ func (s State) Made() Category {
 // deals drawn from s.Rand (a few hundred is plenty for a decision), so it
 // is an estimate, and the same seed gives the same answer. samples must
 // be at least 1: a zero or negative count is a mistake in the bot, and
-// panics with a message saying so (a match reports it as the bot's
-// error) rather than answer with a number that means nothing.
+// panics with a message saying so (in the league, a panic forfeits the
+// decision) rather than answer with a number that means nothing.
 func (s State) Equity(samples int) float64 {
 	if samples < 1 {
 		panic(fmt.Sprintf("sdk: Equity needs at least 1 sample, not %d (a few hundred is plenty)", samples))
