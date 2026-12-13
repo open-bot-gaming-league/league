@@ -289,12 +289,23 @@ takes it off before anything goes on to a page or an agent. Without
   table the change started from. A caller that keeps a table writes a
   snapshot only over the one whose `seq` is its `from` (compare and set),
   so a copy of the table that fell behind can't overwrite a newer one.
+- `copy` names this server's copy of the table, made new when the table
+  opened or was restored here, and `base` is the `seq` it began at (0 for
+  a new table). Two servers can each hold a copy of one table (a restore
+  on another server while the first still holds its own), and `from`
+  alone can't tell them apart once the one behind has made changes of its
+  own. So a caller that keeps a table keeps a snapshot of the copy it kept
+  whose `seq` is past the kept one, or one of another copy only when
+  `from`, `base` and the kept `seq` are equal (a copy made from exactly the
+  table it kept, at its first change); it refuses any other.
 - `session` is the table's cards, numbers and each chair's random source
   (session.Snapshot), and the hand in progress as its opening stacks and
   the moves played in it; `deck` is the version of the deal it was dealt
   under. The rest is who holds each chair, who is queued for one, the seat
-  codes, and every name taken, by name: a bot from the pool by its pool
-  name, a coach's version as `version` without its `files`.
+  codes, and the names in use (the owner's two and every seated, queued
+  or AI's name; a name no one holds any more is free again), by name: a
+  bot from the pool by its pool name, a coach's version as `version`
+  without its `files`.
 
 `POST api/restore {snapshot, versions}` opens the table again, with its id,
 its owner and its seat codes, and answers the owner's state at once (with no
@@ -316,7 +327,18 @@ show: its state has the seats and their numbers, with no board or moves. A
 table still open on the server is refused (409): its own copy is newer than
 any snapshot. A snapshot that names a bot not in the pool, or whose parts
 don't fit together, is refused (400); one the server has no room for is
-refused busy (503, "Room" above).
+refused busy (503, "Room" above). A restore may be up to 1 MiB (its
+versions' URLs); any other request, 64 KiB.
+
+`POST api/drop {table, copy, owner}` (or `{table, copy, seat}`) lets go
+of this server's copy of the table, the one `copy` names (the snapshot's
+`copy`): for the caller, when a change made to it was not kept (another
+copy moved on first, or the caller refused its snapshot). The next request
+about the table finds none here (404), and the caller restores the table
+it kept. It answers `{dropped}`: false for a table the server doesn't
+have, or not for that owner or seat, or another copy of it, which is no
+error. Without `-snapshots` it
+answers 404.
 
 ## Log
 

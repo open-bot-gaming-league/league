@@ -14,9 +14,9 @@ It reads whole collections (the store keeps `record` as one unindexed JSON
 string, so there is no query): fine at this scale, not a thing to run in a loop.
 It takes the account's versions out of each pool (one record
 every coach's versions share: rewritten, not deleted) before anything is
-deleted. It does not touch the game server's hands file (CLOUDRUN.md, "Session state"),
-nor the account's submitted bots' files, ranked tables' records and
-sessions' hand logs in Cloud Storage: it prints the commands that remove
+deleted. It does not touch the account's submitted bots' files, ranked
+tables' records and sessions' hand logs in Cloud Storage: it prints the
+commands that remove
 those (BOT-STORAGE.md, "Deleting an account"; a
 session's hand logs are under sessions/<id>/ in the hand-log bucket), with
 the buckets' names from --bots-bucket, --records-bucket and --hands-bucket
@@ -38,12 +38,13 @@ from google.cloud import firestore
 def find(db, account):
     """[(collection, document id)] holding `account`'s data."""
     refs = [(c, account) for c in ("oauth_accounts", "oauth_account-tables", "oauth_account-programs", "oauth_account-bots",
-                                   "oauth_account-ranked", "oauth_account-badges", "oauth_account-sessions")
+                                   "oauth_account-ranked", "oauth_account-badges", "oauth_account-sessions",
+                                   "oauth_live-tables")
             if db.collection(c).document(account).get().exists]
     for collection, field in (("table-sessions", "owner"), ("access", "subject"), ("refresh", "subject"), ("codes", "subject"),
                               ("program-tokens", "account"), ("program-usage", "account"), ("bot-submissions", "account"),
                               ("ranked-tables", "account"), ("sessions", "owner"), ("session-secrets", "owner"),
-                              ("feedback", "account")):
+                              ("feedback", "account"), ("live-seats", "account")):
         for doc in db.collection(f"oauth_{collection}").stream():
             record = json.loads(doc.get("record"))
             if record.get(field) != account:

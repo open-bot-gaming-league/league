@@ -163,6 +163,14 @@ func newServer(pool []entrant, hands, maxTables int, idle time.Duration) *server
 		versions: session.Fetcher{Source: newURLSource(maxFile), Now: time.Now, Log: lg}}
 }
 
+// newCopy names a new copy of a table (table.copy): 16 hex digits no
+// other copy will have.
+func newCopy() string {
+	var b [8]byte
+	rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+
 // randomSeed is a seed no one can guess: never 0, which asks for one.
 func randomSeed() uint64 {
 	var b [8]byte
@@ -192,6 +200,8 @@ type table struct {
 	swapped  int          // the bots seated so far where an AI was
 	t        *session.Table
 	seq      int64     // the snapshots the table has emitted (snapshot.go)
+	copy     string    // this server's copy of the table: made new as the table opens or is restored (snapshot.go)
+	copyAt   int64     // the seq the copy began at: 0 for a new table, the snapshot's for one restored
 	players  []*player // every bot that has sat here, to close
 	names    map[string]bool
 	used     atomic.Int64 // when it was last asked about, unix nanoseconds: read without mu
@@ -220,6 +230,7 @@ func (s *server) handler(page fs.FS) http.Handler {
 	m.HandleFunc("POST /api/chair", s.api(s.chair))
 	m.HandleFunc("POST /api/join", s.api(s.join))
 	m.HandleFunc("POST /api/restore", s.api(s.restore))
+	m.HandleFunc("POST /api/drop", s.api(s.dropTable))
 	return m
 }
 
@@ -296,7 +307,12 @@ func (s *server) info(owner string) info {
 // twice it keeps the last, so either would let a second value stand in
 // for the first.
 func body(r *http.Request, v any) error {
-	raw, err := io.ReadAll(http.MaxBytesReader(nil, r.Body, 1<<16))
+	return bodyWithin(r, v, 1<<16)
+}
+
+// bodyWithin is body for a request of at most max bytes.
+func bodyWithin(r *http.Request, v any, max int64) error {
+	raw, err := io.ReadAll(http.MaxBytesReader(nil, r.Body, max))
 	if err != nil {
 		return refuse(http.StatusBadRequest, "bad request body: %v", err)
 	}
@@ -400,7 +416,7 @@ func (s *server) newTable(r *http.Request) (any, error) {
 	var id [8]byte
 	rand.Read(id[:])
 	tb := &table{id: hex.EncodeToString(id[:]), seed: q.Seed, you: -1, names: map[string]bool{}, log: s.log, logged: map[int]bool{},
-		ais: map[int]*ai{}, next: map[int]*player{}, now: s.now, pool: s.pool, unloaded: map[int]bool{}}
+		ais: map[int]*ai{}, next: map[int]*player{}, now: s.now, pool: s.pool, unloaded: map[int]bool{}, copy: newCopy()}
 	if err := s.holdChairs(tb); err != nil {
 		return nil, err
 	}

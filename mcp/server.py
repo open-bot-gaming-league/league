@@ -77,13 +77,14 @@ from oauth import OAuthConfig, register_login_routes  # noqa: E402
 from doc_address import LEAGUE, served  # noqa: E402
 from markdown_lite import render_markdown  # noqa: E402
 from pages import CONNECT_PATH, CONNECT_STEPS, LEGAL_PAGES, SMALL_STYLE, connect_html, legal_links, render  # noqa: E402
-from table_client import TableClient  # noqa: E402
+from table_client import TableClient, id_token_auth  # noqa: E402
 from session_dir import SessionDir  # noqa: E402
 from session_web import SESSIONS_PATH, SessionWeb, register_session_routes  # noqa: E402
 from session_store import from_env as session_store_from_env  # noqa: E402
 from play_web import PlayWeb, register_play_routes  # noqa: E402
 from account_web import BOTS_PATH, AccountWeb, ApiError, register_account_routes  # noqa: E402
 from league_header import LANDING_TABLE, REPLAY_PATH, SITE_PATH  # noqa: E402
+from live_tables import LiveTables, RingVersions  # noqa: E402
 from ring_web import RING_PATH, RingWeb, register_ring_routes  # noqa: E402
 from ring_view import view as ring_view  # noqa: E402
 from bot_web import bots_from_env, register_bot_routes  # noqa: E402
@@ -600,7 +601,9 @@ def build_server(oauth: OAuthConfig | None = None, bots: Bots | None = None,
         register_login_routes(server, provider)
         register_account_routes(server, web)
         if ring_url:
-            ring = RingWeb(web, TableClient(ring_url))
+            audience = os.environ.get("OBGL_RING_AUDIENCE")  # the ring table service's URL, when it is invoked with an ID token
+            ring = RingWeb(web, TableClient(ring_url, auth=id_token_auth(audience) if audience else None),
+                           LiveTables(oauth.store), RingVersions(bots))
             register_ring_routes(server, ring)
             register_play_routes(server, PlayWeb(ring))
             _register_ring_tools(server, ring, _account, f"{oauth.public_url.rstrip('/')}{RING_PATH}/")

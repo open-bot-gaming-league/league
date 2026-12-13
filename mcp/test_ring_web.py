@@ -326,13 +326,18 @@ async def test_a_ring_table_is_its_openers_alone(ring_site):
 
 @pytest.mark.asyncio
 async def test_a_page_names_no_version(ring_site):
-    """A coach's version runs code its caller vouches for: no spelling of
-    version in a page's body reaches the ring table."""
+    """A coach's version runs code its caller vouches for: a page names
+    one of its owner's versions ({name, version}) and the web builds the
+    rest, so a version with anything else is refused (400) before the ring
+    table is asked, and no other spelling of version reaches it."""
     v = {"name": "Mine v1", "module": "0" * 64, "peak": 1, "files": {"module": "https://x.example/m", "native": "https://x.example/n"}}
     async with ring_site.browser(USER_A) as alice:
         t = (await alice.post("/table/ring/api/new", json={"play": True})).json()["table"]
         for spelling in ("version", "Version", "VERSION", "vErsion"):
-            await alice.post("/table/ring/api/chair", json={"table": t, "chair": 1, "to": "version", spelling: v})
+            before = len(FakeRing.seen)
+            r = await alice.post("/table/ring/api/chair", json={"table": t, "chair": 1, "to": "version", spelling: v})
+            assert r.status_code == 400 and len(FakeRing.seen) == before, (spelling, r.text, FakeRing.seen[before:])
+            await alice.post("/table/ring/api/chair", json={"table": t, "chair": 1, "to": "bot", spelling: v})
             sent = FakeRing.seen[-1]
             assert sent[1] == "/api/chair" and not any(k.casefold() == "version" for k in sent[2]), (spelling, sent)
 

@@ -313,6 +313,8 @@ document fields `record` and, on some, `expires_at`):
 | `oauth_credits-reward` | the account id | by id: the day its daily reward was last given |
 | `oauth_credits` | the account id | by id: its compute credits' balance. Delete it last, after the sessions |
 | `oauth_sessions`, `oauth_session-secrets` | the session id | scan each for `record.owner` equal to the account id |
+| `oauth_live-tables` | the account id | by id: its table at the six-seat ring table, as last kept (the snapshot holds the table's seat codes, raw) |
+| `oauth_live-seats` | sha256 of a seat code (not reversible) | scan for `record.account` equal to the account id |
 
 `oauth_clients`, `oauth_pending` and `oauth_finalize-queue` hold no account id and are left alone.
 
@@ -526,6 +528,42 @@ instance's memory. The service must have no caller but the site: it runs
 the league's precompiled artifact of a version as the site gives it. The numbers for
 these are measured when the service is set up; until then nothing
 deploys it.
+
+### The site keeps each table
+
+The site, not the ring table service, keeps each account's table
+(`mcp/live_tables.py`). Each answer that changed a table carries its
+snapshot, which the site takes off before anything goes on to a page or an
+agent and keeps in `oauth_live-tables/<account>`; each seat code at the
+table gets a record in `oauth_live-seats`, keyed by the code's sha256, that
+names the account. When the service answers that it has no such table (a
+new instance, another one, one that let it go), the site restores the kept
+snapshot there (`api/restore`) and asks again. Of two copies of one table
+on two instances, a change to the one not kept is not kept: the site drops
+that copy (`api/drop`, naming the copy) and makes the change again on the
+kept table. A snapshot the site refuses is not kept either, and that change
+is never answered as done: the site drops the copy and the caller is told
+to try again. The
+site keeps the service's session affinity cookie with each table and sends
+it on that table's calls, so a table stays on its instance while the
+instance is there.
+
+What the site needs for it, beyond the service (`OBGL_RING_URL` naming it):
+
+- `OBGL_RING_AUDIENCE`, the service's URL, when the service takes only
+  callers with an ID token (`--no-allow-unauthenticated`, run.invoker held
+  by the site's service account alone): the site sends a Google ID token
+  for that audience from the metadata server on each call. Unset, it sends
+  none (the ring table inside the same container needs none).
+- For a coach's version, signed URLs to its files (V4, 10 minutes), signed
+  through the IAM API as the site's service account, since Cloud Run has no
+  key file: the IAM Service Account Credentials API
+  (`iamcredentials.googleapis.com`) enabled in the project, and the site's
+  service account granted `roles/iam.serviceAccountTokenCreator` on
+  itself (for `iam.serviceAccounts.signBlob`). A URL reads only what that
+  account may read: it already reads the bots' bucket. With bots kept in a
+  directory (`OBGL_BOT_STORE=local:`, the local stack) there are no signed
+  URLs, and no version can sit at the table.
 
 ## Docs: what the service serves
 

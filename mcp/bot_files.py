@@ -125,6 +125,17 @@ class BotFiles(Protocol):
         False (and nothing written) if there is one."""
         ...
 
+    def signed_url(self, key: str, seconds: int) -> str:
+        """An https address that reads the file at key, and nothing else,
+        for `seconds` (a V4 signed URL): for the ring table service, which
+        holds no credential (live_tables.RingVersions). NoSignedURLs where
+        there is no such thing."""
+        ...
+
+
+class NoSignedURLs(Exception):
+    """Files that can't be read from a signed URL: a directory's (LocalFiles)."""
+
 
 class LocalFiles:
     """Files in a directory (tests, the local stack), and the upload
@@ -154,6 +165,10 @@ class LocalFiles:
             json.dump({"k": key, "n": size}, f)
         open(part, "wb").close()
         return f"{self.public_url}{UPLOAD_PATH}{upload_id}"
+
+    def signed_url(self, key: str, seconds: int) -> str:
+        raise NoSignedURLs("files in a directory have no signed URLs: no version can sit at a ring table "
+                           "this server calls (run it with Cloud Storage, OBGL_BOT_STORE=gcs:<bucket>)")
 
     def size(self, key: str) -> int | None:
         got = self.stat(key)

@@ -16,6 +16,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import pytest
 
 from feedback import Feedback
+from live_tables import LiveTables, seat_key
+from test_live_tables import snap
 from oauth.store import FirestoreStore
 from programs import ProgramTokens
 
@@ -66,6 +68,9 @@ async def _populate(store, account, sessions, old_sessions=0):
         await store.put("session-tables", f"{account}-run.{t}", {"claim": "e/0", "record": None})
     await Feedback(store).send(f"from {account}", "https://x/", account, "1.2.3.4")  # its feedback and its rate this hour
     await Feedback(store).send("anonymous", "https://x/", None, "1.2.3.4")  # no one's: never listed
+    # Its table at the six-seat table, kept, with a seat code given to an AI (live_tables.py).
+    table = hashlib.sha256(account.encode()).hexdigest()[:16]
+    await LiveTables(store).save(account, snap(owner=account, table=table, codes=[f"seat_{table}"]), new=True, cookie=None)
     programs = ProgramTokens(store)
     used = await programs.create(account, "one")
     assert await programs.check(used["token"]) is not None  # writes its program-usage record
@@ -88,8 +93,9 @@ async def test_dry_run_lists_then_delete_removes_only_that_account():
     # account + its list + its program list, each session (+ an old one's watch token),
     # access + refresh, the program token + its usage record, its bot list + a submission,
     # its ranked tables' list + a table, its badges, its sessions' list + a session's index and secret,
-    # its feedback + its feedback rate, its reward day + its credits, its open session's progress + two tables
-    assert len(listed) == 3 + (new + old) + old + 2 + 1 + 1 + 2 + 2 + 1 + 3 + 2 + 2 + 3, listed
+    # its feedback + its feedback rate, its reward day + its credits, its open session's progress + two tables,
+    # its live table + its one seat code
+    assert len(listed) == 3 + (new + old) + old + 2 + 1 + 1 + 2 + 2 + 1 + 3 + 2 + 2 + 3 + 2, listed
     assert all(line.startswith("would delete oauth_") for line in listed) and not any("github:2" in line for line in listed)
     assert listed[-1] == f"would delete oauth_credits/{ME}"  # last: after the sessions (a refund needs the balance there)
     assert await store.get("accounts", ME) is not None  # a dry run deletes nothing
@@ -111,6 +117,10 @@ async def test_dry_run_lists_then_delete_removes_only_that_account():
         assert await store.get(kind, key) is None, kind
     assert await store.get("table-sessions", f"{ME}-s0") is None
     assert await store.get("feedback-rate", f"account:{ME}") is None
+    me_table, other_table = (hashlib.sha256(a.encode()).hexdigest()[:16] for a in (ME, OTHER))
+    assert await store.get("live-tables", ME) is None and await store.get("live-seats", seat_key(f"seat_{me_table}")) is None
+    assert await store.get("live-tables", OTHER) is not None
+    assert await store.get("live-seats", seat_key(f"seat_{other_table}")) is not None
     left = [json.loads(d.get("record")) async for d in store._db().collection("oauth_feedback").stream()]
     assert sorted(r["text"] for r in left) == ["anonymous", "anonymous", f"from {OTHER}"]  # the other account's, and no one's
     assert await store.get("table-sessions", f"{ME}-s{new + old - 1}") is None

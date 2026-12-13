@@ -89,6 +89,7 @@ KINDS = (
     "division-pool",
     "credits", "credits-reward",
     "feedback", "feedback-rate",
+    "live-tables", "live-seats",
 )
 
 Record = dict[str, Any]

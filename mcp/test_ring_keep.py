@@ -1,0 +1,243 @@
+"""The web keeps each account's six-seat table (ring_web.py over
+live_tables.py), with a scripted ring table client: what the web sends the
+ring table and what it keeps, for the paths the real two-instance test
+(test_ring_restore.py) can't reach: a busy instance, a coach's version
+given to a chair, a kept table seating a version that is not the account's.
+
+    python -m pytest mcp/test_ring_keep.py -q
+"""
+
+import asyncio
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import pytest
+
+import live_tables as lt
+from account_web import ApiError
+from oauth.store import MemoryStore
+from ring_web import RingWeb
+from session_queue import data_sha
+from table_client import Answer, TableError
+from test_live_tables import A, MOD, Bots, Files, snap, versions
+
+
+class Script:
+    """A ring table client that answers from a list of (status or Answer),
+    and records each call."""
+
+    def __init__(self, *answers):
+        self.answers, self.calls = list(answers), []
+
+    def call(self, method, path, *, query=None, body=None, cookie=None):
+        self.calls.append((method, path, query, body, cookie))
+        a = self.answers.pop(0)
+        if isinstance(a, TableError):
+            raise a
+        return a
+
+
+def ring(client, bots=None, store=None):
+    store = store or MemoryStore()
+    return RingWeb(None, client, lt.LiveTables(store), lt.RingVersions(bots)), store
+
+
+def state(**extra):
+    return {"table": "feedfacefeedface", "hand": 1, **extra}
+
+
+def test_the_snapshot_is_taken_off_and_kept_with_the_services_cookie():
+    c = Script(Answer(state(snapshot=snap(1)), ["GAESA=a; Path=/"]), Answer(state(), []))
+    rw, store = ring(c)
+    s = asyncio.run(rw.play(A, "POST", "new", {"play": True}))
+    assert "snapshot" not in s and s["table"] == "feedfacefeedface"
+    kept = asyncio.run(rw.live.get(A))
+    assert (kept["seq"], kept["cookie"]) == (1, "GAESA=a")
+    asyncio.run(rw.play(A, "GET", "state"))
+    assert c.calls[-1][4] == "GAESA=a"  # the table's calls carry its cookie
+
+
+def test_a_busy_instance_is_asked_once_more_with_no_cookie():
+    store = MemoryStore()
+    asyncio.run(lt.LiveTables(store).save(A, snap(1), new=True, cookie="GAESA=a"))
+    busy = TableError(503, "full", busy=True)
+    c = Script(busy, Answer(state(), ["GAESA=b"]))
+    rw, _ = ring(c, store=store)
+    asyncio.run(rw.play(A, "GET", "state"))
+    assert [x[4] for x in c.calls] == ["GAESA=a", None]
+    assert asyncio.run(rw.live.get(A))["cookie"] == "GAESA=b"
+    c = Script(busy, busy)
+    rw, _ = ring(c, store=store)
+    with pytest.raises(ApiError) as e:
+        asyncio.run(rw.play(A, "GET", "state"))
+    assert e.value.status == 503 and len(c.calls) == 2
+
+
+def test_info_names_the_kept_table_where_the_instance_has_none():
+    store = MemoryStore()
+    asyncio.run(lt.LiveTables(store).save(A, snap(1), new=True, cookie=None))
+    rw, _ = ring(Script(Answer({"seats": 6}, [])), store=store)
+    assert asyncio.run(rw.play(A, "GET", "info"))["mine"] == "feedfacefeedface"
+
+
+def test_a_chair_given_to_a_version_carries_the_webs_version_and_never_the_clients():
+    files = Files()
+    c = Script(Answer(state(), []), Answer(state(), []))
+    rw, _ = ring(c, Bots(versions(), files))
+    evil = {"name": "Mine", "version": 3, "files": {"module": "https://evil.example/x", "native": "https://evil.example/n"}}
+    with pytest.raises(ApiError) as e:  # a version with anything but its name and number is refused
+        asyncio.run(rw.play(A, "POST", "chair", {"chair": 2, "to": "version", "version": evil}, table="feedfacefeedface"))
+    assert e.value.status == 400 and c.calls == []
+    asyncio.run(rw.play(A, "POST", "chair", {"chair": 2, "to": "version", "version": {"name": "Mine", "version": 3}},
+                        table="feedfacefeedface"))
+    sent = c.calls[-1][3]["version"]
+    assert sent["name"] == "Mine v3" and sent["module"] == MOD and sent["files"]["module"].startswith("https://storage.example/")
+    asyncio.run(rw.play(A, "POST", "chair", {"chair": 2, "to": "bot", "Version": evil}, table="feedfacefeedface"))
+    assert not {k.casefold() for k in c.calls[-1][3]} & {"version"}  # dropped from any other chair, however spelt
+    for n, why in ((1, "six-seat"), (9, "no version")):
+        with pytest.raises(ApiError, match=why):
+            asyncio.run(rw.play(A, "POST", "chair", {"chair": 2, "to": "version", "version": {"name": "Mine", "version": n}}))
+    rw, _ = ring(Script(), None)
+    with pytest.raises(ApiError, match="keeps no bots"):
+        asyncio.run(rw.play(A, "POST", "chair", {"chair": 2, "to": "version", "version": {"name": "Mine", "version": 3}}))
+
+
+def test_a_kept_table_is_restored_with_fresh_urls_and_the_call_made_again():
+    files = Files()
+    s1 = snap(1)
+    mine = {"name": "Mine v3", "module": MOD, "data": data_sha(versions()[A][0]["files"]), "peak": 1 << 20}
+    s1["players"][3] = {"name": "Mine v3", "version": mine}
+    store = MemoryStore()
+    asyncio.run(lt.LiveTables(store).save(A, s1, new=True, cookie="GAESA=a"))
+    c = Script(TableError(404, "no table"), Answer(state(), ["GAESA=b"]), Answer(state(snapshot=snap(2, "fedcba9876543210", 1)), []))
+    rw, _ = ring(c, Bots(versions(), files), store)
+    asyncio.run(rw.play(A, "POST", "next", {"hand": 1}, table="feedfacefeedface"))
+    assert [x[1] for x in c.calls] == ["api/next", "api/restore", "api/next"]
+    restore = c.calls[1][3]
+    assert restore["snapshot"] == s1 and [v["name"] for v in restore["versions"]] == ["Mine v3"]
+    assert c.calls[2][4] == "GAESA=b"  # asked again where it was restored
+    kept = asyncio.run(rw.live.get(A))
+    assert (kept["copy"], kept["seq"]) == ("fedcba9876543210", 2)
+
+
+def test_a_kept_table_seating_another_accounts_version_is_not_restored_and_its_404_stands():
+    s1 = snap(1)
+    s1["players"][3] = {"name": "Theirs v1", "version": {"name": "Theirs v1", "module": "9" * 64, "peak": 1 << 20}}
+    store = MemoryStore()
+    asyncio.run(lt.LiveTables(store).save(A, s1, new=True, cookie=None))
+    files = Files()
+    c = Script(TableError(404, "no table"))
+    rw, _ = ring(c, Bots(versions(), files), store)
+    with pytest.raises(ApiError) as e:
+        asyncio.run(rw.play(A, "GET", "state"))
+    assert e.value.status == 404 and [x[1] for x in c.calls] == ["api/state"] and files.signed == []
+
+
+def test_a_change_to_a_copy_not_kept_drops_that_copy_and_is_made_again_on_the_kept_one():
+    store = MemoryStore()
+    asyncio.run(lt.LiveTables(store).save(A, snap(5, "1111111111111111", 0), new=False, cookie="GAESA=kept"))
+    stale = snap(5, "2222222222222222", 2)  # another copy's change from 4: not made from the kept table
+    c = Script(Answer(state(snapshot=stale), ["GAESA=stale"]), Answer({"dropped": True}, []),
+               TableError(404, "no table"), Answer(state(), []), Answer(state(snapshot=snap(6, "3333333333333333", 5)), []))
+    rw, _ = ring(c, None, store)
+    asyncio.run(rw.play(A, "POST", "chair", {"chair": 2, "to": "bot"}, table="feedfacefeedface"))
+    assert [x[1] for x in c.calls] == ["api/chair", "api/drop", "api/chair", "api/restore", "api/chair"]
+    assert c.calls[1][3] == {"table": "feedfacefeedface", "copy": "2222222222222222", "owner": A}
+    assert c.calls[1][4] == "GAESA=stale"
+    assert c.calls[2][4] == "GAESA=kept"
+    assert asyncio.run(rw.live.get(A))["seq"] == 6
+    # Refused again after the drop: the caller is told, nothing more.
+    c = Script(Answer(state(snapshot=stale), []), Answer({"dropped": True}, []), Answer(state(snapshot=stale), []))
+    rw, _ = ring(c, None, store)
+    with pytest.raises(ApiError) as e:
+        asyncio.run(rw.play(A, "POST", "chair", {"chair": 2, "to": "bot"}, table="feedfacefeedface"))
+    assert e.value.status == 409
+
+
+def test_a_snapshot_not_kept_is_never_answered_as_done_and_its_copy_is_dropped():
+    """A snapshot the web refuses (here another account's) is not kept, so
+    the change it holds would last only as long as that copy: the copy is
+    dropped and the caller hears the change didn't happen, with no
+    snapshot in what it hears."""
+    bad = snap(1, owner="github:2")
+    c = Script(Answer(state(snapshot=bad), ["GAESA=here"]), Answer({"dropped": True}, []))
+    rw, store = ring(c)
+    with pytest.raises(ApiError) as e:
+        asyncio.run(rw.play(A, "POST", "new", {"play": True}))
+    assert e.value.status == 503 and "seed" not in str(e.value) and asyncio.run(rw.live.get(A)) is None
+    assert [x[1] for x in c.calls] == ["api/new", "api/drop"]
+    assert c.calls[1][3] == {"table": bad["table"], "copy": bad["copy"], "owner": A} and c.calls[1][4] == "GAESA=here"
+    # A kept table stays as it was when a later change's snapshot is refused.
+    asyncio.run(lt.LiveTables(store).save(A, snap(5, "1111111111111111", 0), new=False, cookie="GAESA=kept"))
+    big = snap(6, "1111111111111111", 0)
+    big["names"] = [f"n{i}" for i in range(65)]
+    c = Script(Answer(state(snapshot=big), []), Answer({"dropped": True}, []))
+    rw, _ = ring(c, None, store)
+    with pytest.raises(ApiError) as e:
+        asyncio.run(rw.play(A, "POST", "chair", {"chair": 2, "to": "bot"}, table="feedfacefeedface"))
+    assert e.value.status == 503 and [x[1] for x in c.calls] == ["api/chair", "api/drop"]
+    assert asyncio.run(rw.live.get(A))["seq"] == 5
+
+
+def test_a_404_for_a_table_not_the_kept_one_is_not_restored():
+    """Only the kept table is restored: a call naming another table (one the
+    account had before, or anyone's) gets its 404, and nothing is sent to
+    api/restore."""
+    store = MemoryStore()
+    asyncio.run(lt.LiveTables(store).save(A, snap(1), new=True, cookie="GAESA=a"))
+    c = Script(TableError(404, "no table"))
+    rw, _ = ring(c, Bots(versions(), Files()), store)
+    with pytest.raises(ApiError) as e:
+        asyncio.run(rw.play(A, "GET", "state", table="0000000000000000"))
+    assert e.value.status == 404 and [x[1] for x in c.calls] == ["api/state"]
+
+
+def test_a_restore_answered_409_was_made_by_a_call_at_the_same_moment_and_the_call_goes_on_there():
+    """api/restore 409: the table is open there already (another call
+    restored it first), so this call is made again, by that answer's cookie,
+    with no second restore."""
+    store = MemoryStore()
+    asyncio.run(lt.LiveTables(store).save(A, snap(1), new=True, cookie="GAESA=a"))
+    c = Script(TableError(404, "no table"), TableError(409, "open already", cookies=["GAESA=b"]),
+               Answer(state(), []))
+    rw, _ = ring(c, Bots(versions(), Files()), store)
+    s = asyncio.run(rw.play(A, "GET", "state", table="feedfacefeedface"))
+    assert s["hand"] == 1 and [x[1] for x in c.calls] == ["api/state", "api/restore", "api/state"]
+    assert c.calls[2][4] == "GAESA=b"
+
+
+def test_slow_ring_calls_hold_at_most_their_own_threads_and_leave_anyios_to_the_rest():
+    """40 ring calls that hang (a cold or stuck instance): at most
+    RING_THREADS run at once, the rest wait on the event loop, and other
+    work off the loop still gets a thread at once."""
+    import threading
+    import anyio
+    import ring_web
+    gate, lock, running = threading.Event(), threading.Lock(), []
+
+    class Slow:
+        def call(self, method, path, *, query=None, body=None, cookie=None):
+            with lock:
+                running.append(1)
+            gate.wait(10)
+            with lock:
+                running.pop()
+            return Answer(state(), [])
+
+    rw, _ = ring(Slow())
+    most, other = [0], []
+
+    async def main():
+        async with anyio.create_task_group() as tg:
+            for _ in range(40):
+                tg.start_soon(rw.play, A, "GET", "state")
+            for _ in range(50):
+                await anyio.sleep(0.01)
+                most[0] = max(most[0], len(running))
+            other.append(await anyio.to_thread.run_sync(lambda: "free"))
+            gate.set()
+
+    asyncio.run(main())
+    assert most[0] == ring_web.RING_THREADS and other == ["free"]

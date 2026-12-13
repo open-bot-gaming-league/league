@@ -532,3 +532,130 @@ func TestRestoreOwnerMovesAndShares(t *testing.T) {
 		}
 	}
 }
+
+// Each copy of a table has its own name in its snapshots, and the seq it
+// began at: a new table's begins at 0, one restored at the snapshot's
+// seq. api/drop lets go of a server's copy: the owner's, named, and only
+// the copy named; a table the server doesn't have, or not for that owner,
+// or another copy of it, is no error and is left alone.
+func TestCopiesAndDrop(t *testing.T) {
+	_, a := snapServer(t, 200)
+	_, b := snapServer(t, 200)
+	owner := "github:1"
+	var st state
+	call(t, a, "POST", "/api/new", map[string]any{"play": true, "owner": owner}, &st)
+	first := follow(t, st, nil)
+	if len(first.Copy) != 16 || first.Base != 0 {
+		t.Fatalf("a new table's copy %q from %d", first.Copy, first.Base)
+	}
+	call(t, a, "POST", "/api/chair", map[string]any{"table": st.Table, "owner": owner, "chair": 5, "to": "bot"}, fresh(&st))
+	last := follow(t, st, first)
+	if last.Copy != first.Copy || last.Base != 0 {
+		t.Fatalf("the same copy's next snapshot: %q from %d", last.Copy, last.Base)
+	}
+	restore(t, b, last)
+	var sb state
+	call(t, b, "POST", "/api/chair", map[string]any{"table": st.Table, "owner": owner, "chair": 4, "to": "bot"}, &sb)
+	nb := follow(t, sb, last)
+	if nb.Copy == last.Copy || len(nb.Copy) != 16 || nb.Base != last.Seq {
+		t.Fatalf("the restored copy's first snapshot: %q from %d, after %q at %d", nb.Copy, nb.Base, last.Copy, last.Seq)
+	}
+	drop := func(ts *httptest.Server, body map[string]any) (int, bool) {
+		var out struct {
+			Dropped bool `json:"dropped"`
+		}
+		c := call(t, ts, "POST", "/api/drop", body, &out)
+		return c, out.Dropped
+	}
+	if c, d := drop(b, map[string]any{"table": st.Table, "copy": nb.Copy, "owner": "github:2"}); c != 200 || d {
+		t.Fatalf("another owner's drop: %d %v", c, d)
+	}
+	if c := call(t, b, "GET", "/api/state?table="+st.Table+"&owner="+owner, nil, &sb); c != 200 {
+		t.Fatalf("after another owner's drop, the table: %d", c)
+	}
+	if c, d := drop(b, map[string]any{"table": st.Table, "copy": last.Copy, "owner": owner}); c != 200 || d {
+		t.Fatalf("a drop naming the other copy: %d %v", c, d)
+	}
+	if c := call(t, b, "GET", "/api/state?table="+st.Table+"&owner="+owner, nil, &sb); c != 200 {
+		t.Fatalf("after a drop naming the other copy, the table: %d", c)
+	}
+	if c, d := drop(a, map[string]any{"table": st.Table, "copy": first.Copy, "owner": owner}); c != 200 || !d {
+		t.Fatalf("the owner's drop: %d %v", c, d)
+	}
+	if c := call(t, a, "GET", "/api/state?table="+st.Table+"&owner="+owner, nil, &st); c != 404 {
+		t.Fatalf("a dropped table: %d", c)
+	}
+	if c, d := drop(a, map[string]any{"table": st.Table, "copy": first.Copy, "owner": owner}); c != 200 || d {
+		t.Fatalf("a second drop: %d %v", c, d)
+	}
+	if c := call(t, a, "POST", "/api/drop", map[string]any{"copy": first.Copy, "owner": owner}, nil); c != 400 {
+		t.Fatalf("a drop naming no table: %d", c)
+	}
+	if c := call(t, a, "POST", "/api/drop", map[string]any{"table": st.Table, "owner": owner}, nil); c != 400 {
+		t.Fatalf("a drop naming no copy: %d", c)
+	}
+	restore(t, a, nb) // a dropped table comes back from its snapshot
+	if c := call(t, a, "GET", "/api/state?table="+st.Table+"&owner="+owner, nil, &st); c != 200 {
+		t.Fatalf("restored after the drop: %d", c)
+	}
+	_, plain, _ := seatServer(t, 200)
+	if c := call(t, plain, "POST", "/api/drop", map[string]any{"table": st.Table, "copy": first.Copy, "owner": owner}, nil); c != 404 {
+		t.Fatalf("a drop at a server without -snapshots: %d", c)
+	}
+}
+
+// A table's names stay within maxNames however many times its chairs
+// change hands, and a restore from its last snapshot still opens: names
+// no one holds are let go (a table changed 80 times keeps only the names
+// in use).
+func TestNamesStayWithinWhatATableSeats(t *testing.T) {
+	_, a := snapServer(t, 200)
+	_, b := snapServer(t, 200)
+	owner := "github:1"
+	var st state
+	call(t, a, "POST", "/api/new", map[string]any{"play": true, "owner": owner}, &st)
+	sn := follow(t, st, nil)
+	for i := range 80 {
+		if c := call(t, a, "POST", "/api/chair", map[string]any{"table": st.Table, "owner": owner, "chair": 1 + i%5, "to": "bot"}, fresh(&st)); c != 200 {
+			t.Fatalf("change %d: %d", i, c)
+		}
+		sn = follow(t, st, sn)
+		if len(sn.Names) > maxNames {
+			t.Fatalf("after %d changes the snapshot keeps %d names, past %d: %v", i+1, len(sn.Names), maxNames, sn.Names)
+		}
+	}
+	restore(t, b, sn)
+	var sb state
+	if c := call(t, b, "POST", "/api/chair", map[string]any{"table": st.Table, "owner": owner, "chair": 2, "to": "bot"}, &sb); c != 200 {
+		t.Fatalf("a change after the restore: %d", c)
+	}
+}
+
+// A restore may be bigger than another request: a snapshot and its
+// versions' signed URLs.
+func TestRestoreTakesItsURLs(t *testing.T) {
+	_, a := snapServer(t, 200)
+	_, b := snapServer(t, 200)
+	var st state
+	call(t, a, "POST", "/api/new", map[string]any{"play": true, "owner": "github:1"}, &st)
+	url := "https://storage.example/" + strings.Repeat("x", 1000)
+	data := map[string]string{}
+	for i := range 200 {
+		data[fmt.Sprintf("f%d.bin", i)] = url
+	}
+	v := map[string]any{"name": "Not seated", "module": strings.Repeat("a", 64), "data": strings.Repeat("b", 64), "peak": 1 << 20,
+		"files": map[string]any{"module": url, "data": data}}
+	raw, _ := json.Marshal(map[string]any{"snapshot": st.Snapshot, "versions": []any{v}})
+	res, err := http.Post(b.URL+"/api/restore", "application/json", bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	var out struct {
+		Error string `json:"error"`
+	}
+	json.NewDecoder(res.Body).Decode(&out)
+	if len(raw) < 1<<17 || res.StatusCode != 400 || !strings.Contains(out.Error, "does not seat it") {
+		t.Fatalf("a %d-byte restore: %d %q", len(raw), res.StatusCode, out.Error)
+	}
+}

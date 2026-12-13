@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -24,8 +25,18 @@ type snapshot struct {
 	// changed it carries the next. From is the Seq of the table the change
 	// started from, so a caller can keep only a change made to the table it
 	// kept (compare and set) and refuse one from a copy that fell behind.
-	Seq     int64            `json:"seq"`
-	From    int64            `json:"from"`
+	Seq  int64 `json:"seq"`
+	From int64 `json:"from"`
+	// Copy names this server's copy of the table, made new as the table
+	// opened or was restored here, and Base is the Seq it began at (0 for a
+	// new table). Two servers may each hold a copy of one table (a restore
+	// on another server, the first still holding its own): a caller keeps a
+	// change of the copy it kept (a Seq past the kept one), or of a copy
+	// made from exactly the table it kept (From == Base == the kept Seq),
+	// and refuses any other, so a copy that fell behind never overwrites a
+	// newer one, however many changes it makes after.
+	Copy    string           `json:"copy"`
+	Base    int64            `json:"base"`
 	Table   string           `json:"table"`
 	Owner   string           `json:"owner,omitempty"`
 	Owned   bool             `json:"owned,omitempty"`
@@ -93,7 +104,7 @@ func (tb *table) snapshot() (snapshot, error) {
 	if err != nil {
 		return snapshot{}, err
 	}
-	s := snapshot{From: tb.seq, Seq: tb.seq + 1, Table: tb.id, Owner: tb.owner, Owned: tb.owned, You: tb.you, Stood: tb.stood,
+	s := snapshot{From: tb.seq, Seq: tb.seq + 1, Copy: tb.copy, Base: tb.copyAt, Table: tb.id, Owner: tb.owner, Owned: tb.owned, You: tb.you, Stood: tb.stood,
 		Me: -1, Swapped: tb.swapped, Chairs: make([]int, seats), Session: ss}
 	index := map[*player]int{}
 	add := func(p *player) int {
@@ -133,13 +144,42 @@ func (tb *table) snapshot() (snapshot, error) {
 		}
 		s.AIs = append(s.AIs, as)
 	}
-	for n := range tb.names {
+	// The names kept are those still in use: the owner's two (claimed as an
+	// owned table opens), every player the snapshot seats or queues, and
+	// each AI's. A name no one holds any more is free again, here and in the
+	// table restored from this snapshot alike, so the list stays within what
+	// a table can seat (maxNames) however many changes it has seen.
+	in := map[string]bool{}
+	if tb.owned {
+		in[strings.ToLower("You")], in[strings.ToLower(host)] = true, true
+	}
+	for _, sp := range s.Players {
+		in[strings.ToLower(sp.Name)] = true
+	}
+	for _, a := range s.AIs {
+		if a.Name != "" {
+			in[strings.ToLower(a.Name)] = true
+		}
+	}
+	tb.names = in
+	for n := range in {
 		s.Names = append(s.Names, n)
 	}
 	slices.Sort(s.Names)
 	tb.seq++
 	return s, nil
 }
+
+// maxNames is the most names a snapshot keeps (snapshot): the owner's two,
+// a player in each chair and one queued for each, the owner's own seat,
+// and an AI's name for each chair. The site refuses a snapshot with more
+// than 64 (mcp/live_tables.py _NAMES), far above this.
+const maxNames = 2 + 2*seats + 1 + seats
+
+// maxRestore is the most bytes an api/restore may have: a snapshot (its
+// caller keeps none over 64 KiB) and its versions' signed URLs, one for
+// each file, a few hundred bytes each.
+const maxRestore = 1 << 20
 
 // restore opens the table a snapshot was taken of: {snapshot, versions},
 // as an answer of this server or another with the same pool gave it, with
@@ -162,7 +202,7 @@ func (s *server) restore(r *http.Request) (any, error) {
 		Snapshot *snapshot `json:"snapshot"`
 		Versions []version `json:"versions"`
 	}
-	if err := body(r, &q); err != nil {
+	if err := bodyWithin(r, &q, maxRestore); err != nil {
 		return nil, err
 	}
 	sn := q.Snapshot
@@ -195,7 +235,8 @@ func (s *server) restore(r *http.Request) (any, error) {
 	}()
 	tb := &table{id: sn.Table, owner: sn.Owner, owned: sn.Owned, seed: sn.Session.Seed, you: sn.You, stood: sn.Stood,
 		names: map[string]bool{}, log: s.log, logged: map[int]bool{}, ais: map[int]*ai{}, next: map[int]*player{},
-		now: s.now, pool: s.pool, unloaded: map[int]bool{}, swapped: sn.Swapped, seq: sn.Seq}
+		now: s.now, pool: s.pool, unloaded: map[int]bool{}, swapped: sn.Swapped, seq: sn.Seq,
+		copy: newCopy(), copyAt: sn.Seq}
 	if err := s.holdChairs(tb); err != nil {
 		return nil, err
 	}
@@ -280,6 +321,55 @@ func (s *server) restore(r *http.Request) (any, error) {
 	s.add(tb) // its seat codes were reserved: they find it from here on
 	ok = true
 	return st, nil
+}
+
+// dropTable lets go of a table on this server: {table, copy, owner} or
+// {table, copy, seat}, named as for next. Its caller keeps every table
+// (-snapshots); it drops this server's copy when a change made to it was
+// not kept (another copy of the table moved on first, or the snapshot was
+// refused): the next request finds no table here, and the caller restores
+// the one it kept. copy is the snapshot's Copy, the copy the change was
+// made to: only that copy goes, so a request that reached another server
+// (affinity is best effort) never drops a copy that was kept. A table this
+// server does not have (or not for that owner or seat, or not that copy)
+// is no error: {dropped: false}. A server without -snapshots answers 404.
+func (s *server) dropTable(r *http.Request) (any, error) {
+	if !s.snapshots {
+		return nil, refuse(http.StatusNotFound, "this server keeps no snapshots: it drops no copies (-snapshots)")
+	}
+	var q struct {
+		Table string `json:"table"`
+		Copy  string `json:"copy"`
+		Owner string `json:"owner"`
+		Seat  string `json:"seat"`
+	}
+	if err := body(r, &q); err != nil {
+		return nil, err
+	}
+	if q.Table == "" || q.Copy == "" {
+		return nil, refuse(http.StatusBadRequest, "drop names the table and its copy")
+	}
+	type dropped struct {
+		Dropped bool `json:"dropped"`
+	}
+	tb, err := s.table(q.Table, q.Owner, q.Seat)
+	var ae apiError
+	if errors.As(err, &ae) && ae.status == http.StatusNotFound {
+		return dropped{false}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	here := s.tables[tb.id] == tb && tb.copy == q.Copy // copy is set as the table is made, never after
+	if here {
+		s.drop(tb)
+	}
+	s.mu.Unlock()
+	if here {
+		go evict(tb) // closing waits for any hand it is playing: the answer doesn't
+	}
+	return dropped{here}, nil
 }
 
 // versionsFor is where the files are of each version sn seats, by its

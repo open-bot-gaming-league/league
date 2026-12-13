@@ -1,0 +1,2 @@
+# go build ./cmd/ringtable run here writes this binary
+/ringtable

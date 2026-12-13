@@ -11,6 +11,8 @@ to the generation the check looked at, when given one.
 
 from __future__ import annotations
 
+import datetime
+import threading
 from collections.abc import Iterator
 
 from google.api_core.exceptions import NotFound, PreconditionFailed
@@ -19,12 +21,33 @@ from bot_files import CHUNK, Changed
 
 
 class GcsFiles:
-    def __init__(self, bucket: str, client=None) -> None:
+    def __init__(self, bucket: str, client=None, credentials=None) -> None:
         if client is None:
             from google.cloud import storage
 
             client = storage.Client()
         self.bucket = client.bucket(bucket)
+        self._credentials, self._lock = credentials, threading.Lock()
+
+    def signed_url(self, key: str, seconds: int) -> str:
+        # Signed through the IAM API (iamcredentials signBlob, as the service
+        # account itself): on Cloud Run there is no key file to sign with. The
+        # service account needs roles/iam.serviceAccountTokenCreator on itself
+        # (CLOUDRUN.md); what the URL reads is what that account may read.
+        with self._lock:
+            if self._credentials is None:
+                import google.auth
+
+                self._credentials, _ = google.auth.default(scopes=["https://www.googleapis.com/auth/cloud-platform"])
+            creds = self._credentials
+            if not creds.valid:
+                from google.auth.transport.requests import Request
+
+                creds.refresh(Request())
+            email, token = creds.service_account_email, creds.token
+        return self.bucket.blob(key).generate_signed_url(
+            version="v4", expiration=datetime.timedelta(seconds=seconds), method="GET",
+            service_account_email=email, access_token=token)
 
     def start_upload(self, key: str, size: int) -> str:
         # checksum=None: the library computes no hash for an upload it does

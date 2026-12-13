@@ -4,6 +4,7 @@ an AI given one chair."""
 
 from __future__ import annotations
 
+import logging
 import math
 from collections.abc import Callable
 from urllib.parse import quote
@@ -14,6 +15,8 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, RedirectResponse, Response
 
 import programs
+from bot_files import NoSignedURLs
+from live_tables import Conflict, LiveTables, Refused, RingVersions, check, ring_cookie
 from account_web import _PAGE_HEADERS, BOTS_PATH, BROWSER, PROGRAM, TABLE_PATH, AccountWeb, ApiError, _here
 from league_header import with_league_header
 from table_client import TableClient, TableError
@@ -21,6 +24,10 @@ from table_client import TableClient, TableError
 RING_PATH = TABLE_PATH + "/ring"
 SEAT_PREFIX = "seat_"  # a seat code: the ring table's, for one AI's chair (API.md)
 SEAT_CALLS = ("state", "next", "act", "join")  # what a seat code may ask
+RING_THREADS = 16  # worker threads ring table calls may hold at once, of anyio's 40 (RingWeb._ring)
+_GONE = object()  # a kept table that can't be restored (RingWeb._restore)
+
+log = logging.getLogger("obgl.ring")
 
 
 def _seat_code(request: Request) -> str | None:
@@ -61,6 +68,15 @@ class RingWeb:
     played at its successor. It cannot open a table to watch (403).
     The MCP tools reach the same table through play().
 
+    The web keeps each account's table, not the ring table (live_tables.py):
+    every call goes through play(), which takes each answer's snapshot off
+    before anything else sees it and keeps it, restores a kept table the
+    ring table no longer has, and carries the ring table service's
+    affinity cookie for the table. A chair given to one of the owner's
+    versions names it ({name, version}); the web gives the ring table the
+    version with signed URLs to its files, and nothing a client puts in
+    `version` reaches it.
+
         GET  /table/ring/                the page (sign-in first if needed)
         GET  /table/ring/<file>          the page's files: scripts, card faces, the mark
         GET  /table/ring/api/info        the ring table's api/info
@@ -68,19 +84,32 @@ class RingWeb:
         POST /table/ring/api/new         {seed, play}
         POST /table/ring/api/next        {table, hand}
         POST /table/ring/api/act         {table, hand, step, kind, amount}
-        POST /table/ring/api/chair       {table, chair, to}  the owner's page: who holds the chair
+        POST /table/ring/api/chair       {table, chair, to, version}  the owner's page: who holds the chair
         POST /table/ring/api/join        {name}           a seat code's (Authorization: Bearer seat_...)
     """
 
-    def __init__(self, web: AccountWeb, client: TableClient) -> None:
-        self.web, self.client = web, client
+    def __init__(self, web: AccountWeb, client: TableClient, live: LiveTables, versions: RingVersions) -> None:
+        self.web, self.client, self.live, self.versions = web, client, live, versions
+        self._threads: anyio.CapacityLimiter | None = None
+
+    async def _ring(self, call):
+        """Run one blocking call to the ring table service in a worker
+        thread, at most RING_THREADS at once. A call may take the client's
+        whole timeout (90 s: a cold instance, then a restore there), and
+        anyio's own threads (40) are shared with everything else the site
+        does off the event loop (bots, sessions, signing, the store): with
+        their own limit, slow ring calls past RING_THREADS wait their turn
+        on the event loop, holding no thread, and never starve the rest."""
+        if self._threads is None:
+            self._threads = anyio.CapacityLimiter(RING_THREADS)
+        return await anyio.to_thread.run_sync(call, limiter=self._threads)
 
     async def page(self, request: Request) -> Response:
         account, fresh = await self.web.signed_in(request)
         if account is None:
             return RedirectResponse(self.web.signin_url(_here(request)), status_code=303,
                                     headers={"Cache-Control": "no-store"})
-        status, _, body = await anyio.to_thread.run_sync(lambda: self.client.asset(""))
+        status, _, body = await self._ring(lambda: self.client.asset(""))
         if status != 200:
             raise TableError(status, "the ring table did not serve its page")
         head = b"<head>"
@@ -92,7 +121,7 @@ class RingWeb:
         name = request.path_params["name"]
         if ".." in name.split("/") or name.startswith("api/"):
             return Response(b"", status_code=404)
-        status, ctype, body = await anyio.to_thread.run_sync(lambda: self.client.asset(quote(name)))
+        status, ctype, body = await self._ring(lambda: self.client.asset(quote(name)))
         return Response(body, status_code=status, media_type=ctype, headers={"Cache-Control": "no-cache"})
 
     async def play(self, account: str | None, method: str, name: str, body: dict | None = None,
@@ -101,26 +130,141 @@ class RingWeb:
         seat, for the AI holding that seat code, with no owner. table None
         means the account's play table, or the seat code's. The ring
         table's refusals come back as ApiError with their status (502 for
-        anything else)."""
+        anything else).
+
+        The web keeps the table (live_tables.py): the answer's snapshot is
+        taken off before anything else sees it and kept under the table's
+        account (the caller's, or the one whose table the seat code is at);
+        a table the ring table doesn't have is restored from what was kept,
+        and the call made again; a change made to a copy of the table other
+        than the kept one is not kept: that copy is dropped where it is,
+        and the call made again on the kept table. Each call carries the
+        ring table service's affinity cookie for the table."""
         who = {"seat": seat} if seat is not None else {"owner": account}
+        wanted = (body or {}).get("version") if method == "POST" else None
         if method == "POST":
-            # Every spelling of owner, seat and table goes: the ring table would read "Owner" as owner.
-            # So does version: a coach's version runs code its caller vouches for, so a page never names one.
+            # Every spelling of owner, seat, table and version goes: the ring table would read "Owner" as owner,
+            # and a version is the web's to give, with its files (version()), never a client's.
             body = {k: v for k, v in (body or {}).items() if k.casefold() not in ("owner", "seat", "table", "version")}
             body = {**body, **who, **({"table": table} if table is not None else {})}
-            call = lambda: self.client.request_json("POST", "api/" + name, body=body)  # noqa: E731
+            query = None
         else:
             query = dict(who) if seat is not None or name in ("state", "info") else {}
             if table is not None:
                 query["table"] = table
-            call = lambda: self.client.request_json("GET", "api/" + name, query=query)  # noqa: E731
-        try:
-            s = await anyio.to_thread.run_sync(call)
-        except TableError as e:
-            raise ApiError(e.status if e.status in (400, 404, 409) else 502, e.message) from e
+        keeper = account if seat is None else await self.live.account_of(seat)
+        if method == "POST" and name == "chair" and body.get("to") == "version":
+            body["version"] = await self.version(account, wanted)
+        kept = await self.live.get(keeper) if keeper else None
+        cookie = (kept or {}).get("cookie")
+        restored = dropped = cleared = False
+        while True:
+            try:
+                got = await self._ring(
+                    lambda: self.client.call(method, "api/" + name, query=query, body=body, cookie=cookie))
+            except TableError as e:
+                if e.status == 404 and kept is not None and not restored and name not in ("new", "info") \
+                        and table in (None, kept["table"]):
+                    restored = True
+                    cookie = await self._restore(keeper, kept, cookie)
+                    if cookie is not _GONE:
+                        continue
+                    cookie = None
+                elif e.status == 503 and e.busy and cookie and not cleared:
+                    cleared, cookie = True, None  # another instance may have room
+                    continue
+                raise ApiError(e.status if e.status in (400, 404, 409) else 503 if e.busy else 502, e.message) from e
+            s, now = got.body, ring_cookie(got.cookies) or cookie
+            snap = s.pop("snapshot", None)  # first, whatever happens next: it holds the seed and the seat codes
+            if snap is not None and keeper is not None:
+                try:
+                    check(snap, keeper)
+                    await self.live.save(keeper, snap, new=name == "new", cookie=now)
+                except Conflict as e:
+                    log.warning("table of %s: a change not kept (%s); dropping that copy", keeper, e)
+                    if dropped:
+                        raise ApiError(409, "your table moved on somewhere else at the same moment: "
+                                            "reload it and try again") from None
+                    dropped = True
+                    await self._drop(keeper, snap, now)
+                    kept = await self.live.get(keeper)
+                    cookie, restored = (kept or {}).get("cookie"), False
+                    continue
+                except Refused as e:
+                    # Never answered as done: the change would hold only as long as that copy does. The copy
+                    # goes, so the next call restores the kept table, and the caller hears it wasn't made.
+                    log.error("table of %s: a snapshot not kept, so its copy is dropped: %s", keeper, e)
+                    await self._drop(keeper, snap, now)
+                    raise ApiError(503, "your table couldn't be saved, so that change didn't happen: "
+                                        "reload it and try again") from None
+            elif snap is not None:
+                log.warning("a seat code's table changed, and no account keeps it: not kept")
+            elif keeper is not None and kept is not None and now != kept.get("cookie"):
+                await self.live.keep_cookie(keeper, kept["table"], now)
+            if name == "info" and kept is not None and not s.get("mine"):
+                s = {**s, "mine": kept["table"]}  # its table is the kept one, wherever it is held now
+            break
         if seat is not None and method == "POST" and name == "join":
             s = {**s, "next": self.joined_next()}
         return s
+
+    async def version(self, account: str | None, wanted) -> dict:
+        """The ring table's version for a chair the owner gives one of
+        their versions: wanted is {name, version} (their bot's name and the
+        version's number); the web looks it up and signs its files. 400
+        with words for anything else."""
+        if account is None or not isinstance(wanted, dict) or set(wanted) != {"name", "version"} \
+                or not isinstance(wanted["name"], str) or type(wanted["version"]) is not int:
+            raise ApiError(400, "a chair given to a version names one of your bots and its version: "
+                                '{"to": "version", "version": {"name": "...", "version": N}}')
+        try:
+            return await self.versions.seat(account, wanted["name"], wanted["version"])
+        except (Refused, NoSignedURLs) as e:
+            raise ApiError(400, str(e)) from None
+
+    async def _restore(self, account: str, kept: dict, cookie: str | None):
+        """Open the account's kept table on the ring table (api/restore),
+        with fresh signed URLs for its versions: the cookie to call it by
+        from then on, or _GONE if it can't be (a version not the account's,
+        or a snapshot the ring table refuses): the call's 404 stands."""
+        try:
+            check(kept["snapshot"], account)
+            versions = await self.versions.for_snapshot(account, kept["snapshot"])
+        except Refused as e:
+            log.warning("table of %s: not restored: %s", account, e)
+            return _GONE
+        body = {"snapshot": kept["snapshot"], "versions": versions}
+        for attempt in range(2):
+            try:
+                got = await self._ring(
+                    lambda: self.client.call("POST", "api/restore", body=body, cookie=cookie))
+            except TableError as e:
+                if e.status == 409:  # restored there already, by a call at the same moment
+                    return ring_cookie(e.cookies) or cookie
+                if e.status == 503 and e.busy and cookie and attempt == 0:
+                    cookie = None
+                    continue
+                if e.status == 503 and e.busy:
+                    raise ApiError(503, "The six-seat tables are full right now; try again in a minute.") from None
+                log.warning("table of %s: the ring table did not restore it: %s %s", account, e.status, e.message)
+                return _GONE
+            now = ring_cookie(got.cookies) or cookie
+            if now != kept.get("cookie"):
+                await self.live.keep_cookie(account, kept["table"], now)
+            return now
+        return _GONE
+
+    async def _drop(self, account: str, snap: dict, cookie: str | None) -> None:
+        """Drop the ring table's copy of the account's table that a change
+        was not kept from: snap's copy only (api/drop, sent where that change
+        was made; a server holding another copy keeps it). The call made
+        again finds no table there and restores the kept one."""
+        body = {"table": snap.get("table"), "copy": snap.get("copy"), "owner": account}
+        try:
+            await self._ring(
+                lambda: self.client.call("POST", "api/drop", body=body, cookie=cookie))
+        except TableError as e:
+            log.warning("table of %s: its copy was not dropped: %s %s", account, e.status, e.message)
 
     def joined_next(self) -> dict:
         """What an AI that has just joined with a seat code is told about

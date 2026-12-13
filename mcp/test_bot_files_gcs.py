@@ -126,3 +126,38 @@ def test_create_writes_only_where_no_object_is():
     assert files.create("bots/a/b.native", b"one") and not files.create("bots/a/b.native", b"two")
     assert b"".join(files.read("bots/a/b.native")) == b"one"
     assert files.bucket.calls == [("upload", "bots/a/b.native", "application/octet-stream", 0)] * 2
+
+
+class Creds:
+    """Cloud Run's credentials as the library sees them: no key, an email
+    and a token once refreshed."""
+
+    def __init__(self):
+        self.valid, self.token, self.service_account_email, self.refreshed = False, None, "default", 0
+
+    def refresh(self, request):
+        self.valid, self.token, self.service_account_email = True, "ya29.token", "obgl-run@p.iam.gserviceaccount.com"
+        self.refreshed += 1
+
+
+def test_a_signed_url_is_signed_through_iam_as_the_service_account(monkeypatch):
+    from google.auth.credentials import AnonymousCredentials
+    from google.cloud import storage
+    from google.cloud.storage import _signing
+
+    signed = []
+
+    def sign(string_to_sign, access_token, service_account_email, universe_domain="googleapis.com"):
+        signed.append((access_token, service_account_email))
+        return "c2lnbmVk"  # base64 of the signature IAM's signBlob would answer
+
+    monkeypatch.setattr(_signing, "_sign_message", sign)
+    creds = Creds()
+    files = GcsFiles("the-bots", storage.Client(project="p", credentials=AnonymousCredentials()), credentials=creds)
+    url = files.signed_url("bots/github:1/" + "a" * 64, 600)
+    assert url.startswith("https://storage.googleapis.com/the-bots/bots/github%3A1/" + "a" * 64 + "?")
+    assert "X-Goog-Algorithm=GOOG4-RSA-SHA256" in url and "X-Goog-Expires=600" in url
+    assert "obgl-run%40p.iam.gserviceaccount.com" in url
+    assert signed == [("ya29.token", "obgl-run@p.iam.gserviceaccount.com")] and creds.refreshed == 1
+    files.signed_url("bots/github:1/" + "b" * 64, 600)
+    assert creds.refreshed == 1  # a token still good is used again
