@@ -101,7 +101,7 @@
     if (!head) build();
     var nav = site ? site.nav : guest ? guest.nav || {} : {};
     var who = site && site.account ? site.account.name : "";
-    put("brand", '<a class="lg-brand" data-key="brand" href="' + (guest ? "/" : nav.sessions ? SESSIONS + "/" : "/table/") + '">' +
+    put("brand", '<a class="lg-brand" data-key="brand" aria-label="OBGL" href="' + (guest ? "/" : nav.sessions ? SESSIONS + "/" : "/table/") + '">' +
       '<span class="lg-mark" aria-hidden="true"></span><span class="lg-name">OBGL</span></a>');
     put("nav", "<nav>" + (nav.sessions ? link("sessions", SESSIONS + "/", "Sessions") : "") +
       (nav.ring ? link("ring", "/table/ring/", 'Six-seat<span class="lg-long"> table</span>') : "") +

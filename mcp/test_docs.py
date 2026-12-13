@@ -337,7 +337,8 @@ def test_the_leagues_landing_page_is_a_recorded_table_what_it_is_the_news_and_th
         assert line in page, line
     # Source on GitHub is the footer's alone.
     assert page.count(">Source on GitHub</a>") == 1 and page.index(">Source on GitHub</a>") > page.index('<ul class="ways">')
-    assert page.index('class="lead"') < page.index('<aside class="news"') < page.index("How do you want to play?")
+    # The news after the ways in the markup, so Tab follows the page (the grid puts it beside the blurb where it fits).
+    assert page.index('class="lead"') < page.index("How do you want to play?") < page.index('<ul class="ways">') < page.index('<aside class="news"')
     news = re.findall(r'<li><a href="/news">([^<]+)</a><span class="date">([^<]+)</span></li>', page)
     assert news == [(t, d) for d, t in server_module.latest_news()] and len(news) == server_module.NEWS_ON_LANDING, news
     assert news[0] == ("Sessions, divisions and a new home page", "December 12, 2026")

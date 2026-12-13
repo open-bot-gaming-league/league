@@ -18,6 +18,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import anyio.to_thread
 import pytest
 
+import server
 from conftest import USER_A, _site
 from oauth.store import MemoryStore
 from test_session_web import _copy
@@ -37,5 +38,6 @@ async def test_the_session_pages_have_the_league_header(serve_asgi, free_port, m
     monkeypatch.setenv("OBGL_RING_URL", "http://127.0.0.1:1/")
     with _site(serve_asgi, free_port, MemoryStore()) as site:
         argv = [BROWSER_PYTHON, CHECK, site.base] + ([os.environ["OBGL_BROWSER_SHOTS"]] if os.environ.get("OBGL_BROWSER_SHOTS") else [])
-        r = await anyio.to_thread.run_sync(lambda: subprocess.run(argv, capture_output=True, text=True, timeout=180))
+        env = dict(os.environ, OBGL_LEAGUE_CONNECTOR=server.CONNECTOR_URL)  # the cards measured with the league's address
+        r = await anyio.to_thread.run_sync(lambda: subprocess.run(argv, capture_output=True, text=True, timeout=300, env=env))
     assert r.returncode == 0, r.stdout + r.stderr

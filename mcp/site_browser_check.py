@@ -6,6 +6,7 @@ directory and a fake GitHub; not shipped.
     <python with playwright> site_browser_check.py <base URL> [shot dir]
 
 Prints OK or FAIL per step; exit 0 when every step passes.
+$OBGL_LEAGUE_CONNECTOR: the league's connector address, which FOLD puts in the cards.
 Chrome: $OBGL_BROWSER_CHROME, else Playwright's own.
 """
 
@@ -21,9 +22,26 @@ WAYS = ["/table/ring/", "/docs/readme", "/docs/sdk"]  # the landing page's ways 
 # The window shapes the landing page must fit (FOLD): a phone both ways, a tablet, laptops, 1080p, ultrawide, short-wide.
 SHAPES = [("phone-portrait", 390, 844), ("phone-landscape", 844, 390), ("tablet", 768, 1024), ("small-laptop", 1024, 600),
           ("laptop", 1366, 768), ("fhd", 1920, 1080), ("ultrawide", 2560, 1080), ("short-wide", 1600, 560)]
-# 'How do you want to play?' shows above the fold in a window at least this tall. Below it (a phone on its side) the
-# table at its smallest and the blurb leave no room, and the table's own buttons are what shows of the ways in.
-HEAD_MIN_H = 500
+# The landing page's windows past the shapes (FOLD): every 10 px from where the phone's layout ends to 1920 px wide
+# by every 20 px from 380 to 940 px tall; each width where the layout changes, one px either side, at every height;
+# and every height from 560 to 700 px (where the table reaches its least height, and a short window puts the heading
+# under the table) at every 40 px of width. A grid alone lets a gap at a breakpoint hide between its steps. 'How do
+# you want to play?' must show above the fold in each.
+LAYOUT_W = (641, 861)  # the first width of each layout past the phone's (server.LANDING_STYLE)
+HEAD_WINDOWS = sorted({(w, h) for w in range(641, 1921, 10) for h in range(380, 941, 20)}
+                      | {(w, h) for e in LAYOUT_W for w in (e - 1, e, e + 1) if w >= 641 for h in range(380, 941)}
+                      | {(w, h) for w in range(641, 1921, 40) for h in range(560, 701)})
+# Where the heading can't fit (a phone's widths, and windows under 380 px tall, where the table is at its least
+# height), that nothing overlaps the table and nothing scrolls sideways.
+CLEAR_WINDOWS = sorted({(w, h) for w in (*range(320, 641, 10), 639, 640) for h in range(480, 941, 20)}
+                       | {(w, h) for w in range(641, 1921, 40) for h in range(300, 380, 4)})
+# At a window: the heading inside it, the table ending above what comes under it (the column's box can end before
+# the table does, and the table would then overlap what follows), and no sideways scroll. Read straight after a
+# resize: the layout is the page's own, not the frame's.
+HEAD_IN = """() => { const r = document.querySelector('.ways-h').getBoundingClientRect();
+  return [r.top >= 0 && r.bottom <= innerHeight,
+    document.querySelector('.watch').getBoundingClientRect().bottom <= document.querySelector('.below').getBoundingClientRect().top + 0.5,
+    document.documentElement.scrollWidth <= innerWidth]; }"""
 # What is whole on screen at a window of [w, h], at its top: the table's buttons (inside the frame and the window, and drawn),
 # the three cards, every plate inside the frame, the frame inside the window's width, and any sideways scroll.
 FOLD = """([W, H]) => {
@@ -819,13 +837,14 @@ def main():
             assert focus == "league-feedback-open", focus
 
         @step("HEADER: signed in, the header is one line at every width, never scrolling: what doesn't fit is left out in "
-              "its order (Heads-up, Your bots, Sessions, Credits, Six-seat table, Feedback, Docs), the mark and Sign out always on screen")
+              "its order (Heads-up, Your bots, Sessions, Credits, Six-seat table, Feedback, Docs), the mark (its link named OBGL) and Sign out always on screen")
         def _():
             for width in (320, 390, 480, 760, 1024, 1280):
                 page.set_viewport_size({"width": width, "height": 844})
                 page.wait_for_timeout(300)
                 got = page.evaluate(HEADER_FIT)
                 assert got["fits"] and got["always"], (width, got)
+                assert page.get_by_role("link", name="OBGL", exact=True).count() == 1, (width, "the mark's link has no name")
                 flags = [on for _, on in got["order"]]
                 assert flags == sorted(flags), (width, got)  # what is left out is the first of the order, nothing after it
                 shown = [k for k, on in got["order"] if on]
@@ -913,7 +932,9 @@ def main():
 
         @step("FOLD: at every window shape, the table fits its frame (every plate whole) and the frame the window's width, "
               "either the ways under the table's bottom seat or the three cards are whole on screen without scrolling, "
-              "'How do you want to play?' is above the fold in any window at least HEAD_MIN_H tall, and the header is one line")
+              "'How do you want to play?' is above the fold at every shape and in every one of HEAD_WINDOWS, nothing overlaps the table "
+              "there or in CLEAR_WINDOWS, "
+              "and the header is one line")
         def _():
             seen = {}
             for name, w, h in SHAPES:
@@ -926,11 +947,47 @@ def main():
                 seen[name] = got
                 assert got["plates"] and got["frame_in"] and not got["scrolls_x"], (name, got)
                 assert got["ways"] or got["cards"], (name, got)
-                assert got["head"] or h < HEAD_MIN_H, (name, got)  # the hint that there is more below
+                assert got["head"], (name, got)  # the hint that there is more below
                 assert got["header_fits"], (name, got)
                 if shots:
                     page.screenshot(path=os.path.join(shots, f"fold-{name}-{w}x{h}.png"))
             print("     ", {n: ("ways" if g["ways"] else "") + ("+cards" if g["cards"] else "") for n, g in seen.items()}, flush=True)
+            # The cards name this server's connector; the league's own address is longer than a local one, so the
+            # windows are measured with it (OBGL_LEAGUE_CONNECTOR), or a long address could widen a phone's page unseen.
+            league = os.environ["OBGL_LEAGUE_CONNECTOR"]
+            named = page.evaluate("""u => { const cs = [...document.querySelectorAll('.ways code')].filter(c => c.textContent.endsWith('/mcp'));
+  cs.forEach(c => { c.textContent = u; }); return cs.length; }""", league)
+            assert named == 1, ("the connector's address in the cards", named)
+            below, overlaps = [], []
+            for windows, need in ((HEAD_WINDOWS, True), (CLEAR_WINDOWS, False)):
+                for w, h in windows:
+                    page.set_viewport_size({"width": w, "height": h})
+                    head, clear, narrow = page.evaluate(HEAD_IN)
+                    if need and not head:
+                        below.append((w, h))
+                    if not (clear and narrow):
+                        overlaps.append((w, h, clear, narrow))
+            assert not below, ("'How do you want to play?' below the fold", len(below), below[:20])
+            assert not overlaps, ("the table over what follows, or a sideways scroll", len(overlaps), overlaps[:20])
+            page.set_viewport_size({"width": 1280, "height": 800})
+
+        @step("TABORDER: at a phone's width, Tab goes through the landing page's ways and news in the order they show, down the page")
+        def _():
+            page.set_viewport_size({"width": 390, "height": 844})
+            page.goto(base + "/")
+            page.evaluate("() => { const h = document.querySelector('.ways-h'); h.tabIndex = -1; h.focus(); }")
+            seen = []
+            for _ in range(12):
+                page.keyboard.press("Tab")
+                at = page.evaluate("""() => { const a = document.activeElement, b = a.closest('.below');
+  return b ? [a.closest('.news') ? 'news' : 'ways', a.getBoundingClientRect().top + scrollY] : null; }""")
+                if at is None:
+                    break
+                seen.append(at)
+            kinds = [k for k, _ in seen]
+            assert kinds and "news" in kinds and kinds == sorted(kinds, key=["ways", "news"].index), seen
+            tops = [t for _, t in seen]
+            assert tops == sorted(tops), seen  # never back up the page
             page.set_viewport_size({"width": 1280, "height": 800})
 
         @step("STILL: on the landing page, with the window left alone, nothing snaps the table's cards and chips home in play: "

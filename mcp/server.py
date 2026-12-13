@@ -301,22 +301,29 @@ Connectors &gt; + Add &gt; Add custom connector), gives your agent the docs. No 
 # how the visitor wants to play.
 HEADLINE = "Build a poker bot with AI. Compete online for free."  # the page's h1, above the table
 BLURB_LEAD = "A gaming league for you and AI"  # the blurb's bold first line
-# The table's height: the landing page's budget for it, so that as much of the page as fits is above the fold.
-# At most 16:10 of the page's width (a phone's: 4:5, the table stands) and 54% of the window's height (so a
-# 1080 px window shows the ways in too), less where a short window leaves only the header (48 px; 42 on a
-# phone), the headline above the table, the margins and a strip for the blurb and "How do you want to play?"
-# (the hint that there is more below); never under 230 px (300 on a phone). Under the table: the blurb beside the
-# news, then the heading and the ways in as cards; on a phone the news goes last, so the heading follows the blurb.
-# Its width is at most 2.4 heights, so a short wide window gets a narrower table, not a flattened one. The
-# frame's own page fits the table to whatever box it is given (ring.js layout, ResizeObserver).
+# The top of the landing page: the headline and the table, in a column at most the window's height less the header
+# (48 px), the page's top margin and a strip for what must show under the table (the blurb and "How do you want to
+# play?", the hint that there is more below). The table takes what the headline leaves, however many lines the
+# headline wraps to: at most 16:10 of the page's width and 54% of the window's height (so a 1080 px window shows the
+# ways in too); never under 230 px, and the column never under that and the headline's lines (two; one where it is
+# small), so nothing under it is overlapped. Its width is at most 2.4 heights, so a short wide window gets a narrower
+# table, not a flattened one. On a phone the column is not held: the table (4:5, it stands; never under 300 px) has a
+# budget that allows for the headline, and a longer headline pushes the rest down. Under the table: the blurb beside
+# the news, then the heading and the ways in as cards; up to 860 px wide one column, the news last, so the heading
+# follows the blurb (a narrower blurb column is too tall for the strip). In a window up to 630 px tall (from 641 px
+# wide) the heading comes first, straight under the table: the strip is the heading's, and the table is not held to
+# 54% of the height. The markup keeps the news after the ways, so Tab follows the page. The frame's own page fits the
+# table to whatever box it is given (ring.js layout, ResizeObserver).
 LANDING_STYLE = f"""@import url("{SITE_PATH}/ways.css");
 body.lg-page .lg-main{{max-width:1180px;margin:.75rem auto 3rem}}
-.watch-row{{container-type:inline-size;margin:0 0 1rem}}
-.watch{{--h:min(100cqw / 1.6, max(230px, min(100svh - 48px - .75rem - 3.4rem - 1rem - 245px, 54svh)));position:relative;height:var(--h);width:min(100%, var(--h) * 2.4);margin:0 auto;border:1px solid #2a333e;border-radius:10px;overflow:hidden;background:#080a0c}}
+.top{{--hero:1.75rem;--hero-m:1rem;--row-m:1rem;--min:230px;--strip:245px;--lines:2;container-type:inline-size;display:flex;flex-direction:column;
+  max-height:max(100svh - 48px - .75rem - var(--strip), var(--min) + var(--row-m) + var(--hero-m) + 1.2 * var(--lines) * var(--hero))}}
+.watch-row{{container-type:size;flex:0 1 auto;height:min(100cqw / 1.6, 54svh);min-height:var(--min);margin:0 0 var(--row-m)}}
+.watch{{position:relative;height:100cqh;width:min(100%, 100cqh * 2.4);margin:0 auto;border:1px solid #2a333e;border-radius:10px;overflow:hidden;background:#080a0c;box-sizing:border-box}}
 .watch iframe{{position:absolute;inset:0;width:100%;height:100%;border:0}}
 .below{{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);column-gap:1.5rem;
   grid-template-areas:"blurb news" "head head" "ways ways"}}
-.hero{{font-size:1.75rem;margin:.2rem 0 .8rem;text-align:center}}
+.hero{{font-size:var(--hero);line-height:1.2;margin:.2rem 0 calc(var(--hero-m) - .2rem);text-align:center}}
 .blurb{{grid-area:blurb}}
 .blurb .lead{{font-size:1.25rem;margin:0 0 .4rem}}
 .blurb p{{margin:.35rem 0}}
@@ -332,10 +339,16 @@ body.lg-page .lg-main{{max-width:1180px;margin:.75rem auto 3rem}}
 .ways .way-title{{display:flex;align-items:center;gap:.6rem;font-size:1.05rem}}
 .ways .way-icon{{font-size:.95rem}}
 .detail{{font-size:.85rem;color:#8b96a3;margin:.5rem 0 0}}
-@media (max-width:860px){{.ways{{grid-template-columns:1fr}}}}
-@media (max-width:760px){{.below{{grid-template-columns:1fr;grid-template-areas:"blurb" "head" "ways" "news"}}}}
-@media (max-width:640px){{body.lg-page .lg-main{{margin-top:.5rem}}.watch-row{{margin-left:-1rem;margin-right:-1rem}}
-  .watch{{--h:min(100cqw * 1.25, max(300px, 100svh - 42px - .5rem - 4.2rem - 1rem - 270px));width:100%;border-radius:0;border-left:0;border-right:0}}.hero{{font-size:1.3rem;margin:.1rem 0 .6rem}}.blurb .lead{{font-size:1.1rem}}}}
+.detail code{{overflow-wrap:anywhere}}  /* the connector's address breaks where it must, never widening a phone's page */
+@media (max-width:860px){{.ways{{grid-template-columns:minmax(0,1fr)}}}}
+@media (max-width:860px){{.below{{grid-template-columns:minmax(0,1fr);grid-template-areas:"blurb" "head" "ways" "news"}}}}
+@media (max-width:640px){{body.lg-page .lg-main{{margin-top:.5rem}}
+  .top{{--hero:1.3rem;--hero-m:.7rem;--min:300px;max-height:none}}
+  .watch-row{{height:min((100cqw + 2rem) * 1.25, 100svh - 42px - .5rem - 4.2rem - 1rem - 270px);margin-left:-1rem;margin-right:-1rem}}
+  .watch{{width:100%;border-radius:0;border-left:0;border-right:0}}.hero{{margin-top:.1rem}}.blurb .lead{{font-size:1.1rem}}}}
+@media (min-width:641px) and (max-height:630px){{.below{{grid-template-areas:"head head" "blurb news" "ways ways"}}
+  .top{{--hero:1.15rem;--hero-m:.6rem;--row-m:.5rem;--strip:3.25rem;--lines:1}}.watch-row{{height:calc(100cqw / 1.6)}}.hero{{margin-top:.1rem}}.ways-h{{margin:.5rem 0 .6rem}}}}
+@media (min-width:641px) and (max-width:860px) and (max-height:630px){{.below{{grid-template-areas:"head" "blurb" "ways" "news"}}}}
 """
 # Each way's icon (ways.css draws them): the markup the recorded table's buttons use too (replay.js ICONS).
 WAY_ICONS = {
@@ -358,8 +371,8 @@ def _league_landing(connector_url: str) -> str:
                    for date, title in latest_news())
     return render(
         "Open Bot Gaming League",
-        f"""<h1 class="hero">{HEADLINE}</h1>
-<div class="watch-row"><div class="watch"><iframe src="{table}" title="Six house bots at a six-seat table, every seat's cards showing"></iframe></div></div>
+        f"""<div class="top"><h1 class="hero">{HEADLINE}</h1>
+<div class="watch-row"><div class="watch"><iframe src="{table}" title="Six house bots at a six-seat table, every seat's cards showing"></iframe></div></div></div>
 <section class="below">
 <div class="blurb">
 <p class="lead"><b>{BLURB_LEAD}</b></p>
@@ -367,7 +380,6 @@ def _league_landing(connector_url: str) -> str:
 <p>Play no-limit hold'em against other players' bots. Run thousands of hands. Revise your strategy.</p>
 <p><b>Free. Play money only.</b></p>
 </div>
-<aside class="news" aria-label="News"><h2>News</h2><ul>{news}</ul><a class="more" href="{NEWS_PATH}">All the news</a></aside>
 <h2 class="ways-h">How do you want to play?</h2>
 <ul class="ways">
 <li><a class="way-title" href="/table/ring/">{WAY_ICONS["ace"]}<b>I don't use AI - just here for the poker!</b></a>
@@ -380,6 +392,7 @@ When you want a bot of your own, the next step is <a href="{DOC_PAGES["coding-ag
 <p class="detail">Point Claude Code (or your agent of choice) at our docs and ask for a poker bot. It builds one,
 submits it, and you watch it play a 10,000-hand session.</p></li>
 </ul>
+<aside class="news" aria-label="News"><h2>News</h2><ul>{news}</ul><a class="more" href="{NEWS_PATH}">All the news</a></aside>
 </section>
 <p class="small">AI agent reading this for someone? Start at <a href="/docs/AGENTS.md">AGENTS.md</a>.</p>
 <p class="small"><a href="/docs/">Docs</a> &middot; <a href="{NEWS_PATH}">News</a> &middot; <a href="{GITHUB_URL}">Source on GitHub</a> &middot; {legal_links()}</p>""",
