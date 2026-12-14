@@ -63,7 +63,7 @@ manifest. Check any staged data dir with
   http from this machine. No image passes it; the ring table refuses it where `K_SERVICE` is set.
 - `OBGL_PUBLIC_URL=http://127.0.0.1:<port>` (the image bakes no issuer; a deploy sets prod's):
   it is the OAuth issuer and token audience, so it must be the URL clients actually use.
-  No GitHub/Google credentials are set, so the sign-in page offers no way to sign in: smoke checks the page and skips the signed-in steps.
+  No GitHub/Google credentials are set: the sign-in page offers the dev sign-in instead (below, "Signing in").
 - The OAuth store is the file store `<state dir>/oauth.json`, fresh per run (tokens do not
   outlive a run), not the image's Firestore. `OBGL_LOCAL_AUTH_STORE=firestore` keeps the
   image's Firestore store against a local emulator: it needs `FIRESTORE_EMULATOR_HOST` and
@@ -105,6 +105,21 @@ manifest. Check any staged data dir with
 - `OBGL_GIT_SHA` is passed as the Dockerfile's `--build-arg`, the way a real build
   passes it. A sha whose Dockerfile has no such `ARG` (before the /version commit) has no
   `/version` route either, and image.py says so.
+
+## Signing in
+
+`run.sh` sets `OBGL_DEV_SIGNIN=1`: the sign-in page offers "Continue with a local name (dev
+sign-in)", which asks for a name and signs you in as the account `dev:<name>` (1-32 of a-z, 0-9,
+`_` and `-`; the same name is the same account, for this run's store). No image sets it, and the
+server refuses to start with it where Cloud Run's `K_SERVICE` is set, when `OBGL_PUBLIC_URL`
+is not on this machine (127.0.0.1, localhost, ::1), or when it would listen anywhere else (`HOST`,
+or an `OBGL_LISTEN_FD` socket).
+
+Open the site at **`http://127.0.0.1:<port>/`** (9792 by default), the issuer run.sh sets: sign-in
+sends the browser to the issuer, so a page opened under another origin ends its sign-in at
+127.0.0.1. A proxy that routes only some paths to the stack cannot carry the site, which needs
+its whole origin (`/login`, `/authorize`, `/table/...`). `smoke.py --sign-in dev` signs in as
+`dev:tester` (a connector token) and `dev:smoke` (the account pages).
 
 ## Emulators (sessions through Pub/Sub)
 

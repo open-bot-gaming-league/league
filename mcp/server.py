@@ -53,6 +53,7 @@ filed in the store and that bucket (session_store.py).
 from __future__ import annotations
 
 import html
+import ipaddress
 import logging
 import os
 import re
@@ -74,6 +75,7 @@ from starlette.requests import Request  # noqa: E402
 from starlette.responses import FileResponse, HTMLResponse, JSONResponse, Response  # noqa: E402
 
 from oauth import OAuthConfig, register_login_routes  # noqa: E402
+from oauth.idp import DevIdP  # noqa: E402
 from doc_address import LEAGUE, served  # noqa: E402
 from markdown_lite import render_markdown  # noqa: E402
 from pages import CONNECT_PATH, CONNECT_STEPS, LEGAL_PAGES, SMALL_STYLE, connect_html, legal_links, render  # noqa: E402
@@ -863,6 +865,29 @@ def _register_ring_tools(server: MCPServer, ring: RingWeb, account: Callable[[],
         return ring_view(s)
 
 
+def refuse_dev_sign_in_beyond_loopback(oauth: OAuthConfig | None, host: str, sockets: list[socket.socket] | None) -> None:
+    """With the dev sign-in on (oauth/idp.py, DevIdP: any typed name is
+    an account), the server listens on this machine only: on HOST, or on
+    the socket OBGL_LISTEN_FD hands down, whichever it serves on. Anything
+    else (a wildcard, another interface, a socket that is not an IP one)
+    is a startup error, before anything is served: a loopback issuer says
+    where the browser is sent, not who can connect."""
+    if oauth is None or not any(isinstance(i, DevIdP) for i in oauth.idps):
+        return
+    if sockets:
+        for s in sockets:  # an IP socket's address only: an AF_UNIX one's could be named "127.0.0.1"
+            if s.family not in (socket.AF_INET, socket.AF_INET6):
+                raise ValueError(f"OBGL_DEV_SIGNIN serves on this machine only: the OBGL_LISTEN_FD socket is {s.family!r}, not an IP one")
+    for a in [s.getsockname()[0] for s in sockets] if sockets else [host]:
+        try:
+            ok = a == "localhost" or ipaddress.ip_address(a).is_loopback
+        except ValueError:
+            ok = False
+        if not ok:
+            raise ValueError(f"OBGL_DEV_SIGNIN serves on this machine only: it would listen on {a!r} "
+                             "(HOST, or the OBGL_LISTEN_FD socket, must be 127.0.0.1, ::1 or localhost)")
+
+
 def main() -> None:
     if os.environ.get("OBGL_TRANSPORT", "stdio") == "http":
         # OAuth only exists over HTTP: stdio has no bearer tokens (its one
@@ -897,6 +922,7 @@ def main() -> None:
         # (the tests, which hold their ports from the moment they pick them); then HOST and PORT are not used.
         listen = os.environ.get("OBGL_LISTEN_FD")
         sockets = [socket.socket(fileno=int(listen))] if listen else None
+        refuse_dev_sign_in_beyond_loopback(oauth, host, sockets)
         anyio.run(uvicorn.Server(config).serve, sockets)
     else:
         build_server().run("stdio")

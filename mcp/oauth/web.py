@@ -18,6 +18,7 @@ from __future__ import annotations
 import html
 import logging
 import os
+from urllib.parse import urlencode
 
 from mcp.server.mcpserver import MCPServer
 from starlette.requests import Request
@@ -26,7 +27,7 @@ from starlette.responses import HTMLResponse, RedirectResponse, Response
 from pages import feedback_link, legal_link
 
 from .allowlist import AllowlistUnavailable
-from .idp import callback_path
+from .idp import DEV_NAME_PATH, DevIdP, callback_path
 from .provider import LeagueOAuthProvider, NotInvited, SignInError
 
 logger = logging.getLogger(__name__)
@@ -288,3 +289,39 @@ def register_login_routes(server: MCPServer, provider: LeagueOAuthProvider) -> N
 
     for name in provider.idps:
         _idp_routes(name)
+    dev = provider.idps.get("dev")
+    if isinstance(dev, DevIdP):
+        _dev_routes(server, dev)
+
+
+def _dev_name_form(state: str, challenge: str, note: str = "") -> str:
+    return (
+        "<h1>Dev sign-in</h1>"
+        '<p class="who">This server is a local stack: you sign in as any name you type, '
+        "as the account <strong>dev:&lt;name&gt;</strong>. The same name is the same account.</p>"
+        + (f'<p class="small">{html.escape(note)}</p>' if note else "")
+        + f'<form method="post" action="{DEV_NAME_PATH}">'
+        f'<input type="hidden" name="state" value="{html.escape(state)}">'
+        f'<input type="hidden" name="code_challenge" value="{html.escape(challenge)}">'
+        '<p><label>Name <input name="name" autocomplete="username" required maxlength="32"></label></p>'
+        '<button class="idp">Sign in</button></form>'
+    )
+
+
+def _dev_routes(server: MCPServer, dev: DevIdP) -> None:
+    """The dev sign-in's own "authorize" page: a name, then back to its
+    callback with a code (idp.DevIdP)."""
+    @server.custom_route(DEV_NAME_PATH, methods=["GET"])
+    async def dev_name(request: Request) -> Response:
+        q = request.query_params
+        return league_page("Dev sign-in", _dev_name_form(q.get("state", ""), q.get("code_challenge", "")))
+
+    @server.custom_route(DEV_NAME_PATH, methods=["POST"])
+    async def dev_name_post(request: Request) -> Response:
+        form = await request.form()
+        state, challenge, name = (str(form.get(k) or "") for k in ("state", "code_challenge", "name"))
+        try:
+            code = dev.code_for(name.strip().lower(), challenge)
+        except ValueError as e:
+            return league_page("Dev sign-in", _dev_name_form(state, challenge, str(e)), status=400)
+        return _redirect(f"{callback_path(dev.name)}?{urlencode({'state': state, 'code': code})}")

@@ -9,13 +9,19 @@ MCP client (claude.ai) never sees the upstream IdP, and the upstream IdP
 never sees the MCP client.
 
 `UpstreamIdP` is the interface the sign-in routes use; `OAuth2IdP` is
-the one implementation (authorization code + PKCE, then one userinfo
-GET), and `github()` / `google()` configure it. Endpoints are
+the implementation for real IdPs (authorization code + PKCE, then one userinfo
+GET), and `github()` / `google()` configure it. `DevIdP` is the local
+stack's sign-in by name, never in a deploy (dev_from_env). Endpoints are
 constructor arguments so a test can point them at a fake IdP.
 """
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import re
+import secrets
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -197,6 +203,7 @@ def idps_from_env(env: Mapping[str, str], public_url: str) -> list[UpstreamIdP]:
         OBGL_GOOGLE_CLIENT_ID, OBGL_GOOGLE_CLIENT_SECRET, OBGL_GOOGLE_REDIRECT_URI
 
     Neither id nor secret set: that IdP is off (its button is hidden).
+    OBGL_DEV_SIGNIN adds the local stack's dev sign-in (dev_from_env).
     Only one of them set: a startup error, not a silently missing button.
     The redirect URI defaults to <public url>/login/<name>/callback; if
     set, its path must be exactly that (it is the route we serve)."""
@@ -213,4 +220,73 @@ def idps_from_env(env: Mapping[str, str], public_url: str) -> list[UpstreamIdP]:
         if urlparse(redirect_uri).path != callback_path(name):
             raise ValueError(f"{prefix}REDIRECT_URI must have the path {callback_path(name)}, got {redirect_uri!r}")
         out.append(factory(client_id, secret, redirect_uri))
+    dev = dev_from_env(env, public_url)
+    if dev is not None:
+        out.append(dev)
     return out
+
+
+# The local stack's sign-in (deploy/local), for a person at the dev box
+# with no GitHub or Google app: they type a name and are that account,
+# `dev:<name>`. It is an upstream IdP like the others, served by this
+# server itself: its "authorize" page is /login/dev/name (web.py), which
+# hands the browser back to the dev callback with a code bound to the
+# PKCE challenge, so the provider's steps (pending request, state, PKCE,
+# allowlist, account) are the same as for GitHub. It cannot be turned on
+# in a deploy: idps_from_env refuses it where Cloud Run's K_SERVICE is
+# set, and for any issuer that is not this machine.
+DEV_NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+DEV_CODE_SECONDS = 120
+
+
+@dataclass
+class DevIdP:
+    public_url: str
+    name: str = "dev"
+    label: str = "a local name (dev sign-in)"
+    clock: Callable[[], float] = time.time
+    _codes: dict[str, tuple[str, str, float]] = field(default_factory=dict)  # code -> (name, challenge, expiry)
+
+    def authorization_url(self, *, state: str, code_challenge: str) -> str:
+        return f"{self.public_url.rstrip('/')}{DEV_NAME_PATH}?{urlencode({'state': state, 'code_challenge': code_challenge})}"
+
+    def code_for(self, name: str, code_challenge: str) -> str:
+        """The code the name page sends back to the callback: one use,
+        two minutes, only redeemable with the challenge's verifier.
+        ValueError for a name DEV_NAME refuses."""
+        if not DEV_NAME.match(name) or not code_challenge:
+            raise ValueError("a dev name is 1-32 of a-z, 0-9, _ and -, starting with a letter or digit")
+        now = self.clock()
+        for c in [c for c, v in self._codes.items() if v[2] < now]:
+            del self._codes[c]
+        code = secrets.token_urlsafe(32)
+        self._codes[code] = (name, code_challenge, now + DEV_CODE_SECONDS)
+        return code
+
+    async def identify(self, *, code: str, code_verifier: str) -> UpstreamIdentity:
+        got = self._codes.pop(code, None)
+        if got is None or got[2] < self.clock():
+            raise UpstreamError("dev: unknown or expired code")
+        name, challenge, _ = got
+        if base64.urlsafe_b64encode(hashlib.sha256(code_verifier.encode()).digest()).decode().rstrip("=") != challenge:
+            raise UpstreamError("dev: code_verifier does not match the challenge")
+        return UpstreamIdentity(provider_user_id=name, display_name=name)
+
+
+DEV_NAME_PATH = "/login/dev/name"
+DEV_ENV = "OBGL_DEV_SIGNIN"
+_LOOPBACK = {"127.0.0.1", "localhost", "::1"}
+
+
+def dev_from_env(env: Mapping[str, str], public_url: str) -> DevIdP | None:
+    """OBGL_DEV_SIGNIN present (any value): the dev sign-in, which only
+    deploy/local/run.sh sets. Refused, as a startup error, where K_SERVICE
+    is in the environment (Cloud Run sets it in every service) and when
+    the issuer is not this machine's loopback address."""
+    if DEV_ENV not in env:
+        return None
+    if "K_SERVICE" in env:
+        raise ValueError(f"{DEV_ENV} is set where K_SERVICE is: the dev sign-in never runs in a Cloud Run service")
+    if urlparse(public_url).hostname not in _LOOPBACK:
+        raise ValueError(f"{DEV_ENV} needs an issuer on this machine (127.0.0.1, localhost or ::1), got {public_url!r}")
+    return DevIdP(public_url)

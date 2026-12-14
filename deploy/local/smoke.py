@@ -32,8 +32,9 @@ venv with mcp==2.3.0). Checks, printing one line each:
            mounted where the site has a ring table service (OBGL_RING_URL);
            absent (404) where it has none
 --sign-in IDP: click that IdP's button ("github") on the sign-in page. Only a server
-wired to a test IdP (mcp/oauth_testing.FakeIdP, as in mcp/test_smoke.py) lets a script
-through it; a real deployment or the local stack (run.sh) has no such IdP, so there the
+wired to a test IdP (mcp/oauth_testing.FakeIdP, as in mcp/test_smoke.py) or the local
+stack (run.sh: --sign-in dev, the dev sign-in, as dev:tester and dev:smoke) lets a script
+through it; a real deployment has no such IdP, so without --sign-in the
 signed-in steps (mcp, account) are skipped, and printed as skipped. The account step
 calls api/token/regenerate, which revokes that account's existing program token:
 use --sign-in against a test IdP's account only, never a real person's.
@@ -262,7 +263,13 @@ def account(base, idp, issuer=None):
     form = urlencode({"request": request_id}).encode()
     with browser.open(urllib.request.Request(f"{base}/login/{idp}", data=form, method="POST"), timeout=10) as r:
         landed = urlparse(r.url).path
-        assert landed in ("/table/sessions/", "/table/bots/"), r.url
+        if idp == "dev":  # the dev sign-in's own page: type a name (a test account, dev:smoke)
+            assert landed == "/login/dev/name", r.url
+            q = parse_qs(urlparse(r.url).query)
+            name = urlencode({"state": q["state"][0], "code_challenge": q["code_challenge"][0], "name": "smoke"}).encode()
+            with browser.open(urllib.request.Request(base + landed, data=name, method="POST"), timeout=10) as r2:
+                landed = urlparse(r2.url).path
+        assert landed in ("/table/sessions/", "/table/bots/"), landed
     print(f"account  {idp} sign-in at /table/: cookies {sorted(c.name for c in jar)}, landed on {landed}")
     status, info = call("GET", "/table/api/info")
     assert status == 200 and info["league"]["account"]["name"], (status, info)

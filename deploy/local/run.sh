@@ -96,8 +96,13 @@ export HOST=127.0.0.1 OBGL_STATE_DIR=$STATE
 # The site reaches the ring table service as a deploy's reaches obgl-ring.
 export OBGL_RING_URL=http://127.0.0.1:$RING_PORT/
 # OAuth's issuer is the URL clients reach us at: here, not the image's public
-# origin (a sha without OAuth ignores it).
+# origin (a sha without OAuth ignores it). Sign-in sends the browser to it, so
+# open the site at exactly this URL (README, "Signing in").
 export OBGL_PUBLIC_URL=http://127.0.0.1:$PORT
+# The dev sign-in (mcp/oauth/idp.py, DevIdP): any typed name is an account,
+# dev:<name>. Local only: the server refuses it where K_SERVICE is set and
+# for an issuer that is not this machine. (A sha without it ignores it.)
+export OBGL_DEV_SIGNIN=1
 # The OAuth store: the image's is Firestore; locally that is an emulator.
 # Default here: the file store in $STATE, so tokens last one run,
 # like a new instance's. OBGL_LOCAL_AUTH_STORE=firestore uses the image's

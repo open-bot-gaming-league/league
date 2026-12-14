@@ -199,9 +199,11 @@ async def mcp_client(url: str, access_token: str):
             yield client
 
 
-async def click_sign_in(http: httpx2.AsyncClient, base: str, request_id: str, button: str = "github") -> str:
+async def click_sign_in(http: httpx2.AsyncClient, base: str, request_id: str, button: str = "github",
+                        dev_name: str = "tester") -> str:
     """On the sign-in page for `request_id`, click the `button` IdP (a name
-    like "github": the fake IdP approves and sends the browser back).
+    like "github": the fake IdP approves and sends the browser back; "dev":
+    the dev sign-in's name page, given `dev_name`).
     Returns where our server then sends the browser (the client's redirect
     URI)."""
     page = await http.get(f"{base}/login", params={"request": request_id})
@@ -209,6 +211,16 @@ async def click_sign_in(http: httpx2.AsyncClient, base: str, request_id: str, bu
     assert f'action="/login/{button}"' in page.text, page.text
     r = await http.post(f"{base}/login/{button}", data={"request": request_id})
     assert r.status_code == 303, (r.status_code, r.text)
+    if button == "dev":  # the dev sign-in's own page, on this server: type a name
+        r = await http.get(urljoin(base, r.headers["location"]))
+        assert r.status_code == 200 and 'name="name"' in r.text, (r.status_code, r.text)
+        q = parse_qs(urlparse(str(r.url)).query)
+        r = await http.post(f"{base}/login/dev/name", data={"state": q["state"][0], "code_challenge": q["code_challenge"][0],
+                                                             "name": dev_name})
+        assert r.status_code == 303, (r.status_code, r.text)
+        r = await http.get(urljoin(base, r.headers["location"]))  # /login/dev/callback
+        assert r.status_code == 303, (r.status_code, r.text)
+        return r.headers["location"]
     r = await http.get(r.headers["location"])  # the (fake) IdP signs the user in
     assert r.status_code in (302, 307), (r.status_code, r.text)
     back = urlparse(r.headers["location"])
