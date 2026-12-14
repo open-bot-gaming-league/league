@@ -232,7 +232,8 @@ answers for which versions an owner may seat. A version is
 
 A version never measured (no `peak`) is refused (400), and so is one
 without its files. Its files come down over https (each at most 128 MiB,
-no redirect followed), and the module and the data are checked against
+no redirect followed; with `-local-files`, the local stack's, http from
+this machine too), and the module and the data are checked against
 their shas before anything is compiled. The `native` artifact is machine
 code the server runs as it is: only the caller vouches for it, so it must
 be one the league made itself, from storage no upload can write, and the

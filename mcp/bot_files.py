@@ -40,20 +40,26 @@ The interface is synchronous; bots.py calls it in a worker thread.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
+import ipaddress
 import json
 import os
 import re
 import secrets
 import tempfile
 import threading
+import time
 from collections.abc import Iterator
 from typing import Protocol
+from urllib.parse import quote, urlsplit
 
 import anyio.to_thread
 from starlette.requests import ClientDisconnect, Request
-from starlette.responses import JSONResponse, Response
+from starlette.responses import FileResponse, JSONResponse, Response
 
 UPLOAD_PATH = "/bots/upload/"
+FILES_PATH = "/bots/files/"  # a LocalFiles signed URL's: <public_url>/bots/files/<key>?exp=&sig=
 CHUNK = 8 << 20  # bytes read at a time
 MAX_CHUNK = 64 << 20  # the most one PUT to a local session may carry
 _ACCOUNT = re.compile(r"[A-Za-z0-9_-]+:[A-Za-z0-9_.@-]+")
@@ -128,13 +134,15 @@ class BotFiles(Protocol):
     def signed_url(self, key: str, seconds: int) -> str:
         """An https address that reads the file at key, and nothing else,
         for `seconds` (a V4 signed URL): for the ring table service, which
-        holds no credential (live_tables.RingVersions). NoSignedURLs where
-        there is no such thing."""
+        holds no credential (live_tables.RingVersions); LocalFiles's is an
+        http one on this machine. NoSignedURLs where there is no such
+        thing."""
         ...
 
 
 class NoSignedURLs(Exception):
-    """Files that can't be read from a signed URL: a directory's (LocalFiles)."""
+    """Files that can't be read from a signed URL here: a directory's
+    (LocalFiles) on a server whose public URL is not this machine."""
 
 
 class LocalFiles:
@@ -146,6 +154,7 @@ class LocalFiles:
     def __init__(self, root: str, public_url: str) -> None:
         self.root = os.path.abspath(root)
         self.public_url = public_url.rstrip("/")
+        self._signing = secrets.token_bytes(32)  # signed_url's key, this store's alone
         os.makedirs(os.path.join(self.root, ".sessions"), exist_ok=True)
         self._lock = threading.Lock()  # one session write (or end) at a time
 
@@ -167,8 +176,35 @@ class LocalFiles:
         return f"{self.public_url}{UPLOAD_PATH}{upload_id}"
 
     def signed_url(self, key: str, seconds: int) -> str:
-        raise NoSignedURLs("files in a directory have no signed URLs: no version can sit at a ring table "
-                           "this server calls (run it with Cloud Storage, OBGL_BOT_STORE=gcs:<bucket>)")
+        """A URL on this server that reads the file at key for `seconds`,
+        served at /bots/files/ (register_local_routes): the local stack's
+        stand-in for a V4 signed URL, for a ring table on this machine
+        (ringtable -local-files). Signed with a key made when this store
+        was, so a URL holds no longer than the server that made it. Only
+        where the server's public URL is this machine: elsewhere,
+        NoSignedURLs."""
+        if not _loopback(self.public_url):
+            raise NoSignedURLs("files in a directory are signed for only on this machine (the local stack), and "
+                               f"this server is {urlsplit(self.public_url).hostname}: no version can sit at its ring "
+                               "table (run it with Cloud Storage, OBGL_BOT_STORE=gcs:<bucket>)")
+        self._path(key)
+        exp = int(time.time()) + seconds
+        return f"{self.public_url}{FILES_PATH}{quote(key, safe='/')}?exp={exp}&sig={self._sign(key, exp)}"
+
+    def _sign(self, key: str, exp: int) -> str:
+        return hmac.new(self._signing, f"{key}\n{exp}".encode(), hashlib.sha256).hexdigest()
+
+    def signed_path(self, key: str, exp: str, sig: str) -> str | None:
+        """The file a signed_url URL reads, while it holds: None for a
+        signature this store didn't make, one past its time, or no file."""
+        if not (exp.isascii() and exp.isdigit()) or int(exp) < time.time() \
+                or not hmac.compare_digest(sig.encode(), self._sign(key, int(exp)).encode()):
+            return None
+        try:
+            path = self._path(key)
+        except ValueError:
+            return None
+        return path if os.path.isfile(path) else None
 
     def size(self, key: str) -> int | None:
         got = self.stat(key)
@@ -308,9 +344,29 @@ class LocalFiles:
         return 200, {}, ""
 
 
-def register_upload_routes(server, files: LocalFiles) -> None:
-    """The upload protocol, for a LocalFiles store. No program token: the
-    session's address is the permission, as a Cloud Storage session's is."""
+def _loopback(url: str) -> bool:
+    """Whether url's host is this machine."""
+    host = urlsplit(url).hostname or ""
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def register_local_routes(server, files: LocalFiles) -> None:
+    """For a LocalFiles store: the upload protocol, and its signed URLs'
+    reads. No program token: a session's address is the permission, as a
+    Cloud Storage session's is, and a signed URL's signature is."""
+
+    async def read(request: Request) -> Response:
+        q = request.query_params
+        path = await anyio.to_thread.run_sync(
+            lambda: files.signed_path(request.path_params["key"], q.get("exp", ""), q.get("sig", "")))
+        if path is None:
+            return JSONResponse({"error": "not a signed URL that reads a file now"}, status_code=403)
+        return FileResponse(path, media_type="application/octet-stream")
 
     async def upload(request: Request) -> Response:
         upload_id = request.path_params["upload_id"]
@@ -342,3 +398,4 @@ def register_upload_routes(server, files: LocalFiles) -> None:
         return Response(status_code=status, headers=headers)
 
     server.custom_route(UPLOAD_PATH + "{upload_id}", methods=["PUT"])(upload)
+    server.custom_route(FILES_PATH + "{key:path}", methods=["GET"])(read)

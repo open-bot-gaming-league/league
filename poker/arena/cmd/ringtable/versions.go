@@ -270,15 +270,15 @@ func (b *budget) give(n uint64) {
 }
 
 // urlSource brings a version's files down from the signed URLs its
-// caller gives: https only (with local, http to this machine too: a
-// test's server), never following a redirect. Its errors are its own
+// caller gives: https only (with local, http to this machine too:
+// -local-files), never following a redirect. Its errors are its own
 // words, the URL's scheme and host (never its path or its query, which
 // holds the signature) and a status code: never the HTTP client's or the
 // far end's text, which might quote the URL.
 type urlSource struct {
 	client *http.Client
 	max    int64 // the most bytes a file may have
-	local  bool  // http to this machine is let in too: a test's file server only
+	local  bool  // http to this machine is let in too: -local-files (the local stack's web), or a test's server
 }
 
 // newURLSource is a urlSource whose client follows no redirect: the URL

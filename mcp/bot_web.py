@@ -41,7 +41,7 @@ from dataclasses import replace
 from mcp.server.mcpserver import MCPServer
 from starlette.requests import Request
 
-from bot_files import LocalFiles, register_upload_routes
+from bot_files import LocalFiles, register_local_routes
 from bots import Bots, FinalizeQueue, GoBotCheck, Limits, Refused
 from jobs import starter_from_env
 from oauth.store import AuthStore
@@ -126,4 +126,4 @@ def register_bot_routes(server: MCPServer, web: AccountWeb, bots: Bots | None,
     server.custom_route(api, methods=["GET"])(run(listing))
     server.custom_route(f"{api}/sessions", methods=["POST"])(run(again))
     if bots is not None and isinstance(bots.files, LocalFiles):
-        register_upload_routes(server, bots.files)
+        register_local_routes(server, bots.files)

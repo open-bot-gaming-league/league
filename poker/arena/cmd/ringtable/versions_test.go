@@ -739,3 +739,22 @@ func TestAVersionNeedsTheService(t *testing.T) {
 		}
 	}
 }
+
+// -local-files is the local stack's: refused in a Cloud Run service
+// (K_SERVICE set), and without -snapshots, which alone seats a version.
+func TestCheckLocalFiles(t *testing.T) {
+	for _, c := range []struct {
+		on, snapshots bool
+		service, want string
+	}{
+		{false, false, "obgl-ring", ""},
+		{true, true, "", ""},
+		{true, true, "obgl-ring", "local stack"},
+		{true, false, "", "-snapshots"},
+	} {
+		err := checkLocalFiles(c.on, c.snapshots, c.service)
+		if (c.want == "") != (err == nil) || err != nil && !strings.Contains(err.Error(), c.want) {
+			t.Fatalf("%+v: %v", c, err)
+		}
+	}
+}

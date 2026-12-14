@@ -55,6 +55,11 @@ manifest. Check any staged data dir with
   `RING_ADDR=127.0.0.1:9791`, so run.sh `sed`s that one line in the per-sha copy (it must
   match exactly once, or run.sh stops). Override: `OBGL_LOCAL_RING_PORT`. The ring table is **on** by default here (`OBGL_RING=1`,
   so a local run serves what a ring-enabled deploy serves); `OBGL_RING=0` turns it off.
+- The ring table also runs with `-snapshots -local-files` (a second `sed` on its line, same
+  rule), so a chair may hold a coach's version as at the ring table service: the site signs
+  URLs to the version's files on itself (`/bots/files/`), and `-local-files` lets the ring
+  table take http from this machine. No image passes it; the ring table refuses it where
+  `K_SERVICE` is set.
 - `OBGL_PUBLIC_URL=http://127.0.0.1:<port>` (the image bakes no issuer; a deploy sets prod's):
   it is the OAuth issuer and token audience, so it must be the URL clients actually use.
   No GitHub/Google credentials are set, so the sign-in page offers no way to sign in: smoke checks the page and skips the signed-in steps.

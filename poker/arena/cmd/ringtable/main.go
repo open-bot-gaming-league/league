@@ -20,6 +20,9 @@
 // table's snapshot), a chair may also hold a coach's version, whose files
 // it brings down from the URLs that caller gives (-work keeps them), and
 // -memory caps what the seats of every table hold in all (API.md, "Room").
+// Those URLs are https; with -local-files (the local stack, never a
+// service) they may also be http on this machine, where the web serves a
+// version's files itself.
 //
 // With -record FILE it serves nothing: it plays -hands hands at one table
 // only watched, opened with -seed, and writes them to FILE as the page
@@ -30,6 +33,7 @@ package main
 
 import (
 	"embed"
+	"errors"
 	"flag"
 	"fmt"
 	"io/fs"
@@ -76,10 +80,14 @@ func main() {
 	memory := flag.Uint64("memory", 0, "the bytes of memory the seats of every table may hold in all: what would hold more is refused, busy (0: no limit; needs -snapshots)")
 	var peaks botFlags
 	flag.Var(&peaks, "peak", "with -memory, a pool bot's peak memory, Name=bytes (repeat it): its seats are limited to half again as much (a bot with none, to a seat's whole limit), and every chair holds the largest of these")
+	localFiles := flag.Bool("local-files", false, "with -snapshots, a version's files may come over http from this machine too: the local stack's web, which serves them itself; never in a service (K_SERVICE set)")
 	work := flag.String("work", "", "where the coaches' versions' files are kept as they come down (default: a new folder in the system's temporary one)")
 	flag.Parse()
 	if *memory > 0 && !*snapshots {
 		log.Fatal("ringtable: -memory refuses tables busy, for a caller that keeps them and opens them elsewhere: it needs -snapshots")
+	}
+	if err := checkLocalFiles(*localFiles, *snapshots, os.Getenv("K_SERVICE")); err != nil {
+		log.Fatal(err)
 	}
 	reserves, err := reservesOf(peaks, *memory > 0)
 	if err != nil {
@@ -110,6 +118,11 @@ func main() {
 	}
 	s := newServer(pool, *hands, *maxTables, *idle)
 	s.snapshots = *snapshots
+	if *localFiles {
+		src := newURLSource(maxFile)
+		src.local = true
+		s.versions.Source = src
+	}
 	if *memory > 0 {
 		s.mem = &budget{limit: *memory}
 	}
@@ -216,6 +229,22 @@ func precompile(args []string) error {
 			return err
 		}
 		log.Printf("ringtable: precompiled %s as %s in %d ms (%d bytes)", p, out, time.Since(t0).Milliseconds(), len(native))
+	}
+	return nil
+}
+
+// checkLocalFiles refuses -local-files where it does not belong: without
+// -snapshots (no version sits without it), or in a Cloud Run service
+// (kService, $K_SERVICE, set), where http on this machine could be
+// anything in the container but the league's storage.
+func checkLocalFiles(on, snapshots bool, kService string) error {
+	switch {
+	case !on:
+		return nil
+	case kService != "":
+		return fmt.Errorf("ringtable: -local-files is for the local stack, and this is the service %q: a version's files come over https", kService)
+	case !snapshots:
+		return errors.New("ringtable: -local-files brings versions' files, and only -snapshots seats a version")
 	}
 	return nil
 }

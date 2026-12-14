@@ -252,7 +252,7 @@ def test_the_ring_service_runs_the_ring_table_alone_on_its_port(tmp_path):
     and OBGL_RING_PEAKS give its memory cap and the pool's peaks."""
     args = _ring_service(tmp_path, {"PORT": "9123"})
     assert args[:8] == ["-addr", ":9123", "-snapshots", "-tables", "2", "-native", "./arena/ring/native", "-bot"]
-    assert "-memory" not in args and "-peak" not in args
+    assert "-memory" not in args and "-peak" not in args and "-local-files" not in args
     bots = [args[i + 1] for i, a in enumerate(args) if a == "-bot"]
     assert len(bots) == 6 and bots[0].startswith("Bass=")
     (tmp_path / "b").mkdir()
@@ -260,3 +260,11 @@ def test_the_ring_service_runs_the_ring_table_alone_on_its_port(tmp_path):
                                           "OBGL_RING_PEAKS": "Bass=1000 Perch=2000", "OBGL_RING_BOTS": "Bass=./b.wasm"})
     assert args == ["-addr", ":8080", "-snapshots", "-tables", "5", "-native", "./arena/ring/native", "-bot", "Bass=./b.wasm",
                     "-memory", "3221225472", "-peak", "Bass=1000", "-peak", "Perch=2000"]
+
+
+def test_the_image_never_lets_a_ring_table_take_files_from_this_machine():
+    """ringtable -local-files (a version's files over http on this
+    machine) is the local stack's alone (run.sh adds it): no branch of the
+    image's entrypoint passes it, the service's or the site's."""
+    with open(os.path.join(MCP, "..", "deploy", "cloudrun", "entrypoint.sh"), encoding="utf-8") as f:
+        assert "local-files" not in f.read()

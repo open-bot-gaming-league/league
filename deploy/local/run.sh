@@ -81,6 +81,16 @@ if [ ! -e "$TREE/.built" ]; then
     [ "$(grep -c '^  RING_ADDR=127.0.0.1:9791$' "$EP")" = 1 ] || die "entrypoint.sh no longer has the RING_ADDR line run.sh patches"
     sed -i "s|^  RING_ADDR=127.0.0.1:9791\$|  RING_ADDR=127.0.0.1:$RING_PORT|" "$EP"
   fi
+  # And the ring table seats coaches' versions, as the ring table service
+  # does, their files from this server (its bots are files in a directory,
+  # read by signed URLs on this machine): -snapshots -local-files, which no
+  # image passes. Must match exactly once, where a sha has the service.
+  if grep -q 'OBGL_SERVICE' "$EP"; then
+    RING_LINE='^  ./arena/bin/ringtable -addr "$RING_ADDR" .* -native ./arena/ring/native "$@" &$'
+    [ "$(grep -c "$RING_LINE" "$EP")" = 1 ] || die "entrypoint.sh no longer has the ring table line run.sh patches"
+    sed -i "s|^\(  ./arena/bin/ringtable -addr \"\$RING_ADDR\" .* -native ./arena/ring/native\) \"\$@\" &\$|\1 -snapshots -local-files \"\$@\" \&|" "$EP"
+    [ "$(grep -c -- '-snapshots -local-files "\$@" &$' "$EP")" = 1 ] || die "run.sh's ring table patch didn't take"
+  fi
   touch "$TREE/.built"
 fi
 # --- run: the image's ENV, then the entrypoint, with the local overrides ---------

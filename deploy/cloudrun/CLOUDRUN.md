@@ -562,8 +562,11 @@ What the site needs for it, beyond the service (`OBGL_RING_URL` naming it):
   service account granted `roles/iam.serviceAccountTokenCreator` on
   itself (for `iam.serviceAccounts.signBlob`). A URL reads only what that
   account may read: it already reads the bots' bucket. With bots kept in a
-  directory (`OBGL_BOT_STORE=local:`, the local stack) there are no signed
-  URLs, and no version can sit at the table.
+  directory (`OBGL_BOT_STORE=local:`, the local stack) the site signs URLs
+  on itself instead (`/bots/files/`, HMAC'd with a key made at start,
+  only while its public URL is this machine), for a ring table run with
+  `-local-files`, which takes http from this machine; no image passes it,
+  and the ring table refuses it where `K_SERVICE` is set.
 
 ## Docs: what the service serves
 
