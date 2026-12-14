@@ -91,6 +91,7 @@ class RingWeb:
     def __init__(self, web: AccountWeb, client: TableClient, live: LiveTables, versions: RingVersions) -> None:
         self.web, self.client, self.live, self.versions = web, client, live, versions
         self._threads: anyio.CapacityLimiter | None = None
+        self._versions = False  # the ring table seats versions (seats_versions)
 
     async def _ring(self, call):
         """Run one blocking call to the ring table service in a worker
@@ -208,6 +209,20 @@ class RingWeb:
             s = {**s, "next": self.joined_next()}
         return s
 
+    async def seats_versions(self) -> None:
+        """Refuse (404) a chair given to a version unless the ring table
+        seats them (api/info's versions: the ring table service, with
+        -snapshots), before any of its files is signed for: the ring table
+        in this server's own container never seats one. Asked once; a ring
+        table that seats versions always will."""
+        if self._versions:
+            return
+        got = await self._ring(lambda: self.client.call("GET", "api/info"))
+        if got.body.get("versions") is not True:
+            raise ApiError(404, "this table seats no versions of your bots here: a chair can hold a bot from the pool, "
+                                "you, or an agent")
+        self._versions = True
+
     async def version(self, account: str | None, wanted) -> dict:
         """The ring table's version for a chair the owner gives one of
         their versions: wanted is {name, version} (their bot's name and the
@@ -217,6 +232,7 @@ class RingWeb:
                 or not isinstance(wanted["name"], str) or type(wanted["version"]) is not int:
             raise ApiError(400, "a chair given to a version names one of your bots and its version: "
                                 '{"to": "version", "version": {"name": "...", "version": N}}')
+        await self.seats_versions()  # before anything is signed
         try:
             return await self.versions.seat(account, wanted["name"], wanted["version"])
         except (Refused, NoSignedURLs) as e:

@@ -718,9 +718,18 @@ func TestAVersionNeedsTheService(t *testing.T) {
 	st := openPlay(t, ts, owner)
 	v := versionOf(t, f, "Mine v1", "m", guest(t, seatsGuest), "")
 	v.Files.Native = f.put("/native", []byte("machine code"))
+	var in info
+	if code := call(t, ts, "GET", "/api/info", nil, &in); code != 200 || in.Versions {
+		t.Fatalf("info without -snapshots: %d, versions %v", code, in.Versions)
+	}
 	if _, code := toVersion(t, ts, st, owner, 1, v); code != 404 {
 		t.Fatalf("a version given to a server without -snapshots: %d", code)
 	}
+	s.snapshots = true
+	if code := call(t, ts, "GET", "/api/info", nil, &in); code != 200 || !in.Versions {
+		t.Fatalf("info with -snapshots: %d, versions %v", code, in.Versions)
+	}
+	s.snapshots = false
 	loaded(t, s)
 	f.mu.Lock()
 	defer f.mu.Unlock()

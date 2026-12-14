@@ -282,12 +282,13 @@ type info struct {
 	BuyIn      int      `json:"buyIn"`
 	Hands      int      `json:"hands"` // the most a table plays
 	Pool       []string `json:"pool"`
-	Mine       string   `json:"mine,omitempty"` // the owner's table to play at, if they have one open
+	Mine       string   `json:"mine,omitempty"`     // the owner's table to play at, if they have one open
+	Versions   bool     `json:"versions,omitempty"` // a chair may hold a coach's version: only with -snapshots
 }
 
 // info is the server's settings and, for an owner, their play table's id.
 func (s *server) info(owner string) info {
-	in := info{Seats: seats, SmallBlind: session.SmallBlind, BigBlind: session.BigBlind, BuyIn: session.BuyIn, Hands: s.hands}
+	in := info{Seats: seats, SmallBlind: session.SmallBlind, BigBlind: session.BigBlind, BuyIn: session.BuyIn, Hands: s.hands, Versions: s.snapshots}
 	if owner != "" {
 		s.mu.Lock()
 		if s.tables[s.mine[owner]] != nil {

@@ -39,6 +39,9 @@ class Script:
         return a
 
 
+SEATS_VERSIONS = {"seats": 6, "versions": True}  # the ring table service's api/info
+
+
 def ring(client, bots=None, store=None):
     store = store or MemoryStore()
     return RingWeb(None, client, lt.LiveTables(store), lt.RingVersions(bots)), store
@@ -84,7 +87,7 @@ def test_info_names_the_kept_table_where_the_instance_has_none():
 
 def test_a_chair_given_to_a_version_carries_the_webs_version_and_never_the_clients():
     files = Files()
-    c = Script(Answer(state(), []), Answer(state(), []))
+    c = Script(Answer(SEATS_VERSIONS, []), Answer(state(), []), Answer(state(), []))
     rw, _ = ring(c, Bots(versions(), files))
     evil = {"name": "Mine", "version": 3, "files": {"module": "https://evil.example/x", "native": "https://evil.example/n"}}
     with pytest.raises(ApiError) as e:  # a version with anything but its name and number is refused
@@ -99,9 +102,28 @@ def test_a_chair_given_to_a_version_carries_the_webs_version_and_never_the_clien
     for n, why in ((1, "six-seat"), (9, "no version")):
         with pytest.raises(ApiError, match=why):
             asyncio.run(rw.play(A, "POST", "chair", {"chair": 2, "to": "version", "version": {"name": "Mine", "version": n}}))
-    rw, _ = ring(Script(), None)
+    rw, _ = ring(Script(Answer(SEATS_VERSIONS, [])), None)
     with pytest.raises(ApiError, match="keeps no bots"):
         asyncio.run(rw.play(A, "POST", "chair", {"chair": 2, "to": "version", "version": {"name": "Mine", "version": 3}}))
+
+
+def test_a_ring_table_that_seats_no_versions_is_not_given_one_and_nothing_is_signed():
+    """The ring table in this server's own container (no -snapshots) seats
+    no version: the web refuses a chair given one (404) before signing for
+    its files, and asks api/info only once it says it does."""
+    files = Files()
+    c = Script(Answer({"seats": 6}, []))
+    rw, _ = ring(c, Bots(versions(), files))
+    with pytest.raises(ApiError, match="seats no versions") as e:
+        asyncio.run(rw.play(A, "POST", "chair", {"chair": 2, "to": "version", "version": {"name": "Mine", "version": 3}},
+                            table="feedfacefeedface"))
+    assert e.value.status == 404 and files.signed == [] and [x[1] for x in c.calls] == ["api/info"]
+    c = Script(Answer(SEATS_VERSIONS, []), Answer(state(), []), Answer(state(), []))
+    rw, _ = ring(c, Bots(versions(), files))
+    for _ in range(2):
+        asyncio.run(rw.play(A, "POST", "chair", {"chair": 2, "to": "version", "version": {"name": "Mine", "version": 3}},
+                            table="feedfacefeedface"))
+    assert [x[1] for x in c.calls] == ["api/info", "api/chair", "api/chair"] and files.signed
 
 
 def test_a_kept_table_is_restored_with_fresh_urls_and_the_call_made_again():
