@@ -283,7 +283,11 @@ with an error, as when a replacement fails to start. A `new` or a `restore` whos
 or a chair change whose newcomer, would hold more than `BYTES` in all is
 refused busy (503) in the same way. The count is of the seats' wasm memory
 only, not of the files kept or the compiled modules, so `-memory` is set
-below what the server has, with room for them.
+below what the server has, with room for them. A version's files are
+kept while any seat holds it, as its memory is: the last to let go of it
+deletes them, and the server logs `version's files deleted`. One seated
+again comes down again. Its compiled module stays for as long as the
+server runs: one for each version it has seated.
 
 ## Snapshots
 

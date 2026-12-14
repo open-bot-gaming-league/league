@@ -18,7 +18,8 @@
 //
 // As its own service (-snapshots, behind the one caller that keeps each
 // table's snapshot), a chair may also hold a coach's version, whose files
-// it brings down from the URLs that caller gives (-work keeps them), and
+// it brings down from the URLs that caller gives (kept in a folder of its
+// own under -work while a seat holds the version), and
 // -memory caps what the seats of every table hold in all (API.md, "Room").
 // Those URLs are https; with -local-files (the local stack, never a
 // service) they may also be http on this machine, where the web serves a
@@ -81,7 +82,7 @@ func main() {
 	var peaks botFlags
 	flag.Var(&peaks, "peak", "with -memory, a pool bot's peak memory, Name=bytes (repeat it): its seats are limited to half again as much (a bot with none, to a seat's whole limit), and each table holds the largest of these spare, for a bot that replaces one that stopped")
 	localFiles := flag.Bool("local-files", false, "with -snapshots, a version's files may come over http from this machine too: the local stack's web, which serves them itself; never in a service (K_SERVICE set)")
-	work := flag.String("work", "", "where the coaches' versions' files are kept as they come down (default: a new folder in the system's temporary one)")
+	work := flag.String("work", "", "the folder in which this process makes its own folder for the coaches' versions' files, kept while a seat holds them (default: the system's temporary one)")
 	flag.Parse()
 	if *memory > 0 && !*snapshots {
 		log.Fatal("ringtable: -memory refuses tables busy, for a caller that keeps them and opens them elsewhere: it needs -snapshots")
@@ -126,12 +127,6 @@ func main() {
 	if *memory > 0 {
 		s.mem = &budget{limit: *memory}
 	}
-	if *work == "" {
-		if *work, err = os.MkdirTemp("", "ringtable-"); err != nil {
-			log.Fatal(err)
-		}
-	}
-	s.versions.Work = *work
 	page, err := fs.Sub(static, "static")
 	if err != nil {
 		log.Fatal(err)
@@ -150,6 +145,9 @@ func main() {
 		}
 		log.Printf("ringtable: recorded %d hands at seed %s to %s", n, *seed, *recordTo)
 		return
+	}
+	if s.versions.Work, err = workDir(*work); err != nil {
+		log.Fatal(err)
 	}
 	l, err := net.Listen("tcp", *addr) // the address bound, said below: with port 0, the one the system picked
 	if err != nil {
@@ -247,4 +245,15 @@ func checkLocalFiles(on, snapshots bool, kService string) error {
 		return errors.New("ringtable: -local-files brings versions' files, and only -snapshots seats a version")
 	}
 	return nil
+}
+
+// workDir makes the folder this process keeps versions' files in, a new
+// one inside parent ("": the system's temporary folder): the server
+// deletes a version's files when its own seats are done with them, so no
+// other process may share the folder, as two given the same -work would.
+// The folder outlives the process: on Cloud Run the instance's files,
+// kept in its memory, go with the instance; elsewhere it is left for
+// whoever cleans -work.
+func workDir(parent string) (string, error) {
+	return os.MkdirTemp(parent, "ringtable-")
 }

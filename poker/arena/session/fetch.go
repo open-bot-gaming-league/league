@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io/fs"
 	"log/slog"
@@ -310,6 +311,31 @@ func (f Fetcher) native(ctx context.Context, w Want) (string, error) {
 		}
 		return os.Rename(tmp, path)
 	})
+}
+
+// Release deletes what Fetch keeps in Work of a module and of a data
+// ("" for none): their files and the league's artifact of the module. One
+// wanted again is brought down again. The module's program stays compiled
+// in this process. The caller says when nothing needs the files: a Fetch
+// of either still under way, or a bot loaded from them still running (a
+// bot reads its data as it plays), must not have them deleted from under
+// it.
+func (f Fetcher) Release(module, data string) error {
+	if f.Work == "" {
+		return nil
+	}
+	var errs []error
+	if isSHA(module) {
+		for _, p := range []string{filepath.Join(f.Work, "modules", module+".wasm"), filepath.Join(f.Work, "native", module+".native")} {
+			if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				errs = append(errs, err)
+			}
+		}
+	}
+	if isSHA(data) {
+		errs = append(errs, os.RemoveAll(filepath.Join(f.Work, "data", data)))
+	}
+	return errors.Join(errs...)
 }
 
 // temp is the name of a new file in Work's folder sub, for a file coming

@@ -60,6 +60,9 @@ type player struct {
 	held        uint64
 	mem         *budget
 	loadStarted bool
+	// keeps is the server keeping its version's files for it (hold),
+	// until it lets go of them (letGo).
+	keeps *server
 }
 
 // Fault passes on the bot's fault, so that the table stands up a bot that
@@ -90,6 +93,7 @@ func (p *player) close() {
 	}
 	p.mem.give(p.held)
 	p.held = 0
+	p.letGo()
 }
 
 type server struct {
@@ -125,6 +129,8 @@ type server struct {
 	opening int
 	// loading counts the loads of versions under way (load).
 	loading sync.WaitGroup
+	// kept counts the seats holding each version's files.
+	kept kept
 }
 
 func newServer(pool []entrant, hands, maxTables int, idle time.Duration) *server {

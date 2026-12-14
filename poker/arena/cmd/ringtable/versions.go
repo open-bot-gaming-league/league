@@ -137,6 +137,7 @@ func (tb *table) pending(v version) (*player, error) {
 func (s *server) load(tb *table, ps []*player, vs []version) {
 	for _, p := range ps {
 		p.loadStarted = true
+		s.hold(p)
 	}
 	wants := make([]session.Want, len(vs))
 	for i, v := range vs {
@@ -185,6 +186,7 @@ func (s *server) load(tb *table, ps []*player, vs []version) {
 				p.loading = false
 				p.mem.give(p.held)
 				p.held = 0
+				p.letGo()
 				continue
 			}
 			p.Bot, p.loading = bots[i], false
@@ -193,6 +195,69 @@ func (s *server) load(tb *table, ps []*player, vs []version) {
 			}
 		}
 	}()
+}
+
+// kept counts, by sha, the seats that hold each module's and data's files
+// (session.Fetcher), from a seat's load beginning (hold) until the seat
+// has closed and its load has ended (letGo). The last seat to let go of a
+// module or a data deletes its files: a long-running server keeps on disk
+// only what its tables seat. One seated again is brought down again. A
+// module's program stays compiled: dropping it and compiling it again
+// grew the process each time, where keeping it does not.
+type kept struct {
+	mu      sync.Mutex
+	modules map[string]int
+	data    map[string]int
+}
+
+// hold counts p's version as held by p, which lets go of it (letGo).
+func (s *server) hold(p *player) {
+	s.kept.mu.Lock()
+	defer s.kept.mu.Unlock()
+	if s.kept.modules == nil {
+		s.kept.modules, s.kept.data = map[string]int{}, map[string]int{}
+	}
+	s.kept.modules[p.version.Module]++
+	if p.version.Data != "" {
+		s.kept.data[p.version.Data]++
+	}
+	p.keeps = s
+}
+
+// letGo is p's seat done with its version: it has closed, and its load
+// has ended. The caller holds p's table's lock.
+func (p *player) letGo() {
+	s := p.keeps
+	if s == nil {
+		return
+	}
+	p.keeps = nil
+	k := &s.kept
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	module, data := p.version.Module, p.version.Data
+	if k.modules[module]--; k.modules[module] > 0 {
+		module = ""
+	} else {
+		delete(k.modules, module)
+	}
+	if data != "" {
+		if k.data[data]--; k.data[data] > 0 {
+			data = ""
+		} else {
+			delete(k.data, data)
+		}
+	}
+	if module == "" && data == "" {
+		return
+	}
+	// Under k.mu: a seat that holds either again (hold) brings it down
+	// only once it is gone.
+	if err := s.versions.Release(module, data); err != nil {
+		s.log.Warn("version not released", "module", module, "data", data, "err", err.Error())
+		return
+	}
+	s.log.Info("version's files deleted", "module", module, "data", data)
 }
 
 // waitsToLoad says whether the table waits for a bot still loading before

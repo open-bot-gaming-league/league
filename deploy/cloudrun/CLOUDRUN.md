@@ -525,7 +525,11 @@ it. The spare holds one bot at a time: a second replacement at that table
 while the first holds it and the service is still full ends the table with
 an error. A person or an agent holds none. The
 count leaves out the files and the compiled modules, so the cap is set
-below the instance's memory. Neither is set until the service's peaks are
+below the instance's memory. A version's files are kept on disk while a
+seat holds it: the last seat to let go of it (it stood up, or its table
+ended) deletes them, and a version seated again comes down again. Its
+compiled module stays for as long as the instance runs, one for each
+version seated there. Neither is set until the service's peaks are
 measured on staging. The service must have no caller but the site: it runs
 the league's precompiled artifact of a version as the site gives it.
 

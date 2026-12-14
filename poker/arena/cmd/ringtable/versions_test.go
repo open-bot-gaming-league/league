@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -208,6 +210,252 @@ func TestAVersionSitsFromItsURLs(t *testing.T) {
 	}
 	if st.Seats[2].Name != "Mine v3" || st.Seats[2].Hands < 2 {
 		t.Fatalf("the version did not play on: %+v", st.Seats[2])
+	}
+}
+
+// keptFiles is what the server keeps of versions' files: modules, the
+// league's artifacts and data folders.
+func keptFiles(s *server) []string {
+	var got []string
+	for _, sub := range []string{"modules", "native", "data"} {
+		es, _ := os.ReadDir(filepath.Join(s.versions.Work, sub))
+		for _, e := range es {
+			got = append(got, sub+"/"+e.Name())
+		}
+	}
+	return got
+}
+
+// toSitting deals on until chair c is sat by name, at the owner's turn.
+func toSitting(t *testing.T, ts *httptest.Server, st state, owner string, c int, name string) state {
+	t.Helper()
+	st = toOwnersTurn(t, ts, st, owner, 0)
+	for k := 0; st.Seats[c].Name != name; k++ {
+		if k > 20 {
+			t.Fatalf("chair %d never sat %q: %+v", c, name, st.Seats[c])
+		}
+		st = toOwnersTurn(t, ts, playOn(t, ts, st, owner), owner, 0)
+	}
+	return st
+}
+
+// A version a chair is given and then given away is let go of once its
+// seat has closed: its files are deleted, and the server keeps on disk
+// what it kept before, however often it comes and goes; each time it
+// comes back its files come down again. While another chair still sits
+// it, its files stay, and that chair plays on with its data. The table's
+// end lets go of the last.
+func TestAVersionNoChairHoldsIsLetGo(t *testing.T) {
+	f := serveFiles(t)
+	s, ts, logged := versionServer(t)
+	owner := "github:1"
+	st := openPlay(t, ts, owner)
+	v := versionOf(t, f, "Mine v3", "mine3", guest(t, "../../guests/tgen"), "../../guests/tgen/animals/badger")
+	for round := 1; round <= 3; round++ {
+		var code int
+		if st, code = toVersion(t, ts, st, owner, 2, v); code != 200 {
+			t.Fatalf("round %d: chair 2 to the version: %d", round, code)
+		}
+		loaded(t, s)
+		st = toSitting(t, ts, st, owner, 2, "Mine v3")
+		if got := keptFiles(s); len(got) != 2 {
+			t.Fatalf("round %d, seated: kept %v", round, got)
+		}
+		st = chairTo(t, ts, st, owner, 2, "bot")
+		for st.Seats[2].Name == "Mine v3" {
+			st = toOwnersTurn(t, ts, playOn(t, ts, st, owner), owner, 0)
+		}
+		if got := keptFiles(s); len(got) != 0 {
+			t.Fatalf("round %d, given away: kept %v", round, got)
+		}
+		if n := f.got["/bots/mine3.wasm"]; n != round {
+			t.Fatalf("round %d: the module came down %d times", round, n)
+		}
+	}
+	if n := strings.Count(logged.String(), "version's files deleted"); n != 3 {
+		t.Fatalf("%d deletions logged, want 3: %s", n, logged)
+	}
+
+	// Two chairs of it: one given away keeps it for the other.
+	st, _ = toVersion(t, ts, st, owner, 2, v)
+	st, _ = toVersion(t, ts, st, owner, 4, v)
+	loaded(t, s)
+	st = toSitting(t, ts, st, owner, 4, "Mine v3 2")
+	st = chairTo(t, ts, st, owner, 2, "bot")
+	for st.Seats[2].Name == "Mine v3" {
+		st = toOwnersTurn(t, ts, playOn(t, ts, st, owner), owner, 0)
+	}
+	hands := st.Seats[4].Hands
+	for range 3 {
+		st = toOwnersTurn(t, ts, playOn(t, ts, st, owner), owner, 0)
+	}
+	if got := keptFiles(s); len(got) != 2 {
+		t.Fatalf("one chair still sits it: kept %v", got)
+	}
+	if st.Seats[4].Name != "Mine v3 2" || st.Seats[4].Fault != "" || st.Seats[4].Hands <= hands {
+		t.Fatalf("the chair still sitting it did not play on: %+v", st.Seats[4])
+	}
+	// The table's end lets go of the last.
+	if st.Snapshot == nil {
+		t.Fatal("no snapshot to name the table's copy")
+	}
+	if c := call(t, ts, "POST", "/api/drop", map[string]any{"table": st.Table, "copy": st.Snapshot.Copy, "owner": owner}, nil); c != 200 {
+		t.Fatalf("drop: %d", c)
+	}
+	for end := time.Now().Add(10 * time.Second); len(keptFiles(s)) != 0; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) { // the drop closes the table apart from its answer
+			t.Fatalf("the table dropped: kept %v", keptFiles(s))
+		}
+	}
+}
+
+// Two servers given the same -work keep their files in folders of their
+// own inside it: when one lets go of a version, the other, still seating
+// it, keeps its files and plays on with its data.
+func TestTwoServersOnOneWorkKeepTheirOwnFiles(t *testing.T) {
+	parent := t.TempDir()
+	f := serveFiles(t)
+	v := versionOf(t, f, "Mine v3", "mine3", guest(t, "../../guests/tgen"), "../../guests/tgen/animals/badger")
+	owner := "github:1"
+	var ss []*server
+	var tss []*httptest.Server
+	var sts []state
+	for range 2 {
+		s, ts, _ := versionServer(t)
+		dir, err := workDir(parent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.versions.Work = dir
+		st := openPlay(t, ts, owner)
+		if st, _ = toVersion(t, ts, st, owner, 2, v); st.Seats[2].Loading != "Mine v3" {
+			t.Fatalf("chair 2 to the version: %+v", st.Seats[2])
+		}
+		loaded(t, s)
+		ss, tss, sts = append(ss, s), append(tss, ts), append(sts, toSitting(t, ts, st, owner, 2, "Mine v3"))
+	}
+	if ss[0].versions.Work == ss[1].versions.Work {
+		t.Fatalf("both servers keep their files in %s", ss[0].versions.Work)
+	}
+	a, b := sts[0], sts[1]
+	a = chairTo(t, tss[0], a, owner, 2, "bot")
+	for a.Seats[2].Name == "Mine v3" {
+		a = toOwnersTurn(t, tss[0], playOn(t, tss[0], a, owner), owner, 0)
+	}
+	if got := keptFiles(ss[0]); len(got) != 0 {
+		t.Fatalf("the server that let go keeps %v", got)
+	}
+	hands := b.Seats[2].Hands
+	for range 3 {
+		b = toOwnersTurn(t, tss[1], playOn(t, tss[1], b, owner), owner, 0)
+	}
+	if got := keptFiles(ss[1]); len(got) != 2 || b.Seats[2].Name != "Mine v3" || b.Seats[2].Fault != "" || b.Seats[2].Hands <= hands {
+		t.Fatalf("the other server: kept %v, chair 2 %+v", got, b.Seats[2])
+	}
+}
+
+// A server keeps versions' files in a folder of its own inside -work, made
+// as it starts.
+func TestAServerMakesItsOwnFolderInWork(t *testing.T) {
+	wasm := guest(t, seatsGuest)
+	dir := t.TempDir()
+	bin, mod, parent := filepath.Join(dir, "ringtable"), filepath.Join(dir, "seats.wasm"), filepath.Join(dir, "work")
+	if err := os.WriteFile(mod, wasm, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(parent, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
+	}
+	cmd := exec.Command(bin, "-addr", "127.0.0.1:0", "-work", parent, "-bot", "Seats="+mod)
+	errs, err := cmd.StderrPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { cmd.Process.Kill(); cmd.Wait() }()
+	serving := make(chan bool, 1)
+	go func() {
+		sc := bufio.NewScanner(errs)
+		for sc.Scan() {
+			if strings.Contains(sc.Text(), "serving on") {
+				serving <- true
+			}
+		}
+	}()
+	select {
+	case <-serving:
+	case <-time.After(time.Minute):
+		t.Fatal("the server never said it was serving")
+	}
+	if es, _ := os.ReadDir(parent); len(es) != 1 || !strings.HasPrefix(es[0].Name(), "ringtable-") {
+		t.Fatalf("serving, -work holds %v: want its one folder", es)
+	}
+}
+
+// A chair given away while its version is still coming down lets go of
+// the version once its load has ended, not before: the load still uses
+// its files.
+func TestAVersionGivenAwayAsItLoadsIsLetGoWhenItsLoadEnds(t *testing.T) {
+	f := serveFiles(t)
+	s, ts, _ := versionServer(t)
+	owner := "github:1"
+	st := openPlay(t, ts, owner)
+	v := versionOf(t, f, "Mine v3", "mine3", guest(t, "../../guests/tgen"), "../../guests/tgen/animals/badger")
+	f.gate = make(chan struct{})
+	st, code := toVersion(t, ts, st, owner, 2, v)
+	if code != 200 {
+		t.Fatalf("chair 2 to the version: %d", code)
+	}
+	st = chairTo(t, ts, st, owner, 2, "bot")
+	s.kept.mu.Lock()
+	held := s.kept.modules[v.Module]
+	s.kept.mu.Unlock()
+	if held != 1 {
+		t.Fatalf("given away as it loads: %d seats hold its module, want its load's 1", held)
+	}
+	f.open()
+	loaded(t, s)
+	if got := keptFiles(s); len(got) != 0 {
+		t.Fatalf("its load ended: kept %v", got)
+	}
+}
+
+// A table restored after its version was let go of (its table had been
+// dropped here) brings the version down again and seats it.
+func TestARestoreAfterAVersionWasLetGoLoadsItAgain(t *testing.T) {
+	f := serveFiles(t)
+	s, ts, _ := versionServer(t)
+	owner := "github:1"
+	st := openPlay(t, ts, owner)
+	v := versionOf(t, f, "Mine v2", "m2", guest(t, seatsGuest), "")
+	if _, code := toVersion(t, ts, st, owner, 1, v); code != 200 {
+		t.Fatalf("chair 1 to the version: %d", code)
+	}
+	loaded(t, s)
+	st = toSitting(t, ts, st, owner, 1, "Mine v2")
+	sn := st.Snapshot
+	if c := call(t, ts, "POST", "/api/drop", map[string]any{"table": st.Table, "copy": sn.Copy, "owner": owner}, nil); c != 200 {
+		t.Fatalf("drop: %d", c)
+	}
+	for end := time.Now().Add(10 * time.Second); len(keptFiles(s)) != 0; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("the table dropped: kept %v", keptFiles(s))
+		}
+	}
+	again := versionOf(t, f, "Mine v2", "m2-again", guest(t, seatsGuest), "")
+	var back state
+	if c := call(t, ts, "POST", "/api/restore", map[string]any{"snapshot": sn, "versions": []version{again}}, &back); c != 200 {
+		t.Fatalf("restore: %d", c)
+	}
+	loaded(t, s)
+	back = toSitting(t, ts, back, owner, 1, "Mine v2")
+	if back.Seats[1].Fault != "" || f.got["/bots/m2-again.wasm"] != 1 || len(keptFiles(s)) != 1 {
+		t.Fatalf("restored: chair 1 %+v, came down %d times, kept %v", back.Seats[1], f.got["/bots/m2-again.wasm"], keptFiles(s))
 	}
 }
 

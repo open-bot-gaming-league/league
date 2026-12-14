@@ -112,6 +112,84 @@ func TestFetchChecksEachShaBeforeAnyCompile(t *testing.T) {
 	}
 }
 
+// Release deletes a module's and a data's files and the league's artifact
+// of the module: Work holds what it held before the fetch, and a fetch
+// after it brings them down again. The module's programs, compiled and
+// loaded from its artifact, stay: none is compiled again. A sha that is
+// not one deletes nothing.
+func TestReleaseDeletesTheFiles(t *testing.T) {
+	wasm, err := Build("../guests/tgen")
+	if err != nil {
+		t.Fatal(err)
+	}
+	native, err := arena.Precompile(wasm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badger, err := dataFiles("../guests/tgen/animals/badger")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, _ := DataSHA(badger)
+	src := &mapSource{at: map[string][]byte{"m": wasm, "n": native}, got: map[string]int{}}
+	dataAt := map[string]string{}
+	for p, host := range badger {
+		b, _ := os.ReadFile(host)
+		src.at["d/"+p], dataAt[p] = b, "d/"+p
+	}
+	loads := 0
+	old := compiled
+	compiled = newProgramCache(func(w, native []byte) (*arena.Program, error, error) {
+		loads++
+		return arena.LoadNative(w, native)
+	})
+	defer func() { compiled = old }()
+	mod := ModuleSHA(wasm)
+	f := fetcherFor(t, src)
+	kept := func() []string {
+		var got []string
+		for _, sub := range []string{"modules", "native", "data"} {
+			es, _ := os.ReadDir(filepath.Join(f.Work, sub))
+			for _, e := range es {
+				got = append(got, sub+"/"+e.Name())
+			}
+		}
+		return got
+	}
+	for round := 1; round <= 3; round++ {
+		for _, w := range []Want{
+			{Entrant: Entrant{Name: "Compiled", Module: mod, Data: data}, From: Where{Module: "m", Data: dataAt}},
+			{Entrant: Entrant{Name: "From its artifact", Module: mod, Data: data}, From: Where{Module: "m", Data: dataAt, Native: "n"}},
+		} {
+			got := f.Fetch(context.Background(), []Want{w})
+			if got[0].Err != nil {
+				t.Fatalf("round %d, %s: %v", round, w.Name, got[0].Err)
+			}
+			if w.From.Native != "" && !got[0].Precompiled {
+				t.Fatalf("round %d: not loaded from its artifact", round)
+			}
+		}
+		if len(kept()) != 3 {
+			t.Fatalf("round %d: kept %v: want its module, artifact and data", round, kept())
+		}
+		if err := f.Release("../native/"+mod, "../modules"); err != nil || len(kept()) != 3 {
+			t.Fatalf("not shas deleted something: %v, kept %v", err, kept())
+		}
+		if err := f.Release(mod, data); err != nil {
+			t.Fatal(err)
+		}
+		if len(kept()) != 0 {
+			t.Fatalf("round %d, released: kept %v", round, kept())
+		}
+		if loads != 2 {
+			t.Fatalf("round %d: %d programs made, want the module's two, once each", round, loads)
+		}
+		if src.got["m"] != round || src.got["n"] != round {
+			t.Fatalf("round %d: module came down %d times, artifact %d", round, src.got["m"], src.got["n"])
+		}
+	}
+}
+
 // other63 is sha with its last digit changed: always another sha.
 func other63(sha string) string {
 	if sha[63] == '0' {
