@@ -6,10 +6,11 @@
 # files" (gcloud topic gcloudignore; gcloud builds submit --help) --
 # only applies when NO .gcloudignore exists. The moment one does, it
 # is used by itself; .gitignore is not consulted at all. This repo has
-# three .gitignore files (root, poker/engine/, deploy/cloudrun/), and
-# the last one intentionally un-ignores deploy/cloudrun/data/README.md
-# while ignoring the rest of deploy/cloudrun/data/ -- the staged bot
-# data a Cloud Build upload for this Dockerfile needs. So this file
+# five .gitignore files (root, poker/engine/, poker/arena/,
+# deploy/local/, deploy/cloudrun/), and the last one intentionally
+# un-ignores deploy/cloudrun/data/README.md while ignoring the rest
+# of deploy/cloudrun/data/ -- the staged bot data a Cloud Build
+# upload for this Dockerfile needs. So this file
 # exists to mirror the other .gitignore patterns by hand, MINUS
 # deploy/cloudrun/data/'s exclusion, rather than let an
 # auto-generated .gcloudignore silently drop the six-seat bots' data
@@ -26,10 +27,12 @@
 # Mirrors the root .gitignore.
 __pycache__/
 .pytest_cache/
+# A program token file the table page downloads: never uploaded.
+obgl-token.txt
 
-# Mirrors poker/engine/.gitignore (bucket tables, blueprints and run
-# logs are large and reproducible; `go build ./cmd/X` without -o drops
-# a binary at that package's own root).
+# Mirrors poker/engine/.gitignore: outputs of the research tools that
+# lived there (in the repo's history up to the six-seat engine),
+# ignored still, for checkouts that have them.
 /poker/engine/data/
 /poker/engine/runs/
 /poker/engine/scripts/table_browser_test.png
@@ -43,6 +46,14 @@ __pycache__/
 /poker/engine/table
 /poker/engine/train
 /poker/engine/bin/
+
+# Mirrors poker/arena/.gitignore: `go build ./cmd/ringtable` run there
+# writes this binary.
+/poker/arena/ringtable
+
+# Mirrors deploy/local/.gitignore: machine-specific settings for the
+# local stack, which may hold secrets.
+/deploy/local/local.env
 
 # Deliberately NOT mirrored from deploy/cloudrun/.gitignore:
 # deploy/cloudrun/data/* must upload -- see the comment above.
