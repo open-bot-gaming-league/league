@@ -929,7 +929,7 @@ def main():
                 frame.locator("#hand-number").filter(has_text="3").wait_for(state="attached", timeout=30000)  # two hands played, a third dealt (its bar hidden here)
                 faces = frame.locator("#table .card .front img[src^='cards/']")
                 faces.nth(11).wait_for(timeout=10000)  # the third hand's deal: every seat's two, face up
-                assert frame.locator(".newt").is_hidden() and frame.locator("#side").is_hidden() and frame.locator("#top").is_hidden()
+                assert frame.locator("#take").is_hidden() and frame.locator("#side").is_hidden() and frame.locator("#top").is_hidden()
                 ways = frame.locator("#ways a.way").evaluate_all(
                     "els => els.map(a => [a.getAttribute('href'), a.target, a.querySelector('.way-icon').className, a.lastElementChild.textContent])")
                 assert [w[0] for w in ways] == WAYS and all(w[1] == "_top" for w in ways), ways

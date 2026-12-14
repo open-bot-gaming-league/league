@@ -235,7 +235,7 @@ function cardSpan(c) { if (!CARD.test(c)) return esc(c); const suit = { s: '\u26
 // What the page has queued of the hand in play, so that a state of the same hand adds only what is new: at a
 // table with a person, the hand comes a decision at a time.
 const shown = { hand: 0, n: 0, round: 0, board: 0, ended: false };
-const playing = () => st && st.you != null;
+const playing = () => st && st.you != null && !st.stood;   // stood up, the owner watches their table (as the site's idle rule)
 
 function setFace(sp, name) {
   sp.name = name;
@@ -403,9 +403,7 @@ function addLog(s) {
 
 /* ---------- the loop ---------- */
 // When the queue is idle: at a hand in play, the person's turn (the dock); else the next hand, unless paused.
-let switching = false;                            // a new table is being opened: nothing moves the old one on
 function idle() {
-  if (switching) return;
   ui();
   if (!paused && st && st.over) setTimeout(ask, 0);
 }
@@ -440,15 +438,15 @@ function showHand(n) { $('hand-label').innerHTML = `Hand <b id="hand-number">${e
 // asks nothing. If the table is gone, it follows the user's current one.
 const POLL = 2000;
 async function poll() {
-  if (asleep || !owned() || asking || switching || M.busy || st.over && !paused) return;
+  if (asleep || !owned() || asking || M.busy || st.over && !paused) return;
   let s = null;
   try { s = await stateOf(tableId); } catch (e) {
     if (e.status !== 404) return;
     try { s = await mine(); } catch { return; }   // the next poll tries again
-    if (s && !asleep && !asking && !switching) adopt(s);
+    if (s && !asleep && !asking) adopt(s);
     return;
   }
-  if (asleep || asking || switching || M.busy || s.table !== tableId) return;
+  if (asleep || asking || M.busy || s.table !== tableId) return;
   if (s.hand !== st.hand || s.step !== st.step || s.over !== st.over) { lastActive = Date.now(); take(s); ui(); }
   else if (JSON.stringify(s.seats.map(x => x.ai || null)) !== JSON.stringify(st.seats.map(x => x.ai || null))) { st = s; showAIs(s); showHelp(s); }   // an AI joined
 }
@@ -579,7 +577,7 @@ async function mine() {                           // the user's table to play at
 // Another table in place of this one (the user, or their agent, opened a new one): shown as it stands, and
 // dealt on from there as any table is, unless paused or asleep. Shown alone, a table between hands would wait.
 function adopt(s) { show(s); ask(); }
-function ask() { if (!paused && !asleep && !asking && !switching && st && st.over && !st.done && !M.busy) send('api/next', { hand: st.hand }); }
+function ask() { if (!paused && !asleep && !asking && st && st.over && !st.done && !M.busy) send('api/next', { hand: st.hand }); }
 function act(move) { send('api/act', { hand: st.hand, step: st.step, ...move }); }
 function showPaused() { $('pause').textContent = paused ? 'Play' : 'Pause'; document.body.classList.toggle('paused', paused || asleep); }
 function togglePause() { if (asleep) { resume(); return; } paused = !paused; showPaused(); if (!paused) ask(); }
@@ -817,16 +815,6 @@ function show(s) {                                // a table as it stands: its s
   queue(s);
   ui();
 }
-async function open(play) {
-  if (switching || asking || asleep) return;
-  switching = true;
-  try {
-    M.queue.length = 0; M.skip();                 // what is left of the old table's hand, dropped
-    while (M.busy) await new Promise(r => setTimeout(r, 0));
-    show(await newTable(play));
-  } finally { switching = false; }
-  ask();
-}
 
 let M;
 async function boot() {
@@ -869,8 +857,6 @@ async function boot() {
   }
   show(s || await mine() || await newTable(false));
   $('pause').onclick = togglePause;
-  $('play').onclick = () => open(true);
-  $('watch').onclick = () => open(false);
   const sp = $('speed');
   sp.oninput = () => { M.speed = SPEEDS[sp.value]; $('speed-label').textContent = SPEEDS[sp.value] + '\u00d7'; };
   sp.oninput();

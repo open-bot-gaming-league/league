@@ -7,8 +7,8 @@ out the AI's moves as they come, and a bot takes the chair back. Then the
 owner gives their own chair to a bot they pick, sits down in another chair,
 and shares it with an agent, whose name joins theirs once it acts. Add AI
 help (the header's button) shares the owner's chair in one press, and goes
-while an agent is in it. Watch opens a table of the owner's, and Sit here
-yourself sits them down at that same table. Run by
+while an agent is in it. Standing up leaves the owner watching their
+table, and Sit here yourself sits them down at that same table. Run by
 mcp/test_ring_seats.py; not shipped.
 
     <python with playwright> ring_ai_check.py RING_URL
@@ -158,8 +158,12 @@ def main():
             page.evaluate("() => localStorage.clear()")
             page.reload()
             page.locator("#speed").fill("4")
-            page.locator("#play").click()
-            wait(lambda: page.locator("body.playing").count() == 1, 10, "no table to play at")
+            wait(lambda: page.locator(".seat .ai button.link").count() == 6, 10, "no table of the owner's")
+            change(0, "me")  # the owner's one table: they sit down at it, from the next hand
+            def sat():
+                owner_moves()
+                return page.locator("body.playing").count() == 1 and plate(0).locator(".n").inner_text() == "You"
+            wait(sat, 60, "the owner never sat down at chair 0: " + plate(0).locator(".n").inner_text())
             change(2, "agent")
             code["c"] = link_code(2)
             assert not page.locator("#chair").is_visible(), "the Change Player dialog stayed open"
@@ -342,15 +346,25 @@ def main():
                  "the shared chair reads " + plate(3).locator(".n").inner_text())
             assert "with your agent" in plate(3).locator(".ai").inner_text(), plate(3).locator(".ai").inner_text()
 
-        @step("WATCH-SIT: Watch opens a table of the owner's: every chair has Change Player; Sit here yourself on "
-              "chair 4 sits the owner down at that SAME table from the next hand")
+        @step("WATCH-SIT: standing up leaves the owner watching their same table: every chair has Change Player; "
+              "Sit here yourself on chair 4 sits them down at that SAME table from the next hand")
         def _():
             table_of = lambda: urllib.parse.parse_qs(urllib.parse.urlparse(page.url).query).get("table", [""])[0]
             played = table_of()
-            page.locator("#watch").click()
-            wait(lambda: table_of() not in ("", played) and page.locator("body.playing").count() == 0, 20,
-                 "Watch opened no table to watch")
+            held = [i for i in range(6) if plate(i).locator(".n").inner_text().startswith("You")]
+            assert held, [plate(i).locator(".n").inner_text() for i in range(6)]
+            change(held[0], "bot")  # the owner stands up: a bot takes their chair from the next hand
+            def watching():
+                owner_moves()
+                return page.locator("body.playing").count() == 0
+            try:
+                wait(watching, 60, "standing up did not leave the owner watching")
+            except AssertionError:
+                raise AssertionError("standing up did not leave the owner watching: chair %d %r / %r; turn %r; you %r" % (
+                    held[0], plate(held[0]).locator(".n").inner_text(), plate(held[0]).locator(".ai").inner_text(),
+                    page.locator("#turn").inner_text(), page.evaluate("() => window.ring && window.ring.st && window.ring.st().you"))) from None
             watched = table_of()
+            assert watched == played, (watched, played)
             wait(lambda: all(plate(i).locator(".ai button", has_text="Change Player").count() == 1 for i in range(6)), 10,
                  "a chair of the watched table has no Change Player")
             assert "watching your own table" in page.locator("#note").inner_text(), page.locator("#note").inner_text()

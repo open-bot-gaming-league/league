@@ -233,6 +233,15 @@ def main():
                 page.wait_for_timeout(500)
             raise AssertionError(what)
 
+        def new_table(play, frag=""):
+            """A new table, as the user's agent opens one (the page offers none: the account's one table goes
+            on), and the page opened at it."""
+            t = page.evaluate("""async play => (await (await fetch('api/new', {method: 'POST',
+                headers: {'Content-Type': 'application/json'}, body: JSON.stringify(play ? {play: true} : {})})).json()).table""", play)
+            page.goto(base + "?table=" + t + frag)
+            wait(lambda: page.evaluate("() => !!window.ring"), 5, "no window.ring")
+            return t
+
         def hide(hidden):
             page.evaluate(
                 """hidden => {
@@ -307,7 +316,7 @@ def main():
             page.reload()
             wait(lambda: page.evaluate("() => !!window.ring"), 5, "no window.ring")
             assert page.evaluate("() => window.ring.idleMs()") == 1800000, page.evaluate("() => window.ring.idleMs()")
-            page.locator("#play").click()
+            new_table(True)
             wait(lambda: page.evaluate("() => window.ring.idleMs()") == 300000, 5, "a played table's limit is not 5 minutes")
 
         @step("FITS: playing, on the person's turn: from 1100x600 the table and the moves are on one screen, no scrolling, the moves wholly in view over the table's lower right; below it the moves are under the table; either way clear of every seat, and no button's label spilling out of it")
@@ -404,10 +413,7 @@ def main():
 
         @step("AGENT: at a table played, asleep asks nothing; awake, a move made elsewhere is shown and keeps it awake")
         def _():
-            page.goto(base + "#idle=%d" % IDLE)  # LIMITS left the page without #idle
-            page.reload()
-            wait(lambda: page.evaluate("() => !!window.ring"), 5, "no window.ring")
-            page.locator("#play").click()  # a new table to play: hand 1 stops at the person's decision
+            new_table(True, "#idle=%d" % IDLE)  # LIMITS left the page without #idle; hand 1 stops at the person's decision
             wait(lambda: page.locator("#actions button[data-key=F]").count() == 1, 5, "not at the person's decision")
             hide(True)
             wait(asleep, 1, "no pause screen within 1 s of the tab going to the background")
@@ -484,10 +490,10 @@ def main():
             assert not missed, ("Add AI help cut off, outside the card or growing it", missed)
             if SHOTS:
                 page.screenshot(path=os.path.join(SHOTS, "ring-help-card.png"))
-            page.locator("#watch").click()
+            new_table(False)
             wait_nudged(lambda: page.evaluate("() => !document.getElementById('ai-help') || document.getElementById('ai-help').hidden"),
                         6, "Add AI help shown at a table only watched")
-            page.locator("#play").click()
+            new_table(True)
             wait_nudged(lambda: page.evaluate("() => { const b = document.getElementById('ai-help'); return !!b && !b.hidden; }"),
                         6, "no Add AI help back at a table played")
 

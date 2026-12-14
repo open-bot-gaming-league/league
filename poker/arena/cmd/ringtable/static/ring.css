@@ -57,8 +57,6 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:18px;padding:16p
 .compile{font-size:13px;margin:8px 0}
 #unsaved{font-size:12px;margin:6px 0 0}#unsaved a{color:var(--accent)}
 .note{font-size:11px;color:var(--muted);border-top:1px solid #ffffff10;padding-top:8px;margin-top:12px}
-.newt{display:flex;align-items:center;gap:6px;color:var(--muted)}
-#play{border-color:var(--accent);color:var(--warm)}
 #stage{min-width:0;display:flex;flex-direction:column;gap:10px}
 .seat.you{border-color:#7fd6a8aa}
 .keys{display:none}.playing .keys{display:block}
@@ -124,7 +122,7 @@ body.with-league-header #top .brand{display:none}
   #size-amount{font-size:14px;width:64px;padding:4px 6px}
 }
 @media (max-width:640px){#top{padding:8px 10px}main{padding:8px}#table{aspect-ratio:3/4}.seat{min-width:92px;max-width:110px;padding:5px 7px}.seat .name{font-size:11px}.seat #ai-help{padding:0 3px;line-height:12px}.seat #ai-help .wide{display:none}.seat .stack,.seat .said{font-size:10px}.brand small{display:none}.tablemark{display:none}#felt{left:8%;right:8%;top:12%;bottom:14%}}
-@media (max-width:640px){.ctl{gap:6px;flex-wrap:wrap;width:100%}.speed input{width:56px}#actions button{font-size:14px;padding:12px 4px}#actions button.bet{flex-direction:column;gap:0;line-height:1.15}kbd{display:none}.newt{font-size:0}.newt button{font-size:14px}}
+@media (max-width:640px){.ctl{gap:6px;flex-wrap:wrap;width:100%}.speed input{width:56px}#actions button{font-size:14px;padding:12px 4px}#actions button.bet{flex-direction:column;gap:0;line-height:1.15}kbd{display:none}}
 @media (pointer:coarse) and (hover:none){kbd{display:none}}
 @media (prefers-reduced-motion:reduce){.dealer,.seat{transition:none}}
 /* asleep: the pause screen over the table (ring.js) */
@@ -153,7 +151,6 @@ body.with-league-header #top .brand{display:none}
 #chair .pick select{min-width:8em}
 #chair .pick[hidden]{display:none}
 /* a recorded table (replay.js): only watched, so no new table; framed in another page, no brand of its own */
-body.replay .newt{display:none}
 .take{border:1px solid var(--accent);border-radius:6px;padding:4px 10px;color:var(--accent);text-decoration:none}
 body.replay.framed .take{display:none}
 body.replay.framed #top .brand{display:none}
