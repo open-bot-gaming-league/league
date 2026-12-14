@@ -530,12 +530,26 @@ seat holds it: the last seat to let go of it (it stood up, or its table
 ended) deletes them, and a version seated again comes down again. Its
 compiled module stays for as long as the instance runs, one for each
 version seated there. Neither is set until the service's peaks are
-measured on staging. The service must have no caller but the site: it runs
+measured on staging.
+
+The service runs with `MALLOC_ARENA_MAX=1`. Compiling a module frees
+most of what the compile used, but with glibc's usual several malloc
+arenas the process keeps those pages: in a loop of 30 compiles of one
+module, with nothing else running, RSS went from about 360 MB to
+1,200 MB whether each module was closed or left to the garbage
+collector, and stayed near 325 MB with one arena. That is measured on
+the compile loop only: after the cut-over, measure the service's RSS
+over a day of seat changes and its time per hand with one arena, which
+can slow allocation when bots on several tables play at once. setup.sh
+sets it when it makes the service; an `obgl-ring` made before needs it
+added once (`gcloud run services update obgl-ring --update-env-vars
+MALLOC_ARENA_MAX=1`), and it then stays with each new image. The service must have no caller but the site: it runs
 the league's precompiled artifact of a version as the site gives it.
 
 Setup (`deploy/staging/setup.sh --image=IMAGE` makes it once, on staging):
 - the account `obgl-ring@`, with no roles;
-- the service from the image, as that account, `OBGL_SERVICE=ring`,
+- the service from the image, as that account, `OBGL_SERVICE=ring` and
+  `MALLOC_ARENA_MAX=1` (above),
   `--no-allow-unauthenticated` with ingress all (the site calls it over
   the internet with an ID token; anything else gets 403), min 0 and max 2
   instances, 4 GiB and 2 vCPU, session affinity, and a request timeout of

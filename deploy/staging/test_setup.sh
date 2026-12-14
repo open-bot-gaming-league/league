@@ -124,6 +124,12 @@ STUB_EXISTS=1 STUB_RING_POLICY="$SITE_INVOKER" "$HERE/setup.sh" "${ARGS[@]}" > /
 ! grep -q -E ' run (deploy|services) ' "$T/noimage" || fail "a run without --image has a line for the ring table service"
 grep -q 'no --image: obgl-ring not made or checked' "$T/noimage" || fail "a run without --image does not say obgl-ring was left"
 
+# 5c. The ring table service is made with one malloc arena, beside its
+# mode (the dry run's line is the call, as 2 checks; printf %q writes the
+# comma as \,).
+grep -E ' run deploy obgl-ring ' "$T/dry" | grep -q -F -- '--set-env-vars=OBGL_SERVICE=ring\,MALLOC_ARENA_MAX=1' ||
+  fail "the ring table service is not made with OBGL_SERVICE=ring and MALLOC_ARENA_MAX=1"
+
 # 6. Refuses other projects and missing arguments, calling nothing.
 : > "$STUB_CALLS"
 for bad in example example-staging-2 staging; do

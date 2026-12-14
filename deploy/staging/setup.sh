@@ -216,14 +216,17 @@ missing "FIRESTORE_NATIVE,$REGION,DELETE_PROTECTION_ENABLED" "${G[@]}" firestore
 # site (an ID token for it; anything else gets 403), scale to zero, and
 # a table kept on its instance while there (session affinity).
 # OBGL_RING_MEMORY and OBGL_RING_PEAKS are not set: they wait on the
-# service's measured peaks (CLOUDRUN.md). Checked with the other things
-# made here, before anything is granted; the site's invoker grant is below.
+# service's measured peaks (CLOUDRUN.md). MALLOC_ARENA_MAX=1: with glibc's
+# usual arenas, memory freed after a compile stays held and the process
+# grows with each version compiled; with one, it stayed flat (CLOUDRUN.md).
+# Checked with the other things made here, before anything is granted;
+# the site's invoker grant is below.
 if [ -n "$IMAGE" ]; then
   missing "$(sa "$RING_ACCOUNT"),$RING_TIMEOUT" "${G[@]}" run services describe "$RING_SERVICE" --project="$PROJECT" --region="$REGION" \
     --format='value[separator=","](spec.template.spec.serviceAccountName,spec.template.spec.timeoutSeconds)' &&
     create "${G[@]}" run deploy "$RING_SERVICE" --project="$PROJECT" --region="$REGION" --image="$IMAGE" \
       --service-account="$(sa "$RING_ACCOUNT")" --no-allow-unauthenticated --ingress=all --timeout="$RING_TIMEOUT" \
-      --min-instances=0 --max-instances=2 --memory=4Gi --cpu=2 --session-affinity --set-env-vars=OBGL_SERVICE=ring
+      --min-instances=0 --max-instances=2 --memory=4Gi --cpu=2 --session-affinity --set-env-vars=OBGL_SERVICE=ring,MALLOC_ARENA_MAX=1
   private "roles/run.invoker;serviceAccount:$(sa "$SERVICE_ACCOUNT")" \
     "${G[@]}" run services get-iam-policy "$RING_SERVICE" --project="$PROJECT" --region="$REGION" \
     --flatten='bindings[].members' --format='value[separator=";"](bindings.role,bindings.members)'
