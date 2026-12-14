@@ -57,6 +57,10 @@ def find(db, account):
     # Its feedback rate for this hour (feedback.py), if it sent any lately.
     if db.collection("oauth_feedback-rate").document("account:" + account).get().exists:
         refs.append(("oauth_feedback-rate", "account:" + account))
+    # Its table's last input (mcp/idle.py), keyed by the sha256 of the account, if it played lately.
+    idle = hashlib.sha256(account.encode()).hexdigest()
+    if db.collection("oauth_ring-input").document(idle).get().exists:
+        refs.append(("oauth_ring-input", idle))
     # The day its daily reward was last given (credits.py), if it ever logged in since the reward.
     if db.collection("oauth_credits-reward").document(account).get().exists:
         refs.append(("oauth_credits-reward", account))

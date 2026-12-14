@@ -357,13 +357,38 @@ function finish(s) {
   addLog(s);
 }
 function showScore(s) {
+  $('since').textContent = s.reset != null ? `Since hand ${s.reset + 1}` : 'Since they sat down';
+  $('reset').hidden = !s.owner || replayed != null;
   const rows = s.seats.map(x => ({ ...x, per: x.hands ? 100 * x.net / info.bigBlind / x.hands : 0 })).sort((a, b) => b.net - a.net);
   $('score').querySelector('tbody').innerHTML = rows.map(x => {
     const c = x.net > 0 ? 'pos' : x.net < 0 ? 'neg' : '';
     return `<tr><td>${esc(x.name)}</td><td>${esc(x.hands)}</td><td class="${c}">${signed(x.net).replace(' bb', '')}</td><td class="${c}">${x.hands ? x.per.toFixed(0) : '\u2013'}</td></tr>`;
   }).join('');
 }
+// The log as the server keeps it (api/state's log, oldest first: hands and notes), shown on a table's load, so it
+// survives a reload; from then on the page adds each hand as it plays it, and a note for a seat that stops.
+const noted = new Set();
+function logLine(l) {
+  const li = document.createElement('li');
+  li.value = l.hand;
+  if (l.note) { li.className = 'stopped'; li.textContent = l.note; noted.add(l.note); return li; }
+  const wins = (l.wins || []).map(w => `<b>${esc(w.name)}</b> wins ${bb(w.got)}` + (w.holds ? ` with ${esc(w.holds)} (${(w.cards || []).map(cardSpan).join('')})` : ''));
+  li.innerHTML = wins.join('; ') + (l.board && l.board.length ? ' \u00b7 ' + l.board.map(cardSpan).join('') : '');
+  return li;
+}
+function showLog(lines) {
+  const log = $('log');
+  log.replaceChildren(...lines.map(logLine).reverse());
+}
+function addNotes(s) {
+  for (const x of s.seats) {
+    const text = x.fault && `${x.name} stopped: ${x.fault}`;
+    if (!text || noted.has(text)) continue;
+    $('log').prepend(logLine({ hand: s.hand, note: text }));
+  }
+}
 function addLog(s) {
+  addNotes(s);
   if (!s.hand) return;
   const ret = s.returned ? s.returned : { seat: -1, amount: 0 };
   const wins = s.seats.map((x, i) => ({ x, got: x.won - (i === ret.seat ? ret.amount : 0) })).filter(w => w.got > 0)
@@ -389,7 +414,9 @@ async function send(path, body) {                // a request that moves the tab
   asking = true; ui();
   let other = null;                               // the table to go on at, if this one has gone
   try {
-    take(await call('POST', path, { table: tableId, ...body }));
+    const s = await call('POST', path, { table: tableId, ...body });
+    if (s.asleep) { asking = false; sleep('Nobody has touched this page for a while.'); return; }   // the server's idle rule
+    take(s);
   } catch (e) {
     if (e.status === 409) take(await stateOf(tableId));   // another page moved it on
     else if (e.status === 404) other = (owned() && await mine()) || await newTable(playing());
@@ -499,10 +526,29 @@ function changeSeat(i) {
   const sel = $('chair-bot');
   sel.replaceChildren(...info.pool.map(n => Object.assign(document.createElement('option'), { value: n, textContent: n })));
   $('chair-bot-go').onclick = () => choose(i, 'bot:' + sel.value);
+  // Your bot: the account's versions a chair may hold (api/info's yours, at a table that seats them).
+  const yours = info.yours || [];
+  const vsel = $('chair-version');
+  vsel.replaceChildren(...yours.map((v, k) => Object.assign(document.createElement('option'), { value: k, textContent: `${v.name} v${v.version}` })));
+  $('chair-version-go').onclick = () => { closeChair(); send('api/chair', { chair: i, to: 'version', version: yours[+vsel.value] }); };
+  $('chair-yours').hidden = !yours.length;
+  $('chair-compile').hidden = !info.yours;
+  if (info.yours) withHelp($('chair-compile'));
   $('chair-leave').hidden = !(h.mine && st.legal);
+  $('chair-left').textContent = st.seats[i].left || '';
+  $('chair-left').hidden = !st.seats[i].left;
   $('chair').hidden = false;
   inert(true);
   d.querySelector('button').focus();
+}
+// The site's help bubble (/table/site/help.js), loaded once a page has one to show: only the league's page does.
+let helpLoad = null;
+function withHelp(el) {
+  if (!helpLoad) {
+    document.head.append(Object.assign(document.createElement('link'), { rel: 'stylesheet', href: '/table/site/help.css' }));
+    helpLoad = new Promise(ok => document.head.append(Object.assign(document.createElement('script'), { src: '/table/site/help.js', onload: ok })));
+  }
+  helpLoad.then(() => window.obglHelp && window.obglHelp(el));
 }
 function closeChair() { $('chair').hidden = true; inert(asleep); }
 async function choose(i, to) {
@@ -553,17 +599,27 @@ function sleep(why) {
   $('asleep-why').textContent = why;
   $('asleep').hidden = false; $('resume').focus(); showPaused();
 }
-function resume() {
+async function resume() {
   if (!asleep) return;
   asleep = false; lastActive = Date.now();
   inert(false);
   $('asleep').hidden = true; showPaused();
+  await touch(true);
   ask();
+}
+// The server deals only while someone is there (the site's idle rule): input here tells it, at most once a
+// TOUCH_MS (and at once on Resume). Moves, seat changes and Reset stats tell it by themselves.
+const TOUCH_MS = 30000;
+let touchedAt = 0;
+async function touch(now) {
+  if (replayed || !now && Date.now() - touchedAt < TOUCH_MS) return;
+  touchedAt = Date.now();
+  try { await call('POST', 'api/touch', {}); } catch (e) { if (e.status !== 404) console.error(e); }
 }
 function idleCheck() {
   if (Date.now() - lastActive >= idleMs()) sleep('Nobody has touched this page for a while.');
 }
-for (const ev of ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart']) addEventListener(ev, () => { lastActive = Date.now(); }, { capture: true, passive: true });
+for (const ev of ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart']) addEventListener(ev, () => { lastActive = Date.now(); if (!asleep) touch(false); }, { capture: true, passive: true });
 document.addEventListener('visibilitychange', () => { if (document.hidden) sleep('This tab was in the background.'); });
 
 /* ---------- the dock: the person's moves, and the sizer above them ---------- */
@@ -755,6 +811,7 @@ function show(s) {                                // a table as it stands: its s
   s.seats.forEach((x, i) => { V.stack[i] = x.stack; showStack(i); });
   showHand(s.hand);
   showScore(s);
+  if (s.log) showLog(s.log);
   waitedAt = Date.now() - 1000 * (s.waited || 0);
   showAIs(s); showHelp(s);
   queue(s);
@@ -796,6 +853,7 @@ async function boot() {
   M.onIdle = idle;
   info = await call('GET', 'api/info');
   // Signed out, the table is a visitor's, kept only while the server has it: sign-in keeps it (next: back here).
+  $('take').hidden = !replayed;   // a recorded table leads to the live one: the user's own, or a visitor's signed out
   if (info.visitor && !replayed) {
     const u = new URL(info.signIn, location.href);
     u.searchParams.set('next', location.pathname + '?keep=1');   // came back from this line: RingWeb.hand_over
@@ -824,6 +882,7 @@ async function boot() {
   $('invite-close').onclick = closeInvite;
   helpButton.onclick = addHelp;
   $('chair-close').onclick = closeChair;
+  $('reset').onclick = () => send('api/reset', {});
   $('invite-copy').onclick = async () => {
     $('invite-text').select();
     try { await navigator.clipboard.writeText($('invite-text').value); $('invite-copy').textContent = 'Copied'; }

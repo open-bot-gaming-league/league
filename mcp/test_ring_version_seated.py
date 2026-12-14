@@ -84,9 +84,8 @@ def league(ring, parts, serve_asgi, free_port, monkeypatch, tmp_path):
         yield s
 
 
-@pytest.mark.asyncio
-async def test_a_coachs_version_sits_and_plays_from_the_webs_own_signed_urls(league, ring, parts):
-    six = parts["six"].read_bytes()
+async def submitted(league, six: bytes) -> None:
+    """USER_A's bot "mybot", version 1: the six-seat build, submitted and checked."""
     async with league.browser(USER_A) as alice:
         token = (await alice.post("/table/api/token", json={"label": "e2e"})).json()["token"]
     auth = {"Authorization": f"Bearer {token}"}
@@ -104,6 +103,11 @@ async def test_a_coachs_version_sits_and_plays_from_the_webs_own_signed_urls(lea
                 await anyio.sleep(0.1)
                 r = await http.get(f"/table/api/bots/submissions/{sub['id']}", headers=auth)
         assert r.json()["state"] == "finalized", r.json()
+
+
+@pytest.mark.asyncio
+async def test_a_coachs_version_sits_and_plays_from_the_webs_own_signed_urls(league, ring, parts):
+    await submitted(league, parts["six"].read_bytes())
     async with league.browser(USER_A) as alice:
         st = (await alice.post("/table/ring/api/new", json={"play": True})).json()
         t = st["table"]

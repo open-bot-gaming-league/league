@@ -43,6 +43,7 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:18px;padding:16p
 #pots .pot b{color:var(--text);padding-left:5px}
 #pots .pot.side{background:#57341d8c;border-color:#cd945c7a}
 #side{background:var(--plate);border:1px solid var(--line);border-radius:8px;padding:12px 14px;max-height:calc(100vh - 110px);overflow:auto}
+.since{display:flex;align-items:center;justify-content:space-between;gap:8px}.since h2{margin:4px 0 8px}#reset{font-size:11px;padding:2px 8px}
 #side h2{font-size:12px;text-transform:uppercase;letter-spacing:.12em;color:var(--muted);margin:4px 0 8px}
 #score{width:100%;border-collapse:collapse;font-size:13px;margin-bottom:14px}
 #score th{text-align:right;font-weight:400;color:var(--muted);font-size:11px;padding:2px 4px}
@@ -52,6 +53,8 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:18px;padding:16p
 #log{margin:0;padding-left:30px;font-size:12px;color:var(--muted)}
 #log li{margin:3px 0}#log li b{color:var(--text);font-weight:600}
 .cardname{font-weight:700;color:var(--text)}.cardname.r{color:#ff8f87}.cardname.d{color:#7fb3ff}.cardname.c{color:#7fd6a8}
+#log li.stopped{color:var(--muted);font-style:italic}#chair-left{color:var(--warm)}
+.compile{font-size:13px;margin:8px 0}
 #unsaved{font-size:12px;margin:6px 0 0}#unsaved a{color:var(--accent)}
 .note{font-size:11px;color:var(--muted);border-top:1px solid #ffffff10;padding-top:8px;margin-top:12px}
 .newt{display:flex;align-items:center;gap:6px;color:var(--muted)}
@@ -148,8 +151,11 @@ body.with-league-header #top .brand{display:none}
 #chair-choices button span{color:var(--muted);font-size:12px}
 #chair .pick{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 #chair .pick select{min-width:8em}
+#chair .pick[hidden]{display:none}
 /* a recorded table (replay.js): only watched, so no new table; framed in another page, no brand of its own */
 body.replay .newt{display:none}
+.take{border:1px solid var(--accent);border-radius:6px;padding:4px 10px;color:var(--accent);text-decoration:none}
+body.replay.framed .take{display:none}
 body.replay.framed #top .brand{display:none}
 /* framed, the table alone fills the frame: the score and the hands' log stay on the table's own page */
 body.replay.framed main{grid-template-columns:1fr}

@@ -207,7 +207,11 @@ type table struct {
 	used     atomic.Int64 // when it was last asked about, unix nanoseconds: read without mu
 	closed   bool         // evicted: a request that found it before then gets 404
 	log      *slog.Logger
-	logged   map[int]bool // the entries (by Result index) whose fault report has logged
+	logged   map[int]bool  // the entries (by Result index) whose fault report has logged
+	reset    *reset        // the owner's last Reset stats (seats.go), or nil
+	lines    []logLine     // the hand log's last maxLog lines (tablelog.go)
+	logged0  int           // the last hand in lines
+	left     [seats]string // each chair's notice: who stopped there, and why (tablelog.go)
 }
 
 func (s *server) handler(page fs.FS) http.Handler {
@@ -223,11 +227,14 @@ func (s *server) handler(page fs.FS) http.Handler {
 			return nil, err
 		}
 		defer tb.mu.Unlock()
-		return tb.view(you, q.Get("seat") == ""), nil
+		st := tb.view(you, q.Get("seat") == "")
+		st.Log = tb.logFor(q.Get("seat") == "") // a state read only: the page shows it on load, and adds to it from then on
+		return st, nil
 	}))
 	m.HandleFunc("POST /api/next", s.api(s.next))
 	m.HandleFunc("POST /api/act", s.api(s.act))
 	m.HandleFunc("POST /api/chair", s.api(s.chair))
+	m.HandleFunc("POST /api/reset", s.api(s.resetStats))
 	m.HandleFunc("POST /api/join", s.api(s.join))
 	m.HandleFunc("POST /api/restore", s.api(s.restore))
 	m.HandleFunc("POST /api/drop", s.api(s.dropTable))
@@ -936,7 +943,10 @@ func (tb *table) report() {
 		tb.logged[i] = true
 		tb.log.Info("seat fault", "table", tb.id, "seat", e.Chair, "bot", e.Player.(*player).name,
 			"fault", string(e.Fault.Kind), "hand", e.Fault.Hand, "decision", e.Fault.Decision, "detail", e.Fault.Detail)
+		_, n := tb.t.Hand() // the table's hand; the fault's own Hand counts the bot's
+		tb.note(n, e.Chair, "%s stopped: %s", e.Player.(*player).name, e.Fault)
 	}
+	tb.logHand()
 	if tb.t.Done() { // once: a table that has ended is not moved on again (next and act refuse it)
 		tb.log.Info("table end", "table", tb.id, "stopped", res.Stopped, "hands", res.Hands)
 	}

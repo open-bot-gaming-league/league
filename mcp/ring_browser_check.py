@@ -83,6 +83,7 @@ class Fake(BaseHTTPRequestHandler):
     hands = {}
     you = {}
     acts = []
+    touches = 0  # api/touch: the page saying someone is there
     mine = None  # the table the person last opened to play: api/info's mine
     moved = 0  # moves made elsewhere (the user's agent) at the person's decision: each one a new step
 
@@ -141,6 +142,9 @@ class Fake(BaseHTTPRequestHandler):
                 return self.send(409, {"error": "not that hand"})
             self.hands[t] += 1
             return self.send(200, state(t, self.hands[t], self.you.get(t), decide=True))
+        if self.path == "/api/touch":  # the site's idle rule (mcp/idle.py): someone is there
+            Fake.touches += 1
+            return self.send(200, {})
         if self.path == "/api/act":
             self.acts.append(body)
             return self.send(200, state(body.get("table"), self.hands.get(body.get("table"), 1), self.you.get(body.get("table"))))
@@ -265,11 +269,12 @@ def main():
             quiet(4)
             assert page.locator("#resume").is_visible(), "no Resume button"
 
-        @step("RESUME: Resume asks for the next hand at once, and hands go on")
+        @step("RESUME: Resume tells the server someone is there (api/touch), asks for the next hand at once, and hands go on")
         def _():
-            n = hands_asked()
+            n, touched = hands_asked(), Fake.touches
             page.locator("#resume").click()
             wait(lambda: hands_asked() > n, 1.5, "no hand asked for within 1.5 s of Resume")
+            assert Fake.touches > touched, "Resume sent no api/touch"
             assert not asleep(), "pause screen still up after Resume"
             nudge_for(7)
             assert hands_asked() >= n + 2, "hands did not go on after Resume"

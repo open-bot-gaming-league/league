@@ -15,7 +15,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import pytest
 
+import idle
 from feedback import Feedback
+from idle import Idle
 from live_tables import LiveTables, seat_key
 from test_live_tables import snap
 from oauth.store import FirestoreStore
@@ -66,6 +68,7 @@ async def _populate(store, account, sessions, old_sessions=0):
     await store.put("session-progress", f"{account}-run", {"next_table": 3, "launches": []})
     for t in (0, 2):
         await store.put("session-tables", f"{account}-run.{t}", {"claim": "e/0", "record": None})
+    await Idle(store).input(account, True)  # its table's last input
     await Feedback(store).send(f"from {account}", "https://x/", account, "1.2.3.4")  # its feedback and its rate this hour
     await Feedback(store).send("anonymous", "https://x/", None, "1.2.3.4")  # no one's: never listed
     # Its table at the six-seat table, kept, with a seat code given to an AI (live_tables.py).
@@ -94,8 +97,8 @@ async def test_dry_run_lists_then_delete_removes_only_that_account():
     # access + refresh, the program token + its usage record, its bot list + a submission,
     # its ranked tables' list + a table, its badges, its sessions' list + a session's index and secret,
     # its feedback + its feedback rate, its reward day + its credits, its open session's progress + two tables,
-    # its live table + its one seat code
-    assert len(listed) == 3 + (new + old) + old + 2 + 1 + 1 + 2 + 2 + 1 + 3 + 2 + 2 + 3 + 2, listed
+    # its live table + its one seat code, its table's last input
+    assert len(listed) == 3 + (new + old) + old + 2 + 1 + 1 + 2 + 2 + 1 + 3 + 2 + 2 + 3 + 2 + 1, listed
     assert all(line.startswith("would delete oauth_") for line in listed) and not any("github:2" in line for line in listed)
     assert listed[-1] == f"would delete oauth_credits/{ME}"  # last: after the sessions (a refund needs the balance there)
     assert await store.get("accounts", ME) is not None  # a dry run deletes nothing
@@ -117,6 +120,8 @@ async def test_dry_run_lists_then_delete_removes_only_that_account():
         assert await store.get(kind, key) is None, kind
     assert await store.get("table-sessions", f"{ME}-s0") is None
     assert await store.get("feedback-rate", f"account:{ME}") is None
+    assert await store.get(idle.KIND, hashlib.sha256(ME.encode()).hexdigest()) is None
+    assert await store.get(idle.KIND, hashlib.sha256(OTHER.encode()).hexdigest()) is not None
     me_table, other_table = (hashlib.sha256(a.encode()).hexdigest()[:16] for a in (ME, OTHER))
     assert await store.get("live-tables", ME) is None and await store.get("live-seats", seat_key(f"seat_{me_table}")) is None
     assert await store.get("live-tables", OTHER) is not None

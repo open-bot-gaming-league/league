@@ -14,6 +14,7 @@
   <div class="ctl">
     <button id="pause" type="button" title="Pause or play (space)">Pause</button>
     <label class="speed" title="How fast the hands play">Speed <input id="speed" type="range" min="0" max="4" step="1" value="2"><span id="speed-label">1&times;</span></label>
+    <a id="take" class="take" href="/table/ring/" target="_top" hidden>Take a seat</a>
     <span class="newt">New table <button id="play" type="button" title="A new table where you sit at the bottom against five bots">Play</button><button id="watch" type="button" title="A new table of six bots to watch">Watch</button></span>
   </div>
 </header>
@@ -38,7 +39,7 @@
   </div>
   </div>
   <aside id="side">
-    <h2>Since they sat down</h2>
+    <div class="since"><h2 id="since">Since they sat down</h2><button id="reset" type="button" hidden title="Count every seat's hands and net from 0 again; the table and its stacks go on">Reset stats</button></div>
     <table id="score"><thead><tr><th>Seat</th><th title="Hands played">Hands</th><th title="Big blinds won, rebuys counted as chips put in">Net bb</th><th title="Big blinds won per 100 hands">bb/100</th></tr></thead><tbody></tbody></table>
     <p id="unsaved" hidden><a id="unsaved-link" href="/table/signin">Not saved - Sign in to keep this table</a></p>
     <h2>Hands</h2>
@@ -59,9 +60,12 @@
   <div>
     <h2 id="chair-title">Change Player: chair <span id="chair-n"></span></h2>
     <p>Who plays this chair? Whoever plays it now leaves it at once; who comes next sits down at the next hand.</p>
+    <p class="left" id="chair-left" hidden></p>
     <p class="dim" id="chair-leave" hidden>It is your turn: if you leave this chair now, you check or fold.</p>
     <div id="chair-choices"></div>
     <div class="pick"><label for="chair-bot">A house bot</label><select id="chair-bot"></select><button id="chair-bot-go" type="button">Seat this bot</button></div>
+    <div class="pick" id="chair-yours" hidden><label for="chair-version">Your bot</label><select id="chair-version"></select><button id="chair-version-go" type="button">Seat this version</button></div>
+    <p class="compile" id="chair-compile" hidden>Compile your bot and load it here <span class="help"><button type="button" class="help-q" aria-label="How to load your bot here">?</button><span class="help-text" hidden>Ask your coding agent to build your bot for six seats and submit it with <code>bot submit</code>, using the program token from <a href="/table/bots/">Your bots</a>. Each version is checked, then plays a session against the league's bots; once checked, it is listed here, its last ten versions newest first.</span></span></p>
     <div class="row"><button id="chair-close" type="button">Cancel</button></div>
   </div>
 </div>

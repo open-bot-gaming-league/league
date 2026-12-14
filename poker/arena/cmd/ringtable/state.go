@@ -19,6 +19,7 @@ type state struct {
 	Over     bool            `json:"over"`                  // no hand is in play: before the first, or this one is finished
 	Done     bool            `json:"done"`
 	Stopped  string          `json:"stopped,omitempty"`  // once done: "cap", or "error"
+	Reset    *int            `json:"reset,omitempty"`    // the hand after which the owner last reset the numbers (api/reset), 0 before the first; absent if never
 	Owner    bool            `json:"owner,omitempty"`    // the caller owns the table: they say who holds its chairs (api/chair)
 	You      *int            `json:"you,omitempty"`      // the caller's chair; absent while they hold none
 	Stood    bool            `json:"stood,omitempty"`    // the owner sits in no chair (api/chair): a bot plays chair you from the next hand
@@ -39,6 +40,7 @@ type state struct {
 	// Snapshot is the table as it can be restored, on an answer that changed
 	// it, from a server with -snapshots only (snapshot.go). It holds the
 	// seed: never for a page.
+	Log      []logLine `json:"log,omitempty"` // api/state only: the hand log's last lines, oldest first (tablelog.go)
 	Snapshot *snapshot `json:"snapshot,omitempty"`
 }
 
@@ -65,7 +67,8 @@ type seat struct {
 	// chair: the one sitting there, or the one to sit down next
 	// (versions.go). A chair's own loading holds up the table's next move.
 	Loading string  `json:"loading,omitempty"`
-	AI      *aiSeat `json:"ai,omitempty"` // a chair the owner has given to an AI (seats.go)
+	Left    string  `json:"left,omitempty"` // who stopped in this chair, and why ("Mine v3 stopped: ..."), until its owner seats someone
+	AI      *aiSeat `json:"ai,omitempty"`   // a chair the owner has given to an AI (seats.go)
 }
 
 // view is the table as the person in chair you sees it: their own cards,
@@ -87,6 +90,9 @@ func (tb *table) view(you int, owner bool) state {
 	}
 	if st.Done {
 		st.Stopped = tb.t.Result().Stopped
+	}
+	if tb.reset != nil && tb.owned {
+		st.Reset = &tb.reset.Hand
 	}
 	h, n := tb.t.Hand()
 	st.Hand = n
@@ -120,10 +126,14 @@ func (tb *table) view(you int, owner bool) state {
 // as the person in chair you sees it (the owner, or an AI: view).
 func (tb *table) chair(c int, h *engine.RingHand, you int, owner bool) seat {
 	e := tb.t.Seated(c)
+	n := tb.counted(c, e)
 	s := seat{Chair: c, Name: tb.name(c, you), Stack: e.Stack, Start: e.Stack, Cards: []string{},
-		Hands: max(0, e.To-e.From+1), Net: e.Net, Rebuys: e.Rebuys, Off: e.Off, AI: tb.aiSeat(c, owner)}
+		Hands: n.Hands, Net: n.Net, Rebuys: n.Rebuys, Off: e.Off, AI: tb.aiSeat(c, owner)}
 	if e.Fault != nil {
 		s.Fault = e.Fault.String()
+	}
+	if owner {
+		s.Left = tb.left[c]
 	}
 	if p := e.Player.(*player); p.loading {
 		s.Loading = p.name

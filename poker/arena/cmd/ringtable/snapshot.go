@@ -49,6 +49,9 @@ type snapshot struct {
 	Chairs  []int            `json:"chairs"`          // each chair's player, in Players
 	Next    []queued         `json:"next,omitempty"`  // who sits down in a chair at the next hand
 	AIs     []aiSnapshot     `json:"ais,omitempty"`   // the chairs given to AIs
+	Reset   *reset           `json:"reset,omitempty"` // the owner's last Reset stats (seats.go)
+	Log     []logLine        `json:"log,omitempty"`   // the hand log's last lines (tablelog.go)
+	Left    []string         `json:"left,omitempty"`  // each chair's notice, by chair; absent if none
 	Session session.Snapshot `json:"session"`
 }
 
@@ -105,7 +108,10 @@ func (tb *table) snapshot() (snapshot, error) {
 		return snapshot{}, err
 	}
 	s := snapshot{From: tb.seq, Seq: tb.seq + 1, Copy: tb.copy, Base: tb.copyAt, Table: tb.id, Owner: tb.owner, Owned: tb.owned, You: tb.you, Stood: tb.stood,
-		Me: -1, Swapped: tb.swapped, Chairs: make([]int, seats), Session: ss}
+		Me: -1, Swapped: tb.swapped, Chairs: make([]int, seats), Reset: tb.reset, Log: slices.Clone(tb.lines), Session: ss}
+	if tb.left != [seats]string{} {
+		s.Left = append([]string(nil), tb.left[:]...) // a copy: the answer is encoded after tb.mu is let go
+	}
 	index := map[*player]int{}
 	add := func(p *player) int {
 		if i, ok := index[p]; ok {
@@ -236,7 +242,8 @@ func (s *server) restore(r *http.Request) (any, error) {
 	tb := &table{id: sn.Table, owner: sn.Owner, owned: sn.Owned, seed: sn.Session.Seed, you: sn.You, stood: sn.Stood,
 		names: map[string]bool{}, log: s.log, logged: map[int]bool{}, ais: map[int]*ai{}, next: map[int]*player{},
 		now: s.now, pool: s.pool, unloaded: map[int]bool{}, swapped: sn.Swapped, seq: sn.Seq,
-		copy: newCopy(), copyAt: sn.Seq}
+		copy: newCopy(), copyAt: sn.Seq, reset: sn.Reset, lines: sn.Log, logged0: sn.Session.Hands}
+	copy(tb.left[:], sn.Left)
 	if err := s.holdChairs(tb); err != nil {
 		return nil, err
 	}
@@ -505,8 +512,14 @@ func (s *server) check(sn *snapshot) error {
 	n := len(sn.Players)
 	in := func(i int) bool { return i >= 0 && i < n }
 	switch {
-	case !sn.Owned && (sn.Owner != "" || sn.You != -1 || sn.Me != -1 || len(sn.AIs) > 0 || len(sn.Next) > 0):
-		return fmt.Errorf("a table only watched, with owner %q, chair %d, AIs or seat changes", sn.Owner, sn.You)
+	case !sn.Owned && (sn.Owner != "" || sn.You != -1 || sn.Me != -1 || len(sn.AIs) > 0 || len(sn.Next) > 0 || sn.Reset != nil):
+		return fmt.Errorf("a table only watched, with owner %q, chair %d, AIs, seat changes or a reset", sn.Owner, sn.You)
+	case len(sn.Log) > maxLog || len(sn.Left) != 0 && len(sn.Left) != seats:
+		return fmt.Errorf("%d log lines, %d chair notices", len(sn.Log), len(sn.Left))
+	case !notesFit(sn) || logBytes(sn.Log) > maxLogBytes:
+		return fmt.Errorf("a note or a chair notice of more than %d bytes, or a log of more than %d", maxNote, maxLogBytes)
+	case sn.Reset != nil && (sn.Reset.Hand < 0 || sn.Reset.Hand > sn.Session.Hands+1):
+		return fmt.Errorf("a reset after hand %d of %d", sn.Reset.Hand, sn.Session.Hands)
 	case len(sn.Chairs) != seats:
 		return fmt.Errorf("%d chairs", len(sn.Chairs))
 	case sn.You < -1 || sn.You >= seats || sn.Me != -1 && !in(sn.Me) || (sn.You >= 0) != (sn.Me >= 0):
@@ -623,3 +636,19 @@ func (sp seatedPlayer) person() bool { return sp.Bot == "" && sp.Version == nil 
 
 // taken says whether name is among the table's names.
 func (sn *snapshot) taken(name string) bool { return slices.Contains(sn.Names, strings.ToLower(name)) }
+
+// notesFit says whether every note and chair notice in sn is at most
+// maxNote bytes, as note writes them.
+func notesFit(sn *snapshot) bool {
+	for _, l := range sn.Log {
+		if len(l.Note) > maxNote {
+			return false
+		}
+	}
+	for _, l := range sn.Left {
+		if len(l) > maxNote {
+			return false
+		}
+	}
+	return true
+}

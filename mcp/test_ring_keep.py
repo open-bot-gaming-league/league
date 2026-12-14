@@ -291,3 +291,19 @@ def test_slow_ring_calls_hold_at_most_their_own_threads_and_leave_anyios_to_the_
 
     asyncio.run(main())
     assert most[0] == ring_web.RING_THREADS and other == ["free"]
+
+
+def test_info_names_the_versions_a_chair_may_hold_where_one_can():
+    """api/info's yours: the account's checked six-seat versions with a
+    measured peak, newest first, at most ten; absent where the ring table
+    seats no versions."""
+    vs = [{"name": "Mine", "version": n, "created_at": n, "abi": 2, "memory_bytes": 1 << 20, "wasm": {"sha256": MOD}}
+          for n in range(1, 13)]
+    vs += [{"name": "Old", "version": 1, "created_at": 99, "abi": 1, "memory_bytes": 1, "wasm": {"sha256": MOD}},
+           {"name": "Raw", "version": 1, "created_at": 98, "abi": 2, "wasm": {"sha256": MOD}}]
+    rw, _ = ring(Script(Answer(SEATS_VERSIONS, [])), Bots({A: vs}, Files()))
+    got = asyncio.run(rw.play(A, "GET", "info"))["yours"]
+    assert got == [{"name": "Mine", "version": n} for n in range(12, 2, -1)]
+    rw, _ = ring(Script(Answer({"seats": 6}, [])), Bots({A: vs}, Files()))
+    assert "yours" not in asyncio.run(rw.play(A, "GET", "info"))
+

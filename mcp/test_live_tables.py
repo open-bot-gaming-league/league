@@ -45,6 +45,23 @@ def snap(seq=1, copy_="0123456789abcdef", base=0, table="feedfacefeedface", owne
 def test_a_snapshot_as_the_service_writes_it_is_kept():
     lt.check(snap(), A)
     lt.check(snap(codes=["seat_abcdefgh12345678"]), A)
+    s = snap()  # with a reset, its hand log and a chair's notice
+    s.update(reset={"hand": 3, "bases": [{"from": 1, "hands": 3, "net": -40, "rebuys": 0}] * 6},
+             log=[{"hand": 3, "board": ["As", "Kd", "2c"], "wins": [{"name": "You", "owner": True, "got": 300,
+                                                                     "holds": "a pair", "cards": ["Ah", "7d"]}]},
+                  {"hand": 4, "note": "Mine v3 stopped: fuel at decision 2 (hand 1): ..."}],
+             left=["", "Mine v3 stopped: ...", "", "", "", ""])
+    lt.check(s, A)
+    s.update(left=["\u00e9" * 600] + [""] * 5, log=[{"hand": 4, "note": "\u00e9" * 600}])  # the most characters a note may have
+    lt.check(s, A)
+    # The ring table's longest: notes of maxNote (600) bytes, in 4-byte characters, a log up to maxLogBytes (16 KiB) of
+    # them and six chair notices. Kept: the bound on a snapshot is its bytes as UTF-8, not \u-escaped.
+    note = "\U0001F600" * 150
+    s.update(left=[note] * 6, log=[{"hand": h, "note": note} for h in range(1, 27)])
+    assert len(json.dumps(s["log"], separators=(",", ":"), ensure_ascii=False).encode()) <= 16 << 10
+    lt.check(s, A)
+    s.update(log=[{"hand": h, "note": "\u00e9" * 300} for h in range(1, 61)])  # 36 KB as UTF-8; over 100 KB \u-escaped
+    lt.check(s, A)
 
 
 @pytest.mark.parametrize("spoil, why", [
@@ -62,6 +79,11 @@ def test_a_snapshot_as_the_service_writes_it_is_kept():
     (lambda s: s.update(**{"from": 7}), "don't follow"),
     (lambda s: s.pop("session"), "no session"),
     (lambda s: s["players"].append({"name": "x" * 70000}), "bytes"),
+    (lambda s: s.update(log=[{"hand": 1, "board": ["1x"]}]), "text"),
+    (lambda s: s.update(log=[{"hand": 1}] * 61), "list"),
+    (lambda s: s.update(reset={"hand": 1}), "no bases"),
+    (lambda s: s.update(left=["x" * 601] + [""] * 5), "text"),
+    (lambda s: s.update(log=[{"hand": 1, "note": "x" * 601}]), "text"),
 ])
 def test_a_snapshot_not_as_the_service_writes_it_or_not_the_accounts_is_refused(spoil, why):
     s = snap()
@@ -235,3 +257,4 @@ def test_the_id_token_is_fetched_once_until_it_nears_expiry():
     assert first["Authorization"].startswith("Bearer h.") and auth() == first and fetched == ["https://ring.example"]
     now[0] += 3600 - 299
     assert auth() != first and len(fetched) == 2
+

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/open-bot-gaming-league/league/poker/arena/session"
 )
 
 // The owner of a play table says who holds each chair (api/chair): they
@@ -210,6 +212,7 @@ func (s *server) chair(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	tb.left[q.Chair] = ""                           // the owner has seen to it
 	if h, _ := tb.t.Hand(); h != nil && !h.Over() { // someone who left may be the one it waits for
 		if err := tb.advance(); err != nil {
 			return nil, err
@@ -440,4 +443,64 @@ func cleanName(name string) string {
 		return "AI"
 	}
 	return name
+}
+
+// reset is a table's Reset stats: the hand it was made after, and each
+// chair's numbers then, which a seat's numbers are counted from while the
+// same player sits there (From the same); one who sits down later counts
+// from sitting down. Stacks, seats and hands go on: only the numbers start
+// again.
+type reset struct {
+	Hand  int            `json:"hand"`
+	Bases [seats]numbers `json:"bases"`
+}
+
+// numbers is what a chair's player had at a reset: since its hand From.
+type numbers struct {
+	From   int `json:"from"`
+	Hands  int `json:"hands"`
+	Net    int `json:"net"`
+	Rebuys int `json:"rebuys"`
+}
+
+// resetStats is Reset stats, the owner's: {table, owner}. The answer is
+// the owner's state, every seat's numbers 0.
+func (s *server) resetStats(r *http.Request) (any, error) {
+	var q struct {
+		Table string `json:"table"`
+		Owner string `json:"owner"`
+	}
+	if err := body(r, &q); err != nil {
+		return nil, err
+	}
+	if q.Owner == "" {
+		return nil, refuse(http.StatusBadRequest, "only the table's owner can reset its numbers")
+	}
+	tb, _, err := s.open(q.Table, q.Owner, "")
+	if err != nil {
+		return nil, err
+	}
+	defer tb.mu.Unlock()
+	if !tb.owned {
+		return nil, refuse(http.StatusConflict, "no one plays at this table: it is only watched")
+	}
+	_, n := tb.t.Hand()
+	rs := &reset{Hand: n}
+	for c := range seats {
+		e := tb.t.Seated(c)
+		rs.Bases[c] = numbers{From: e.From, Hands: max(0, e.To-e.From+1), Net: e.Net, Rebuys: e.Rebuys}
+	}
+	tb.reset = rs
+	return s.saved(tb, tb.view(tb.you, true)), nil
+}
+
+// counted is chair c's numbers as shown: since the reset, if the player
+// there sat down before it.
+func (tb *table) counted(c int, e session.Entry) numbers {
+	n := numbers{From: e.From, Hands: max(0, e.To-e.From+1), Net: e.Net, Rebuys: e.Rebuys}
+	if rs := tb.reset; rs != nil && rs.Bases[c].From == e.From {
+		b := rs.Bases[c]
+		n.Hands, n.Net, n.Rebuys = n.Hands-b.Hands, n.Net-b.Net, n.Rebuys-b.Rebuys
+	}
+	return n
 }

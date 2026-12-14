@@ -65,6 +65,7 @@ KIND = "live-tables"
 SEATS = "live-seats"
 MAX_SNAPSHOT = 64 << 10  # bytes of a snapshot's JSON: the ring table's are about 5-20 KiB
 MAX_COOKIE = 4096  # bytes of the service's affinity cookie kept for a table
+YOURS = 10  # versions the page offers a chair, newest first
 URL_SECONDS = 600  # how long a signed URL to a version's file lasts: its load takes at most 3 minutes (versions.go)
 
 log = logging.getLogger("obgl.live")
@@ -96,6 +97,7 @@ _HEX16 = re.compile(r"[0-9a-f]{16}")
 _HEX64 = re.compile(r"[0-9a-f]{64}")
 _SEED = re.compile(r"[0-9]{1,20}")
 _CODE = re.compile(r"seat_[A-Za-z0-9_-]{8,64}")
+_CARD = re.compile(r"[2-9TJQKA][cdhs]")
 _NAMES = 64  # names, players: a table seats few (ringtable's maxNames, 21); this is far past any real one
 
 
@@ -142,6 +144,14 @@ SNAPSHOT = _obj({
     "ais": (_list(_obj({"chair": (_int(0, 5), True), "code": (_str(_CODE), True), "made": (_int(), True),
                         "seat": (_int(-1, _NAMES), True), "name": (_str(most=200), False), "acted": (BOOL, False),
                         "joined": (BOOL, False)}), 6), False),
+    "reset": (_obj({"hand": (_int(), True), "bases": (_list(_obj({
+        "from": (_int(), True), "hands": (_int(), True), "net": (_int(-(1 << 62)), True), "rebuys": (_int(), True)}), 6), True)}),
+        False),
+    "log": (_list(_obj({"hand": (_int(), True), "board": (_list(_str(_CARD), 5), False), "note": (_str(most=600), False),
+                        "wins": (_list(_obj({"name": (_str(most=200), True), "owner": (BOOL, False), "got": (_int(1), True),
+                                             "holds": (_str(most=60), False), "cards": (_list(_str(_CARD), 2), False)}), 6),
+                                 False)}), 60), False),
+    "left": (_list(_str(most=600), 6), False),
     "session": (_SESSION, True),
 })
 
@@ -179,7 +189,7 @@ def _shape(value: Any, spec: tuple, at: str) -> None:
 def check(snap: Any, account: str) -> None:
     """Refused unless snap is a snapshot as the ring table service writes
     them, at most MAX_SNAPSHOT bytes, of a table `account` owns."""
-    size = len(json.dumps(snap, separators=(",", ":")).encode())
+    size = len(json.dumps(snap, separators=(",", ":"), ensure_ascii=False).encode())  # UTF-8, as the ring table budgets it
     if size > MAX_SNAPSHOT:
         raise Refused(f"a snapshot of {size} bytes: the most kept is {MAX_SNAPSHOT}")
     _shape(snap, SNAPSHOT, "snapshot")
@@ -324,6 +334,21 @@ class RingVersions:
                 raise Refused(f"the kept table seats version {v['name']!r} (module {v['module'][:12]}), "
                               "which is not one of this account's")
             out.append(await anyio.to_thread.run_sync(lambda: self._signed(account, entry, v["name"], v["peak"])))
+        return out
+
+    async def yours(self, account: str) -> list[dict]:
+        """The account's versions a chair may hold, for the page's picker:
+        checked six-seat versions with a measured peak, the newest YOURS
+        first, each {name, version}. None kept, or no bots here: []."""
+        if self.bots is None:
+            return []
+        out = []
+        for v in sorted((await self.bots.list(account))["bots"], key=lambda v: v.get("created_at", 0), reverse=True):
+            peak = v.get("memory_bytes")
+            if v.get("abi") == RING and type(peak) is int and peak > 0:
+                out.append({"name": v["name"], "version": v["version"]})
+                if len(out) == YOURS:
+                    break
         return out
 
     async def _entry(self, account: str, name: str, number: int) -> tuple[dict, str, int]:

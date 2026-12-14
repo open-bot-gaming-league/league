@@ -8,9 +8,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/open-bot-gaming-league/league/poker/engine/sdk"
 )
@@ -102,6 +104,12 @@ func TestRestoreMidHand(t *testing.T) {
 		t.Fatalf("the table to save: over %v; a state read answered a snapshot", st.Over)
 	}
 	got := restore(t, b, last)
+	var back state
+	call(t, b, "GET", "/api/state?table="+st.Table+"&owner="+owner, nil, &back)
+	if !reflect.DeepEqual(back.Log, st.Log) {
+		t.Fatalf("the restored log:\n%+v\nwas:\n%+v", back.Log, st.Log)
+	}
+	st.Log = nil
 	if !reflect.DeepEqual(noSnap(got), st) {
 		t.Fatalf("restored:\n%+v\nwas:\n%+v", got, st)
 	}
@@ -720,5 +728,133 @@ func TestGive(t *testing.T) {
 	_, plain, _ := seatServer(t, 200)
 	if c := call(t, plain, "POST", "/api/give", map[string]any{"owner": visitor, "to": account}, nil); c != 404 {
 		t.Fatalf("a give at a server without -snapshots: %d", c)
+	}
+}
+
+// api/reset starts the numbers again (hands, net, rebuys), the table
+// going on as it was; one who sits down after counts from sitting down;
+// a restored table keeps the reset.
+func TestResetStats(t *testing.T) {
+	_, ts := snapServer(t, 200)
+	owner := "github:1"
+	st := openPlay(t, ts, owner)
+	call(t, ts, "POST", "/api/chair", map[string]any{"table": st.Table, "owner": owner, "chair": 0, "to": "bot"}, fresh(&st))
+	play := func(to int) {
+		for st.Hand < to {
+			if c := call(t, ts, "POST", "/api/next", map[string]any{"table": st.Table, "owner": owner, "hand": st.Hand}, fresh(&st)); c != 200 {
+				t.Fatalf("next: %d", c)
+			}
+		}
+	}
+	play(5)
+	if st.Reset != nil {
+		t.Fatalf("a table never reset says %d", *st.Reset)
+	}
+	stacks := []int{}
+	for _, x := range st.Seats {
+		stacks = append(stacks, x.Stack)
+	}
+	if c := call(t, ts, "POST", "/api/reset", map[string]any{"table": st.Table, "owner": owner}, fresh(&st)); c != 200 {
+		t.Fatalf("reset: %d", c)
+	}
+	if st.Reset == nil || *st.Reset != 5 || st.Hand != 5 {
+		t.Fatalf("reset at hand %d: %v", st.Hand, st.Reset)
+	}
+	for c, x := range st.Seats {
+		if x.Hands != 0 || x.Net != 0 || x.Rebuys != 0 || x.Stack != stacks[c] {
+			t.Fatalf("chair %d after the reset: %+v (stack was %d)", c, x, stacks[c])
+		}
+	}
+	if st.Snapshot == nil || st.Snapshot.Reset == nil {
+		t.Fatal("a reset is a change: its answer has the snapshot, with the reset")
+	}
+	play(6)
+	call(t, ts, "POST", "/api/chair", map[string]any{"table": st.Table, "owner": owner, "chair": 2, "to": "bot"}, fresh(&st))
+	play(8)
+	for c, x := range st.Seats {
+		if want := 3; c == 2 {
+			want = 2 // sat down at hand 7, after the reset
+			if x.Hands != want {
+				t.Fatalf("chair 2, seated after the reset: %d hands", x.Hands)
+			}
+		} else if x.Hands != want {
+			t.Fatalf("chair %d: %d hands since the reset", c, x.Hands)
+		}
+	}
+	_, other := snapServer(t, 200)
+	restore(t, other, st.Snapshot)
+	var back state
+	call(t, other, "GET", "/api/state?owner="+owner, nil, &back)
+	nums := func(s state) (out [][4]any) {
+		for _, x := range s.Seats {
+			out = append(out, [4]any{x.Name, x.Hands, x.Net, x.Rebuys})
+		}
+		return out
+	}
+	if back.Reset == nil || *back.Reset != 5 || !reflect.DeepEqual(nums(back), nums(st)) {
+		t.Fatalf("restored: reset %v\n%v\n%v", back.Reset, nums(back), nums(st))
+	}
+	if c := call(t, ts, "POST", "/api/reset", map[string]any{"table": st.Table}, nil); c != 400 {
+		t.Fatalf("a reset by no owner: %d", c)
+	}
+	if c := call(t, ts, "POST", "/api/reset", map[string]any{"table": st.Table, "owner": "github:2"}, nil); c != 404 {
+		t.Fatalf("a reset by another owner: %d", c)
+	}
+}
+
+// A seat's note is cut to maxNote bytes however long its fault, and the
+// log to maxLogBytes, oldest lines first, so the site can keep a snapshot
+// (its MAX_SNAPSHOT, 64 KiB of UTF-8 JSON) even of a table whose every
+// line is a longest note in 4-byte characters; a snapshot holds a copy of
+// the notes as they were when it was taken, and restores with them; one
+// with a longer note, or a longer log, is refused.
+func TestNotesInSnapshots(t *testing.T) {
+	s, ts := snapServer(t, 200)
+	owner := "github:1"
+	st := openPlay(t, ts, owner)
+	s.mu.Lock()
+	tb := s.tables[st.Table]
+	s.mu.Unlock()
+	tb.mu.Lock()
+	for i := range maxLog {
+		tb.note(i+1, i%seats, "%s stopped: %s", "Mine v3", strings.Repeat("\U0001F600", 5000))
+	}
+	sn, err := tb.snapshot()
+	note, last := tb.left[2], tb.lines[len(tb.lines)-1]
+	tb.left[2], tb.lines[0].Note = "", "changed"
+	tb.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(note) > maxNote || len(note) < maxNote-6 || !utf8.ValidString(note) || !strings.HasPrefix(note, "Mine v3 stopped: ") {
+		t.Fatalf("a long note: %d bytes, %.30q", len(note), note)
+	}
+	if n := logBytes(sn.Log); n > maxLogBytes || len(sn.Log) == maxLog || !reflect.DeepEqual(sn.Log[len(sn.Log)-1], last) {
+		t.Fatalf("the log kept: %d lines, %d bytes, newest %+v", len(sn.Log), n, sn.Log[len(sn.Log)-1])
+	}
+	if b, _ := json.Marshal(sn); len(b) > 64<<10 {
+		t.Fatalf("a snapshot of %d bytes: the site keeps at most 64 KiB", len(b))
+	}
+	if sn.Left[2] != note || sn.Log[0].Note == "changed" {
+		t.Fatalf("the snapshot's notes changed with the table's: %.30q, %.30q", sn.Left[2], sn.Log[0].Note)
+	}
+	_, other := snapServer(t, 200)
+	restore(t, other, &sn)
+	var back state
+	call(t, other, "GET", "/api/state?owner="+owner, nil, &back)
+	if back.Seats[2].Left != note {
+		t.Fatalf("the restored chair notice: %.30q", back.Seats[2].Left)
+	}
+	for _, spoil := range []func(*snapshot){
+		func(x *snapshot) { x.Left = append([]string(nil), sn.Left...); x.Left[2] += "x" },
+		func(x *snapshot) { x.Log = append(slices.Clone(sn.Log), sn.Log...) }, // each note fits; the log does not
+	} {
+		long := sn
+		long.Table = "0123456789abcdef"
+		spoil(&long)
+		_, third := snapServer(t, 200)
+		if c := call(t, third, "POST", "/api/restore", map[string]any{"snapshot": long}, nil); c != http.StatusBadRequest {
+			t.Fatalf("a snapshot with a note past maxNote or a log past maxLogBytes: %d", c)
+		}
 	}
 }

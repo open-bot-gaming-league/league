@@ -71,6 +71,8 @@ def proxy(ring):
 
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+            if self.path == "/api/touch":  # the site's (mcp/idle.py), not the ring table's: someone is there
+                return self.reply((200, "application/json", b"{}"))
             body["owner"] = OWNER
             self.reply(forward(ring, "POST", self.path, json.dumps(body).encode(), {"Content-Type": "application/json"}))
 

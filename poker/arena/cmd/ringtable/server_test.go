@@ -131,7 +131,11 @@ func TestWatchTable(t *testing.T) {
 		st = next
 	}
 	var got state
-	if call(t, ts, "GET", "/api/state?table="+st.Table, nil, &got); !reflect.DeepEqual(got, st) {
+	call(t, ts, "GET", "/api/state?table="+st.Table, nil, &got)
+	if lines := got.Log; len(lines) != min(st.Hand, maxLog) || lines[len(lines)-1].Hand != st.Hand {
+		t.Fatalf("a state read's log: %d lines for %d hands", len(lines), st.Hand)
+	}
+	if got.Log = nil; !reflect.DeepEqual(got, st) {
 		t.Fatal("state differs from the last next")
 	}
 	if !st.Done {
@@ -351,10 +355,11 @@ func TestWasmSeatsAndStandUp(t *testing.T) {
 	tb := s.tables[st.Table]
 	s.mu.Unlock()
 	tb.mu.Lock()
-	up := map[string]bool{}
+	up, want := map[string]bool{}, map[string][2]int{}
 	for _, e := range tb.t.Result().Entries {
 		if e.Fault != nil {
 			up[fmt.Sprint(e.Chair, " ", e.Player.(*player).name, " ", e.Fault.String())] = true
+			want[e.Player.(*player).name+" stopped: "+e.Fault.String()] = [2]int{e.Chair, e.To}
 		}
 	}
 	tb.mu.Unlock()
@@ -374,6 +379,40 @@ func TestWasmSeatsAndStandUp(t *testing.T) {
 		}
 	}
 	noOwner(t, &logged, owner)
+	// The hand log notes each one ("<name> stopped: <fault>"), and its chair
+	// shows the latest to the owner until they say who holds the chair.
+	var read state
+	call(t, ts, "GET", "/api/state?owner="+owner, nil, &read)
+	notes, left := map[string]bool{}, -1
+	for _, l := range read.Log {
+		if l.Note != "" {
+			notes[l.Note] = true
+		}
+	}
+	if len(read.Log) != maxLog {
+		t.Fatalf("%d log lines kept after 30 hands and their faults", len(read.Log))
+	}
+	for note, at := range want {
+		c := at[0]
+		if at[1] <= read.Log[0].Hand { // older than the lines kept (the first hand kept may be cut part way)
+			continue
+		}
+		if !notes[note] {
+			t.Fatalf("no note %q (chair %d, to hand %d; first line hand %d) in the log: %v", note, c, at[1], read.Log[0].Hand, len(notes))
+		}
+		if read.Seats[c].Left != "" {
+			left = c
+		}
+	}
+	if left < 0 {
+		t.Fatalf("no chair shows who stopped there: %+v", read.Seats)
+	}
+	if c := call(t, ts, "POST", "/api/chair", map[string]any{"owner": owner, "chair": left, "to": "bot"}, fresh(&read)); c != 200 {
+		t.Fatalf("chair %d to a bot: %d", left, c)
+	}
+	if read.Seats[left].Left != "" {
+		t.Fatalf("chair %d's notice after its owner seated a bot: %q", left, read.Seats[left].Left)
+	}
 }
 
 // A table that ends logs it once: its id, why it stopped, and its hands.

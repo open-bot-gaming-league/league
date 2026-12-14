@@ -22,6 +22,7 @@ from account_web import _PAGE_HEADERS, BOTS_PATH, BROWSER, PROGRAM, TABLE_PATH, 
 from league_header import with_league_header
 from table_client import TableClient, TableError
 from feedback import client_address
+from idle import Idle, playing
 from visitors import TooMany, Visitor, VisitorRate, clear_cookies
 
 RING_PATH = TABLE_PATH + "/ring"
@@ -92,6 +93,8 @@ class RingWeb:
         POST /table/ring/api/next        {table, hand}
         POST /table/ring/api/act         {table, hand, step, kind, amount}
         POST /table/ring/api/chair       {table, chair, to, version}  the owner's page: who holds the chair
+        POST /table/ring/api/reset       {table}          the owner's page: Reset stats
+        POST /table/ring/api/touch       {}               the page: someone is there (idle.py)
         POST /table/ring/api/join        {name}           a seat code's (Authorization: Bearer seat_...)
     """
 
@@ -100,6 +103,7 @@ class RingWeb:
         self._threads: anyio.CapacityLimiter | None = None
         self._versions = False  # the ring table seats versions (seats_versions)
         self.visitor_rate = VisitorRate(live.store)
+        self.idle = Idle(live.store)
 
     async def _ring(self, call):
         """Run one blocking call to the ring table service in a worker
@@ -195,8 +199,11 @@ class RingWeb:
             if name == "info":
                 return {**await self.play(None, "GET", "info"), "visitor": True, "signIn": sign_in}, None
             raise ApiError(404, "you have no table: open one")
+        if name == "touch":
+            await self.idle.input(visitor.owner)
+            return {}, visitor
         table = body.get("table") if method == "POST" else request.query_params.get("table")
-        result = await self.play(None, method, name, body, table, visitor=visitor)
+        result = await self.play(None, method, name, body, table, visitor=visitor, page=True)
         if name == "info":
             result = {**result, "visitor": True, "signIn": sign_in}
         return result, visitor
@@ -209,7 +216,8 @@ class RingWeb:
         return Response(body, status_code=status, media_type=ctype, headers={"Cache-Control": "no-cache"})
 
     async def play(self, account: str | None, method: str, name: str, body: dict | None = None,
-                   table: str | None = None, seat: str | None = None, visitor: Visitor | None = None) -> dict:
+                   table: str | None = None, seat: str | None = None, visitor: Visitor | None = None,
+                   page: bool = False) -> dict:
         """One call to the ring table for account: owner set to it; or, with
         seat, for the AI holding that seat code, with no owner. table None
         means the account's play table, or the seat code's. The ring
@@ -241,6 +249,11 @@ class RingWeb:
             body["version"] = await self.version(account, wanted)
         kept = await self.live.get(keeper) if keeper else None
         cookie = visitor.cookie if visitor else (kept or {}).get("cookie")
+        # The idle rule (idle.py): the page's own next deals nothing once no one has been there for a while;
+        # any other change, and anything a program or an AI asks to change, is someone there.
+        idler = visitor.owner if visitor else keeper
+        if page and name == "next" and idler and await self.idle.asleep(idler):
+            return {"asleep": True}
         restored = dropped = cleared = False
         while True:
             try:
@@ -290,9 +303,14 @@ class RingWeb:
                 await self.live.keep_cookie(keeper, kept["table"], now)
             if name == "info" and kept is not None and not s.get("mine"):
                 s = {**s, "mine": kept["table"]}  # its table is the kept one, wherever it is held now
+            if name == "info" and keeper is not None and seat is None and s.get("versions") is True:
+                # The page's "Your bot" picker: only where a chair can hold one (the ring table seats versions).
+                s = {**s, "yours": await self.versions.yours(keeper)}
             break
         if seat is not None and method == "POST" and name == "join":
             s = {**s, "next": self.joined_next()}
+        if idler and method == "POST" and not (page and name == "next"):
+            await self.idle.input(idler, playing(s) if seat is None else None)
         return s
 
     async def seats_versions(self) -> None:
@@ -426,8 +444,9 @@ class RingWeb:
                         raise ApiError(403, "only the ring table page or a program token can do this")
                     if name == "join":
                         raise ApiError(400, "join with the seat code your user gave you: Authorization: Bearer seat_...")
-                    if program and name == "chair":
-                        raise ApiError(403, "only the ring table page says who holds a chair")
+                    if program and name in ("chair", "reset", "touch"):
+                        raise ApiError(403, "only the ring table page says who holds a chair, resets the numbers "
+                                            "or says someone is there")
                     body = await self.web.json_body(request) if method == "POST" else None
                     if program and name == "new" and not (body or {}).get("play"):
                         raise ApiError(403, "a program token plays its owner's table: open one with play, "
@@ -437,7 +456,11 @@ class RingWeb:
                             and table != (await self.play(account, "GET", "info")).get("mine"):
                         raise ApiError(404, "no such table to play at: a program token plays its owner's table, "
                                             "api/info's mine (the table named has closed, or was opened with a seed, only to watch)")
-                    result = await self.play(account, method, name, body, table)
+                    if name == "touch":
+                        await self.idle.input(account)
+                        result = {}
+                    else:
+                        result = await self.play(account, method, name, body, table, page=not program)
                 response = JSONResponse(result, headers=headers)
             except ApiError as e:
                 response = JSONResponse(e.body, status_code=e.status, headers={**headers, **e.headers})
@@ -462,6 +485,6 @@ def register_ring_routes(server: MCPServer, ring: RingWeb) -> None:
     for path in (RING_PATH, RING_PATH + "/"):
         server.custom_route(path, methods=["GET"])(ring.page)
     for method, name in (("GET", "info"), ("GET", "state"), ("POST", "new"), ("POST", "next"), ("POST", "act"),
-                         ("POST", "chair"), ("POST", "join")):
+                         ("POST", "chair"), ("POST", "reset"), ("POST", "touch"), ("POST", "join")):
         server.custom_route(f"{RING_PATH}/api/{name}", methods=[method])(ring.api(method, name))
     server.custom_route(RING_PATH + "/{name:path}", methods=["GET"])(ring.asset)

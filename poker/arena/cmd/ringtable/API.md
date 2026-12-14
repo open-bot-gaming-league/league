@@ -30,6 +30,7 @@ with `signIn`) the page signs in and comes back to the same address.
 | `POST api/next` | `{table, hand}` | a state: the next hand, played to its end, or at a table with a person until the first decision of a person there (owner or AI). `hand` is the hand the page has, so a second ask for the same hand is refused (409) rather than skipping one; so is a next while a hand waits for a person. While a coach's version the table needs is still loading (below) nothing is dealt: the answer is the state as it is, and the page asks again; a hand it held up plays on from where it stopped. |
 | `POST api/act` | `{table, hand, step, kind, amount}` | a state: the caller's move, then the bots' until a person is to act again or the hand is over. `hand` and `step` are the state's, naming the decision the move is for: a move for any other is refused (409), so a second click cannot play twice. `kind` is `fold`, `check`, `call`, `bet`, `raise` or `allin`; `amount`, for a bet or raise, is the chips the seat will have in this betting round ("raise to"), any whole number from `legal.minTo` to `legal.maxTo`. An illegal move is refused (400) and changes nothing. |
 | `POST api/chair` | `{table, chair, to, version}`, the owner's | the owner's state: who holds the chair from the next hand (below). `to` is `me`, `agent`, `both`, `bot`, `bot:<name>` or `version`, with `version` given for `version` and only then. For `agent` and `both`, `seats[chair].ai` has the new seat code. |
+| `POST api/reset` | `{table}`, the owner's | the owner's state: Reset stats. Every seat's `hands`, `net` and `rebuys` count again from 0, for the player sitting there now; one who sits down later counts from sitting down. Stacks, seats and the hand go on. `reset` in a state is the hand it was made after. |
 | `POST api/join` | `{seat, name}` | the state as the AI sees it: the AI that holds the code joins, under `name`, and sits down at the next hand. A second join is the state. |
 
 Every request may also name an `owner` (in the body, or the query for
@@ -146,6 +147,10 @@ A state:
   "hand": 12,                  // the hand, from 1; 0 before the first
   "over": true,                // no hand in play: before the first, or this one is finished
   "done": false, "stopped": "",// once done: "cap", or "error"
+  "reset": 40,                 // the hand after which the owner last reset the numbers (api/reset); absent if never
+  "log": [{"hand": 39, "board": ["As","Kd","2c","7h","9s"],    // api/state only: the hand log's last 60 lines (fewer if they pass 16 KiB of JSON), oldest first; a note at most 600 bytes
+           "wins": [{"name": "Bass", "got": 300, "holds": "a pair of aces", "cards": ["Ah","7d"]}]}, // got: from the pots, a bet no one called left out; holds, cards: at a showdown
+          {"hand": 40, "note": "Mine v3 stopped: fuel at decision 2 (hand 1): ..."}],  // a seat that stopped; the owner's seat's name is Host to anyone else
   "owner": true,               // the caller owns the table: says who holds its chairs (api/chair); absent otherwise
   "you": 0,                    // the caller's chair: the owner's, or the seat code's; absent while they hold none
   "stood": true,               // the owner sits in no chair (api/chair); absent otherwise
@@ -171,11 +176,12 @@ A state:
                                          // sees); else [] for a seat they cannot see: another seat's cards
                                          // show only at a showdown, if it is still in
     "holds": "",                         // at a showdown, what a seat still in holds: "two pair"
-    "hands": 12, "net": -450, "rebuys": 0, // since it sat down; rebuys count as chips put in
+    "hands": 12, "net": -450, "rebuys": 0, // since it sat down, or the reset if it sat down before; rebuys count as chips put in
     "off": 0,                            // chips moved off the table since it sat down: between hands a seat
                                          // above 400 bb keeps 400 bb and moves the rest off, out of any pot's
                                          // reach; counted in net; absent when 0
     "fault": "",                         // set once it has stopped for good: it stands up after this hand
+    "left": "Mine v3 stopped: ...",      // to the owner: who stopped in this chair, and why, until they next say who holds it
     "loading": "Mine v3",                // a coach's version still loading for this chair: the one sitting
                                          // there, or the one to sit down next; absent otherwise
     "ai": {"status": "seated"}           // a chair given to an AI (above); absent for any other
@@ -341,11 +347,10 @@ have, or not for that owner or seat, or another copy of it, which is no
 error. Without `-snapshots` it
 answers 404.
 
-`POST api/give {table, owner, to, replace}` hands the owner's table to
-`to`, where it is and as it is (seats, stacks, numbers, seat codes): from
-then on it is `to`'s play table, and the owner it was given by has none.
-If `to` already has a table on this server, the give is refused (409)
-unless `replace` is true, and then that table is let go. The caller gives one when someone
+`POST api/give {table, owner, to}` hands the owner's table to `to`, where
+it is and as it is (seats, stacks, numbers, seat codes): from then on it
+is `to`'s play table, and the owner it was given by has none. A table `to`
+already had on this server is let go. The caller gives one when someone
 who played without an account signs in, so the table goes on as the
 account's. It answers `to`'s state with the table's snapshot (now naming
 `to`); 400 without an owner, or with `to` missing or the same, 404 for no
