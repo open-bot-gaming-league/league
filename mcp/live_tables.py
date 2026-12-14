@@ -79,7 +79,7 @@ class Conflict(Exception):
     made from it: another copy moved on first."""
 
 
-SAVE, SUPERSEDED = "save", "superseded"
+SAVE, SUPERSEDED, HELD = "save", "superseded", "held"  # HELD: only_new, and the account has a table
 
 
 def seat_key(code: str) -> str:
@@ -232,12 +232,13 @@ class LiveTables:
         rec = await self.store.get(SEATS, seat_key(code))
         return rec["account"] if rec else None
 
-    async def save(self, account: str, snap: Mapping, *, new: bool, cookie: str | None) -> str:
+    async def save(self, account: str, snap: Mapping, *, new: bool, cookie: str | None, only_new: bool = False) -> str:
         """Keep snap (checked) as the account's table, with the service's
         affinity cookie, and a record for each of its seat codes, in one
-        transaction: SAVE or SUPERSEDED (nothing written); Conflict, or
-        Refused for a seat code another account's table holds. A seat code
-        the table no longer has loses its record after."""
+        transaction: SAVE, SUPERSEDED or HELD (nothing written; HELD: only_new,
+        and the account has a table, decided in the same transaction);
+        Conflict, or Refused for a seat code another account's table holds. A
+        seat code the table no longer has loses its record after."""
         mine = sorted(codes(snap))
         keys = [(KIND, account), *((SEATS, seat_key(c)) for c in mine)]
         before: list[Record | None] = [None]
@@ -245,8 +246,8 @@ class LiveTables:
 
         def change(got):
             stored = got[(KIND, account)]
-            verdict[0], before[0] = decide(stored, snap, new), stored
-            if verdict[0] == SUPERSEDED:
+            verdict[0], before[0] = HELD if only_new and stored is not None else decide(stored, snap, new), stored
+            if verdict[0] != SAVE:
                 return None
             writes = {(KIND, account): {"table": snap["table"], "copy": snap["copy"], "seq": snap["seq"],
                                         "snapshot": dict(snap), "cookie": cookie, "saved_at": self.clock()}}

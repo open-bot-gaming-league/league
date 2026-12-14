@@ -372,6 +372,62 @@ func (s *server) dropTable(r *http.Request) (any, error) {
 	return dropped{here}, nil
 }
 
+// give hands a table to another owner: {table, owner, to}, named as for
+// next by its owner, becomes to's play table, where it is, as it is: its
+// seats, stacks and numbers, its chairs and seat codes. Its caller keeps
+// every table (-snapshots), and gives one when someone who played at a
+// table without an account signs in: the table goes on as the account's.
+// A table that to already had here is let go. The answer is to's state
+// with the table's snapshot. A server without -snapshots answers 404.
+func (s *server) give(r *http.Request) (any, error) {
+	if !s.snapshots {
+		return nil, refuse(http.StatusNotFound, "this server keeps no snapshots: it gives no tables (-snapshots)")
+	}
+	var q struct {
+		Table string `json:"table"`
+		Owner string `json:"owner"`
+		To    string `json:"to"`
+		// Replace: the table takes the place of one the receiver has here;
+		// without it, a receiver with a table here is refused (409).
+		Replace bool `json:"replace"`
+	}
+	if err := body(r, &q); err != nil {
+		return nil, err
+	}
+	if q.Owner == "" || q.To == "" || q.To == q.Owner {
+		return nil, refuse(http.StatusBadRequest, "give names the table's owner and another to give it to")
+	}
+	tb, _, err := s.open(q.Table, q.Owner, "")
+	if err != nil {
+		return nil, err
+	}
+	defer tb.mu.Unlock()
+	if !tb.owned {
+		return nil, refuse(http.StatusConflict, "no one plays at this table: it is only watched")
+	}
+	// tb.mu first, then s.mu, as open and expire take them: tb.owner is
+	// read under either.
+	s.mu.Lock()
+	if s.tables[tb.id] != tb || tb.owner != q.Owner {
+		s.mu.Unlock()
+		return nil, refuse(http.StatusNotFound, "no such table")
+	}
+	var gone []*table
+	if last := s.tables[s.mine[q.To]]; last != nil && !q.Replace {
+		s.mu.Unlock()
+		return nil, refuse(http.StatusConflict, "the receiver has a table here: give it with replace to take its place")
+	} else if last != nil {
+		s.drop(last)
+		gone = append(gone, last)
+	}
+	delete(s.mine, q.Owner)
+	s.mine[q.To] = tb.id
+	tb.owner = q.To
+	s.mu.Unlock()
+	evictAll(gone)
+	return s.saved(tb, tb.view(tb.you, true)), nil
+}
+
 // versionsFor is where the files are of each version sn seats, by its
 // index in sn.Players, from vs: the version with the same module and data
 // (and name), with its files. A version sn seats that vs does not give is

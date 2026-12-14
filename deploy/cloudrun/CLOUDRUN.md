@@ -227,7 +227,7 @@ Create, in `PROJECT`:
    expire:
 
    ```sh
-   for c in oauth_pending oauth_codes oauth_access oauth_refresh oauth_feedback-rate; do
+   for c in oauth_pending oauth_codes oauth_access oauth_refresh oauth_feedback-rate oauth_ring-visitor-rate; do
      gcloud firestore fields ttls update expires_at --project PROJECT \
        --collection-group=$c --enable-ttl
    done

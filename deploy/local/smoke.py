@@ -26,9 +26,11 @@ venv with mcp==2.3.0). Checks, printing one line each:
            /table/signin and the sign-in page and lands on its sessions or Your bots;
            api/info names it; the heads-up table's API answers 410; it makes a program
            token, api/info names the account with it, revokes it (then 401)
-  ring     GET /table/ring/api/info without sign-in is 401 (the ring table's route is
-           mounted, which the image does only once its ring table server answered
-           /health: entrypoint.sh, OBGL_RING=1); absent (404) when the ring is off
+  ring     GET /table/ring/api/info without sign-in or cookie is 200, a visitor's view:
+           visitor, a sign-in link, no account, table or versions, and no cookie set
+           (asking opens no table); POST api/chair to a version is 403. The route is
+           mounted only once the ring table server answered /health (entrypoint.sh,
+           OBGL_RING=1); absent (404) when the ring is off
 --sign-in IDP: click that IdP's button ("github") on the sign-in page. Only a server
 wired to a test IdP (mcp/oauth_testing.FakeIdP, as in mcp/test_smoke.py) lets a script
 through it; a real deployment or the local stack (run.sh) has no such IdP, so there the
@@ -67,6 +69,35 @@ def get(url):
             return r.status, r.headers, r.read()
     except urllib.error.HTTPError as e:
         return e.code, e.headers, e.read()
+
+
+def ring_visitor(base):
+    """None when the ring table is off (404); else (ok, what was seen) for a
+    visitor, signed out and with no cookie: api/info is 200 and names no one
+    (visitor, a sign-in link, no table of its own, no picker of versions), it
+    sets no cookie (asking opens no table and takes nothing from the address's
+    table rate), and a chair for a version is refused (403)."""
+    status, hdrs, body = get(base + "/table/ring/api/info")
+    if status == 404:
+        return None
+    try:
+        info = json.loads(body) if status == 200 else {}
+    except ValueError:
+        info = {}
+    shape = (status == 200 and info.get("visitor") is True and bool(info.get("signIn"))
+             and not any(k in info for k in ("account", "mine", "yours")) and not hdrs.get_all("Set-Cookie"))
+    req = urllib.request.Request(base + "/table/ring/api/chair", method="POST",
+                                 data=json.dumps({"seat": 0, "to": "version:smoke"}).encode(),
+                                 headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            chair = r.status
+    except urllib.error.HTTPError as e:
+        chair = e.code
+    return (shape and chair == 403,
+            f"GET /table/ring/api/info -> {status} visitor={info.get('visitor')!r} "
+            f"keys {sorted(info)}, Set-Cookie {bool(hdrs.get_all('Set-Cookie'))}; "
+            f"POST api/chair to a version -> {chair} (want 200, a visitor's view, no cookie; 403)")
 
 
 def raw_initialize(base, token=None):
@@ -326,9 +357,11 @@ def main():
         elif prm is not None:
             print("account  skipped: the signed-in steps need a signed-in account (--sign-in against a server wired to a test IdP)")
 
-    status, _, _ = get(base + "/table/ring/api/info")
-    check("ring", status == 401 if status != 404 else None,
-          f"GET /table/ring/api/info -> {status} (no sign-in; 401 = mounted, behind sign-in)")
+    ring = ring_visitor(base)
+    if ring is None:
+        check("ring", None, "GET /table/ring/api/info")
+    else:
+        check("ring", *ring)
 
     status, hdrs, body = get(base + "/docs/AGENTS.md")
     if status == 404:

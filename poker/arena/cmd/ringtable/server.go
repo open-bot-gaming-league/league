@@ -231,6 +231,7 @@ func (s *server) handler(page fs.FS) http.Handler {
 	m.HandleFunc("POST /api/join", s.api(s.join))
 	m.HandleFunc("POST /api/restore", s.api(s.restore))
 	m.HandleFunc("POST /api/drop", s.api(s.dropTable))
+	m.HandleFunc("POST /api/give", s.api(s.give))
 	return m
 }
 

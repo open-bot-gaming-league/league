@@ -73,8 +73,8 @@ COPY mcp/requirements.txt ./mcp/requirements.txt
 RUN pip install --no-cache-dir -r ./mcp/requirements.txt
 COPY mcp/server.py mcp/doc_address.py mcp/table_client.py mcp/pages.py mcp/markdown_lite.py mcp/programs.py mcp/ring_view.py mcp/play_web.py ./mcp/
 # The site's sign-in, header and Your bots (mcp/account_web.py), and the six-seat table's proxy (mcp/ring_web.py),
-# which keeps each account's table (mcp/live_tables.py).
-COPY mcp/account_web.py mcp/ring_web.py mcp/live_tables.py ./mcp/
+# which keeps each account's table (mcp/live_tables.py), and a visitor's in the ring table (mcp/visitors.py).
+COPY mcp/account_web.py mcp/ring_web.py mcp/live_tables.py mcp/visitors.py ./mcp/
 COPY mcp/bots/ ./mcp/bots/
 # The league's header on every page (mcp/league_header.py): its script and style.
 COPY mcp/league_header.py ./mcp/

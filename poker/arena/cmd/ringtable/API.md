@@ -341,6 +341,16 @@ have, or not for that owner or seat, or another copy of it, which is no
 error. Without `-snapshots` it
 answers 404.
 
+`POST api/give {table, owner, to, replace}` hands the owner's table to
+`to`, where it is and as it is (seats, stacks, numbers, seat codes): from
+then on it is `to`'s play table, and the owner it was given by has none.
+If `to` already has a table on this server, the give is refused (409)
+unless `replace` is true, and then that table is let go. The caller gives one when someone
+who played without an account signs in, so the table goes on as the
+account's. It answers `to`'s state with the table's snapshot (now naming
+`to`); 400 without an owner, or with `to` missing or the same, 404 for no
+such table. Without `-snapshots` it answers 404.
+
 ## Log
 
 Besides its start-up line, the server writes one JSON line to stderr (Go's

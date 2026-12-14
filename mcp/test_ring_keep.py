@@ -8,6 +8,7 @@ given to a chair, a kept table seating a version that is not the account's.
 """
 
 import asyncio
+import copy
 import os
 import sys
 
@@ -77,6 +78,33 @@ def test_a_busy_instance_is_asked_once_more_with_no_cookie():
         asyncio.run(rw.play(A, "GET", "state"))
     assert e.value.status == 503 and len(c.calls) == 2
 
+
+def test_a_visitors_table_given_while_the_account_opened_one_is_given_back():
+    """hand_over races another tab: the account had no table when it
+    looked, and has one by the time the given table would be kept. The
+    account's stays kept; the given one goes back to the visitor."""
+    from visitors import Visitor
+    tab = MemoryStore()  # the other tab's table, as it would be kept
+    asyncio.run(lt.LiveTables(tab).save(A, snap(1), new=True, cookie="mine"))
+    store = MemoryStore()
+    live = lt.LiveTables(store)
+    given = snap(1, "fedcba9876543210", table="0123456789abcdef")
+
+    class Racing(Script):
+        def call(self, method, path, *, query=None, body=None, cookie=None):
+            if path == "api/give" and body["to"] == A:  # meanwhile, the other tab's table is kept
+                store._data.setdefault(lt.KIND, {}).update(copy.deepcopy(tab._data[lt.KIND]))
+            return super().call(method, path, query=query, body=body, cookie=cookie)
+
+    c = Racing(Answer(state(table="0123456789abcdef", snapshot=given), []), Answer(state(), []))
+    rw = RingWeb(None, c, live, lt.RingVersions(None))
+    v = Visitor("ab" * 16, "GAESA=v")
+    asyncio.run(rw.hand_over(A, v))
+    assert [(x[1], x[3]) for x in c.calls] == [
+        ("api/give", {"owner": v.owner, "to": A, "replace": False}),
+        ("api/give", {"table": "0123456789abcdef", "owner": A, "to": v.owner})]
+    kept = asyncio.run(live.get(A))
+    assert (kept["table"], kept["cookie"]) == ("feedfacefeedface", "mine")
 
 def test_info_names_the_kept_table_where_the_instance_has_none():
     store = MemoryStore()

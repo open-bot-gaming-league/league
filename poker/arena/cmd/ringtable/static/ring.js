@@ -72,6 +72,7 @@ function useTable(id) {
   if (replayed) return;
   localStorage.setItem('ringtable', id);
   const u = new URL(location.href);
+  u.searchParams.delete('keep');
   u.searchParams.set('table', id);
   history.replaceState(null, '', u.href);
 }
@@ -492,8 +493,8 @@ function changeSeat(i) {
   const shared = h.mine && h.agent;
   if (!h.mine) choice('Sit here yourself', 'You play this chair from the next hand' + (st.stood || st.you == null ? '' : ', and a bot takes the one you sit in now'), 'me');
   else if (shared) choice('Just you', 'Your agent leaves this chair; you keep playing it', 'me');
-  if (!h.mine && !(h.agent && h.agent.status === 'invited')) choice('Give it to your agent', 'You get a link to give your agent; it sits down at the next hand', 'agent');
-  if (!shared) choice('You and your agent', 'You share this chair: either of you can play it' + (h.mine ? '' : ', from the next hand'), 'both');
+  if (!info.visitor && !h.mine && !(h.agent && h.agent.status === 'invited')) choice('Give it to your agent', 'You get a link to give your agent; it sits down at the next hand', 'agent');
+  if (!info.visitor && !shared) choice('You and your agent', 'You share this chair: either of you can play it' + (h.mine ? '' : ', from the next hand'), 'both');
   choice('Any bot', 'A bot from the house pool, drawn at random', 'bot');
   const sel = $('chair-bot');
   sel.replaceChildren(...info.pool.map(n => Object.assign(document.createElement('option'), { value: n, textContent: n })));
@@ -794,6 +795,13 @@ async function boot() {
   M.start();
   M.onIdle = idle;
   info = await call('GET', 'api/info');
+  // Signed out, the table is a visitor's, kept only while the server has it: sign-in keeps it (next: back here).
+  if (info.visitor && !replayed) {
+    const u = new URL(info.signIn, location.href);
+    u.searchParams.set('next', location.pathname + '?keep=1');   // came back from this line: RingWeb.hand_over
+    $('unsaved-link').href = u.pathname + u.search;
+    $('unsaved').hidden = false;
+  }
   // A link's ?table= first, else the table this browser had; one that has closed gets a new table.
   const want = replayed ? null : new URLSearchParams(location.search).get('table') || localStorage.getItem('ringtable');
   let s = null;

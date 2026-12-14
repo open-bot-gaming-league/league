@@ -1,6 +1,7 @@
 """The six-seat table at /table/ring/ (RingWeb): the arena's ringtable,
 proxied behind the site's sign-in (account_web.py), with seat codes for
-an AI given one chair."""
+an AI given one chair, and a throwaway table for someone signed out
+(visitors.py)."""
 
 from __future__ import annotations
 
@@ -12,16 +13,19 @@ from urllib.parse import quote
 import anyio.to_thread
 from mcp.server.mcpserver import MCPServer
 from starlette.requests import Request
-from starlette.responses import JSONResponse, RedirectResponse, Response
+from starlette.responses import JSONResponse, Response
 
 import programs
 from bot_files import NoSignedURLs
-from live_tables import Conflict, LiveTables, Refused, RingVersions, check, ring_cookie
-from account_web import _PAGE_HEADERS, BOTS_PATH, BROWSER, PROGRAM, TABLE_PATH, AccountWeb, ApiError, _here
+from live_tables import SAVE, Conflict, LiveTables, Refused, RingVersions, check, ring_cookie
+from account_web import _PAGE_HEADERS, BOTS_PATH, BROWSER, PROGRAM, TABLE_PATH, AccountWeb, ApiError
 from league_header import with_league_header
 from table_client import TableClient, TableError
+from feedback import client_address
+from visitors import TooMany, Visitor, VisitorRate, clear_cookies
 
 RING_PATH = TABLE_PATH + "/ring"
+KEEP = "keep"  # ?keep=1: the page's sign-in line came back here (RingWeb.hand_over)
 SEAT_PREFIX = "seat_"  # a seat code: the ring table's, for one AI's chair (API.md)
 SEAT_CALLS = ("state", "next", "act", "join")  # what a seat code may ask
 RING_THREADS = 16  # worker threads ring table calls may hold at once, of anyio's 40 (RingWeb._ring)
@@ -41,7 +45,10 @@ class RingWeb:
     """/table/ring/: the six-seat table, to watch or to play at (the
     arena's cmd/ringtable and its API.md). Its page and API are proxied,
     behind the site's sign-in (account_web.py): any signed-in account
-    may open tables there from the page. Every API call names the signed-in
+    may open tables there from the page. Signed out, the page and its API
+    are a visitor's (as_visitor, visitors.py): a table of the house bots
+    only the ring table holds, with no agents and no versions, which
+    becomes the account's on sign-in (hand_over). Every API call names the signed-in
     account as the owner, replacing any owner the caller sent: a table the
     account opens, to play at or to watch, belongs to it (it may sit down at
     one it watches), and to another account is no table at all (404); a
@@ -77,7 +84,7 @@ class RingWeb:
     version with signed URLs to its files, and nothing a client puts in
     `version` reaches it.
 
-        GET  /table/ring/                the page (sign-in first if needed)
+        GET  /table/ring/                the page (signed out: a visitor's)
         GET  /table/ring/<file>          the page's files: scripts, card faces, the mark
         GET  /table/ring/api/info        the ring table's api/info
         GET  /table/ring/api/state       ?table=ID
@@ -92,6 +99,7 @@ class RingWeb:
         self.web, self.client, self.live, self.versions = web, client, live, versions
         self._threads: anyio.CapacityLimiter | None = None
         self._versions = False  # the ring table seats versions (seats_versions)
+        self.visitor_rate = VisitorRate(live.store)
 
     async def _ring(self, call):
         """Run one blocking call to the ring table service in a worker
@@ -106,17 +114,92 @@ class RingWeb:
         return await anyio.to_thread.run_sync(call, limiter=self._threads)
 
     async def page(self, request: Request) -> Response:
+        """The page, signed in or not: signed out, the page opens a
+        visitor's table (api(), visitors.py); signed in, a visitor's table
+        this browser had becomes the account's (hand_over)."""
         account, fresh = await self.web.signed_in(request)
-        if account is None:
-            return RedirectResponse(self.web.signin_url(_here(request)), status_code=303,
-                                    headers={"Cache-Control": "no-store"})
+        visitor = Visitor.of(request.cookies)
+        if account is not None and visitor is not None:
+            await self.hand_over(account, visitor, from_line=request.query_params.get(KEEP) == "1")
         status, _, body = await self._ring(lambda: self.client.asset(""))
         if status != 200:
             raise TableError(status, "the ring table did not serve its page")
         head = b"<head>"
         assert body.count(head) == 1, "the ring table page has no single <head>"
         body = with_league_header(body.replace(head, head + f'\n<base href="{RING_PATH}/">'.encode(), 1), "ring")
-        return self.web._finish(Response(body, media_type="text/html; charset=utf-8", headers=_PAGE_HEADERS), fresh)
+        response = Response(body, media_type="text/html; charset=utf-8", headers=_PAGE_HEADERS)
+        if account is not None and visitor is not None:
+            clear_cookies(response, RING_PATH, self.web.secure)
+        return self.web._finish(response, fresh)
+
+    async def hand_over(self, account: str, visitor: Visitor, from_line: bool = False) -> None:
+        """The table this browser played at signed out becomes the
+        account's, as it is (api/give), if visitor_wins says so; if not,
+        the account's own is kept, and the visitor's is left to close
+        idle. from_line: they signed in from the page's 'Sign in to keep
+        this table' (?keep=1 where sign-in comes back to). A visitor's
+        table the ring table no longer has is nothing to hand over.
+
+        visitor_wins decides at each step that could race a table the
+        account opens meanwhile (another tab): the ring table refuses the
+        give if the account has a table there, unless the visitor's wins
+        over one (replace), and the web keeps the given table only if the
+        account still has none, in the same transaction (only_new). A
+        table given and then not kept is given back to the visitor, to close
+        idle, so it never stands in for the account's kept one."""
+        if not visitor_wins(await self.live.get(account) is not None, from_line):
+            return
+        over_one = visitor_wins(True, from_line)
+        body = {"owner": visitor.owner, "to": account, "replace": over_one}
+        try:
+            got = await self._ring(lambda: self.client.call("POST", "api/give", body=body, cookie=visitor.cookie))
+        except TableError as e:
+            if e.status not in (404, 409):  # 404: no table to give; 409: the account has one there
+                log.warning("a visitor's table not handed to %s: %s %s", account, e.status, e.message)
+            return
+        snap = got.body.pop("snapshot", None)
+        cookie = ring_cookie(got.cookies) or visitor.cookie
+        try:
+            check(snap, account)
+            if await self.live.save(account, snap, new=True, cookie=cookie, only_new=not over_one) == SAVE:
+                return
+            log.info("a visitor's table given to %s, who opened one meanwhile: given back", account)
+        except (Refused, Conflict) as e:
+            log.error("a visitor's table given to %s, not kept: %s", account, e)
+        back = {"table": got.body.get("table"), "owner": account, "to": visitor.owner}
+        try:
+            await self._ring(lambda: self.client.call("POST", "api/give", body=back, cookie=cookie))
+        except TableError as e:
+            log.warning("a visitor's table not given back from %s: %s %s", account, e.status, e.message)
+
+    async def as_visitor(self, request: Request, method: str, name: str) -> tuple[dict, Visitor | None]:
+        """A request from the page, signed out: the visitor's own table,
+        which only the ring table holds (visitors.py), and the visitor (its
+        cookies to set), or None for no visitor yet. A new table counts
+        against the address's hourly rate."""
+        visitor = Visitor.of(request.cookies)
+        body = await self.web.json_body(request) if method == "POST" else None
+        sign_in = self.web.signin_url(RING_PATH + "/")
+        if name == "join":
+            raise ApiError(400, "join with the seat code your user gave you: Authorization: Bearer seat_...")
+        if name == "chair" and str((body or {}).get("to", "")).partition(":")[0] in ("agent", "both", "version"):
+            raise ApiError(403, "sign in first: an agent's chair or your own bot needs an account", signIn=sign_in)
+        if name == "new":
+            try:
+                await self.visitor_rate.take(client_address(request.headers, request.client and request.client.host))
+            except TooMany as e:
+                raise ApiError(429, "that is a lot of new tables at once: try again in a while, or sign in",
+                               signIn=sign_in, headers={"Retry-After": str(e.retry_after)}) from None
+            visitor = visitor or Visitor.make()
+        if visitor is None:
+            if name == "info":
+                return {**await self.play(None, "GET", "info"), "visitor": True, "signIn": sign_in}, None
+            raise ApiError(404, "you have no table: open one")
+        table = body.get("table") if method == "POST" else request.query_params.get("table")
+        result = await self.play(None, method, name, body, table, visitor=visitor)
+        if name == "info":
+            result = {**result, "visitor": True, "signIn": sign_in}
+        return result, visitor
 
     async def asset(self, request: Request) -> Response:
         name = request.path_params["name"]
@@ -126,7 +209,7 @@ class RingWeb:
         return Response(body, status_code=status, media_type=ctype, headers={"Cache-Control": "no-cache"})
 
     async def play(self, account: str | None, method: str, name: str, body: dict | None = None,
-                   table: str | None = None, seat: str | None = None) -> dict:
+                   table: str | None = None, seat: str | None = None, visitor: Visitor | None = None) -> dict:
         """One call to the ring table for account: owner set to it; or, with
         seat, for the AI holding that seat code, with no owner. table None
         means the account's play table, or the seat code's. The ring
@@ -141,7 +224,7 @@ class RingWeb:
         than the kept one is not kept: that copy is dropped where it is,
         and the call made again on the kept table. Each call carries the
         ring table service's affinity cookie for the table."""
-        who = {"seat": seat} if seat is not None else {"owner": account}
+        who = {"seat": seat} if seat is not None else {"owner": visitor.owner if visitor else account}
         wanted = (body or {}).get("version") if method == "POST" else None
         if method == "POST":
             # Every spelling of owner, seat, table and version goes: the ring table would read "Owner" as owner,
@@ -153,11 +236,11 @@ class RingWeb:
             query = dict(who) if seat is not None or name in ("state", "info") else {}
             if table is not None:
                 query["table"] = table
-        keeper = account if seat is None else await self.live.account_of(seat)
+        keeper = None if visitor else account if seat is None else await self.live.account_of(seat)
         if method == "POST" and name == "chair" and body.get("to") == "version":
             body["version"] = await self.version(account, wanted)
         kept = await self.live.get(keeper) if keeper else None
-        cookie = (kept or {}).get("cookie")
+        cookie = visitor.cookie if visitor else (kept or {}).get("cookie")
         restored = dropped = cleared = False
         while True:
             try:
@@ -177,6 +260,9 @@ class RingWeb:
                 raise ApiError(e.status if e.status in (400, 404, 409) else 503 if e.busy else 502, e.message) from e
             s, now = got.body, ring_cookie(got.cookies) or cookie
             snap = s.pop("snapshot", None)  # first, whatever happens next: it holds the seed and the seat codes
+            if visitor:
+                visitor.cookie = now  # a visitor's table is the ring table's alone: its snapshot goes
+                break
             if snap is not None and keeper is not None:
                 try:
                     check(snap, keeper)
@@ -317,15 +403,24 @@ class RingWeb:
 
     def api(self, method: str, name: str) -> Callable:
         async def route(request: Request) -> Response:
-            fresh, headers = None, {"Cache-Control": "no-store"}
+            fresh, headers, handed = None, {"Cache-Control": "no-store"}, False
             try:
                 code = _seat_code(request)
                 if code is not None:
                     result = await self.as_seat(request, method, name, code)
                 else:
                     account, fresh, party = await self.web.caller(request)
+                    if account is None and "authorization" not in request.headers:
+                        result, visitor = await self.as_visitor(request, method, name)
+                        response = JSONResponse(result, headers=headers)
+                        if visitor is not None:
+                            visitor.set_cookies(response, RING_PATH, self.web.secure)
+                        return response
                     if account is None:
                         raise ApiError(401, "sign in first", signIn=self.web.signin_url(RING_PATH + "/"))
+                    if party is not None and party.kind == BROWSER and (visitor := Visitor.of(request.cookies)):
+                        await self.hand_over(account, visitor)
+                        handed = True
                     program = party is not None and party.kind == PROGRAM
                     if party is None or party.kind != BROWSER and not program:
                         raise ApiError(403, "only the ring table page or a program token can do this")
@@ -346,9 +441,19 @@ class RingWeb:
                 response = JSONResponse(result, headers=headers)
             except ApiError as e:
                 response = JSONResponse(e.body, status_code=e.status, headers={**headers, **e.headers})
+            if handed:
+                clear_cookies(response, RING_PATH, self.web.secure)
             return self.web._finish(response, fresh)
 
         return route
+
+
+def visitor_wins(account_has_table: bool, from_line: bool) -> bool:
+    """Whether a visitor's table replaces the account's on sign-in: only
+    when the account has none, from the line or not (an account with a
+    table, whose browser lost its sign-in and played a while signed out,
+    keeps its table)."""
+    return not account_has_table
 
 
 def register_ring_routes(server: MCPServer, ring: RingWeb) -> None:

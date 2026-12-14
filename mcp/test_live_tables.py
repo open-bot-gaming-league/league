@@ -99,6 +99,15 @@ def test_a_copy_that_fell_behind_never_overwrites_the_kept_table_where_compare_a
         lt.decide(kept, x6, False)
 
 
+def test_only_new_keeps_a_table_only_for_an_account_with_none_in_the_same_transaction():
+    store = MemoryStore()
+    live = lt.LiveTables(store)
+    assert asyncio.run(live.save(A, snap(1), new=True, cookie="c1", only_new=True)) == lt.SAVE
+    other = snap(1, "fedcba9876543210", table="0123456789abcdef")
+    assert asyncio.run(live.save(A, other, new=True, cookie="c2", only_new=True)) == lt.HELD
+    kept = asyncio.run(live.get(A))
+    assert (kept["table"], kept["cookie"]) == ("feedfacefeedface", "c1")
+
 def test_saves_keep_the_seat_codes_records_and_drop_those_that_left():
     store = MemoryStore()
     live = lt.LiveTables(store, clock=lambda: 7.0)

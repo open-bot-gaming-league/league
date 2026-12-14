@@ -11,7 +11,7 @@ import os
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlencode, urlparse, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -175,17 +175,20 @@ def ring_site(serve_asgi, free_port, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_the_ring_table_needs_sign_in_but_its_files_do_not(ring_site):
+async def test_signed_out_the_ring_table_is_a_visitors(ring_site):
+    """Signed out, the page is served (a visitor's, test_ring_visitors.py),
+    and a browser with no table of its own has none to ask about until it
+    opens one; the API says how to sign in."""
     async with httpx2.AsyncClient(base_url=ring_site.base, timeout=10) as http:
         for path in ("/table/ring", "/table/ring/"):
             r = await http.get(path)
-            assert r.status_code == 303 and r.headers["location"].startswith("/table/signin?next="), path
-        assert "ring" in r.headers["location"]
-        for method, path in (("GET", "/table/ring/api/info"), ("GET", "/table/ring/api/state"),
-                             ("POST", "/table/ring/api/new"), ("POST", "/table/ring/api/next"),
-                             ("POST", "/table/ring/api/act")):
+            assert r.status_code == 200 and '<base href="/table/ring/">' in r.text, path
+        info = (await http.get("/table/ring/api/info")).json()
+        assert info["visitor"] is True and info["signIn"].startswith("/table/signin") and "mine" not in info
+        for method, path in (("GET", "/table/ring/api/state"), ("POST", "/table/ring/api/next"),
+                             ("POST", "/table/ring/api/act"), ("POST", "/table/ring/api/chair")):
             r = await http.request(method, path, json={} if method == "POST" else None)
-            assert r.status_code == 401 and r.json()["signIn"].startswith("/table/signin"), path
+            assert r.status_code == 404, (path, r.status_code)
         r = await http.get("/table/ring/cards/AS.svg")
         assert r.status_code == 200 and r.content == b"<svg/>"
         for path in ("/table/ring/api/other", "/table/ring/%2E%2E/api/info", "/table/ring/nothing.js"):  # no API call without sign-in
@@ -421,9 +424,7 @@ async def test_a_ring_table_link_comes_back_whole_after_sign_in(ring_site):
     link = "/table/ring/?table=0123abcd"
     async with httpx2.AsyncClient(base_url=ring_site.base, timeout=30) as http:
         r = await http.get(link)
-        assert r.status_code == 303
-        loc = urlparse(r.headers["location"])
-        assert loc.path == "/table/signin" and parse_qs(loc.query)["next"] == [link], r.headers["location"]
+        assert r.status_code == 200  # signed out: a visitor's page
         assert await ot.table_sign_in(http, ring_site.base, "github", next_path=link) == link
         page = await http.get(link)
         assert page.status_code == 200 and '<base href="/table/ring/">' in page.text
@@ -493,7 +494,7 @@ async def test_a_seat_code_plays_its_chair_without_sign_in(ring_site):
         assert len(FakeRing.seen) == asked  # refused before the ring table was asked
         r = await http.get("/table/ring/api/state", headers={"Authorization": "Bearer seat_unknown"})
         assert r.status_code == 404  # the ring table knows no such code
-        assert (await http.get("/table/ring/api/state")).status_code == 401  # no code, no sign-in
+        assert (await http.get("/table/ring/api/state")).status_code == 404  # no code, no sign-in: no visitor's table either
     token = await _token(ring_site, USER_A)
     async with httpx2.AsyncClient(base_url=ring_site.base, timeout=10) as http:
         auth = {"Authorization": f"Bearer {token}"}

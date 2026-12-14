@@ -659,3 +659,66 @@ func TestRestoreTakesItsURLs(t *testing.T) {
 		t.Fatalf("a %d-byte restore: %d %q", len(raw), res.StatusCode, out.Error)
 	}
 }
+
+// api/give hands a table to another owner where it is, as it is: the
+// next hand goes on from it as theirs, its snapshot names them, a table
+// they had there is let go, and the owner it was given by has none.
+func TestGive(t *testing.T) {
+	_, ts := snapServer(t, 200)
+	visitor, account := "visitor:1", "github:1"
+	st := openPlay(t, ts, visitor)
+	call(t, ts, "POST", "/api/chair", map[string]any{"table": st.Table, "owner": visitor, "chair": 0, "to": "bot"}, fresh(&st))
+	for st.Hand < 3 {
+		if c := call(t, ts, "POST", "/api/next", map[string]any{"table": st.Table, "owner": visitor, "hand": st.Hand}, fresh(&st)); c != 200 {
+			t.Fatalf("next: %d", c)
+		}
+	}
+	had := openPlay(t, ts, account)
+	give := func(body map[string]any) (int, state) {
+		var out state
+		return call(t, ts, "POST", "/api/give", body, &out), out
+	}
+	for _, bad := range []map[string]any{{"owner": visitor}, {"to": account}, {"owner": visitor, "to": visitor}} {
+		if c, _ := give(bad); c != 400 {
+			t.Fatalf("give %v: %d", bad, c)
+		}
+	}
+	if c, _ := give(map[string]any{"owner": "visitor:2", "to": account}); c != 404 {
+		t.Fatalf("a give by an owner with no table: %d", c)
+	}
+	if c, _ := give(map[string]any{"owner": visitor, "to": account}); c != 409 { // the account has a table here
+		t.Fatalf("a give to an account with a table here, without replace: %d", c)
+	}
+	if c := call(t, ts, "GET", "/api/state?table="+had.Table+"&owner="+account, nil, nil); c != 200 {
+		t.Fatalf("the account's table after a refused give: %d", c)
+	}
+	c, got := give(map[string]any{"owner": visitor, "to": account, "replace": true})
+	if c != 200 || got.Snapshot == nil || got.Snapshot.Owner != account || got.Table != st.Table || got.Hand != st.Hand {
+		t.Fatalf("give: %d, table %s hand %d (had %s %d)", c, got.Table, got.Hand, st.Table, st.Hand)
+	}
+	if !reflect.DeepEqual(noSnap(got), noSnap(st)) {
+		t.Fatalf("the table given is not the table as it was:\n%+v\n%+v", noSnap(got), noSnap(st))
+	}
+	if c := call(t, ts, "GET", "/api/state?owner="+visitor, nil, nil); c != 404 {
+		t.Fatalf("the giver's table after: %d", c)
+	}
+	if c := call(t, ts, "GET", "/api/state?table="+had.Table+"&owner="+account, nil, nil); c != 404 {
+		t.Fatalf("the table the account had: %d", c)
+	}
+	var next state
+	if c := call(t, ts, "POST", "/api/next", map[string]any{"owner": account, "hand": got.Hand}, &next); c != 200 || next.Hand != got.Hand+1 || next.Table != st.Table {
+		t.Fatalf("the account's next hand: %d, hand %d of %s", c, next.Hand, next.Table)
+	}
+	if c, _ := give(map[string]any{"owner": visitor, "to": account}); c != 404 {
+		t.Fatalf("a second give: %d", c)
+	}
+	_, other := snapServer(t, 200)
+	restore(t, other, next.Snapshot) // what the account keeps restores as theirs
+	if c := call(t, other, "GET", "/api/state?owner="+account, nil, nil); c != 200 {
+		t.Fatalf("the given table restored: %d", c)
+	}
+	_, plain, _ := seatServer(t, 200)
+	if c := call(t, plain, "POST", "/api/give", map[string]any{"owner": visitor, "to": account}, nil); c != 404 {
+		t.Fatalf("a give at a server without -snapshots: %d", c)
+	}
+}
