@@ -6,7 +6,9 @@
 // stay the league's guests and know nothing of it.
 //
 // It puts <header class="league-header"> first in the body and marks the body
-// "with-league-header" (a page lays itself out under the header with that). What it
+// "with-league-header" (a page lays itself out under the header with that), and the
+// page's <html> too (league.css: the header stays at the top of the window as the
+// page scrolls, and a link to a part of the page lands below it). What it
 // shows: the league's mark, the nav (Sessions when the league has session
 // pages, the six-seat table when it has one, and, signed in, Your bots,
 // not at a phone's width), the
@@ -84,6 +86,7 @@
     }).join("") + box();
     document.body.insertBefore(head, document.body.firstChild);
     document.body.classList.add("with-league-header");
+    document.documentElement.classList.add("with-league-header");  // links to a part of the page land below the header (league.css)
     addEventListener("resize", fit);
     if (document.fonts) document.fonts.ready.then(fit);  // a font that loads late changes the widths
   }

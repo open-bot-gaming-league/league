@@ -153,6 +153,22 @@ HEADER_KEYS = ["Enter", "r", "f", "c", "k", " "]
 # The site's public pages (no sign-in): each in the league's shell.
 PUBLIC = ["/", "/news", "/docs/", "/docs/privacy", "/docs/terms", "/docs/connect", "/docs/readme", "/docs/coding-agent", "/docs/sdk", "/table/feedback/"]
 
+# The pages PINNED scrolls, signed in: the league's own and the reading pages.
+PINNED = ["/", "/news", "/docs/connect", "/table/sessions/", "/table/sessions/alices", "/table/bots/", "/table/feedback/"]
+# Scrolled to the end of the page: is the header at the top of the window, and on top there (the point at its mark is the header's)?
+PINNED_AT = """() => { const room = document.documentElement.scrollHeight - innerHeight; window.scrollTo(0, room);
+  const h = document.querySelector('header.league-header'), b = h.querySelector('.lg-brand').getBoundingClientRect();
+  const at = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
+  return { room, scrolled: scrollY > 0, top: Math.round(h.getBoundingClientRect().top), onTop: !!at && h.contains(at) }; }"""
+# A link to a part of the page: the last part below the window that the page can scroll to the top, given an id and
+# its address; where it lands, against the header's bottom.
+PINNED_LINK = """() => { const h = document.querySelector('header.league-header'), end = document.documentElement.scrollHeight - innerHeight;
+  const at = [...document.querySelectorAll('main *')].filter(e => { const r = e.getBoundingClientRect(); return r.height > 0 && r.top + scrollY > innerHeight && r.top + scrollY < end; }).pop();
+  if (!at) return null;
+  at.id = at.id || 'pinned-part';
+  location.hash = '#' + at.id;
+  return { part: at.tagName + '#' + at.id, y: scrollY, top: at.getBoundingClientRect().top, under: h.getBoundingClientRect().bottom }; }"""
+
 
 def press_on_header(page):
     """Focuses the header's last nav link and sends it HEADER_KEYS; returns the
@@ -885,6 +901,27 @@ def main():
             got = page.evaluate("() => [document.querySelector('.lg-who').textContent, !!document.querySelector('#league-signout'), !!document.querySelector('#league-signin')]")
             assert got == ["alice", True, False], got
             page.go_back()
+
+        @step("PINNED: the header never scrolls away: at a phone's width, both ways, scrolled to the end of each page it is at the top "
+              "of the window and on top of the page; a link to a part of the page lands below it")
+        def _():
+            back = page.url
+            for path in PINNED:
+                for w, h in ((390, 844), (844, 390)):
+                    page.set_viewport_size({"width": w, "height": h})
+                    page.goto(base + path)
+                    page.wait_for_selector("header.league-header .lg-who", state="attached", timeout=10000)  # cut at a phone's width
+                    got = page.evaluate(PINNED_AT)
+                    assert got["scrolled"] or got["room"] <= 0, (path, w, h, "did not scroll", got)
+                    assert got["top"] == 0 and got["onTop"], (path, w, h, "the header scrolled away", got)
+            page.set_viewport_size({"width": 390, "height": 664})
+            page.goto(base + "/docs/connect")  # long, and drawn by the server: its parts are there at load
+            page.wait_for_selector("header.league-header .lg-who", state="attached", timeout=10000)
+            got = page.evaluate(PINNED_LINK)
+            assert got, "no part of the guide below the window to link to"
+            assert got["y"] > 0 and got["top"] >= got["under"] - 0.5, ("a link to a part of the page lands under the header", got)
+            page.set_viewport_size({"width": 1280, "height": 800})
+            page.goto(back)
 
         @step("SIGNOUT: Sign out signs out: the page asks for sign-in again")
         def _():

@@ -1,12 +1,19 @@
 /* The league's header (league.js): the same on every page. Its own colours
-   and sizes, so it looks the same whatever the page under it uses. */
+   and sizes, so it looks the same whatever the page under it uses. It never
+   scrolls away: it stays at the top of the window as the page scrolls (sticky,
+   so it keeps its place in the page and nothing starts under it), above the
+   page (the pages' own layers are under 1000; their full-window screens, over
+   it), and a link to a part of the page, or a control the keys move to, lands
+   below it (html.with-league-header). */
 header.league-header {
   --lg-bg: #161b22; --lg-line: #2a333e; --lg-text: #d8dee6; --lg-dim: #8b96a3; --lg-accent: #4fb3ff;
   --lg-win: #3fcf8e; --lg-loss: #ff6b6b;
   box-sizing: border-box; display: flex; align-items: center; gap: 24px; min-height: 48px; padding: 0 20px;
   background: var(--lg-bg); border-bottom: 1px solid var(--lg-line); color: var(--lg-text);
   font: 14px/1.3 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; white-space: nowrap; overflow: hidden;
+  position: sticky; top: 0; z-index: 1000;
 }
+html.with-league-header { scroll-padding-top: 56px; }  /* the header's height (48 px at most) and a little room */
 header.league-header * { box-sizing: border-box; }
 header.league-header a { color: var(--lg-accent); text-decoration: none; }
 header.league-header a:hover { text-decoration: underline; }

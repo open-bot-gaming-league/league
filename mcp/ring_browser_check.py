@@ -525,6 +525,17 @@ def main():
   const b = document.getElementById('league-signout').getBoundingClientRect();
   return { inside: b.width > 0 && b.left >= 0 && b.right <= innerWidth, clipped: w.scrollWidth > w.clientWidth }; }""", 'Alexandria Catherine Montgomery-Williams of the Very Long Display Name')
             assert got == {"inside": True, "clipped": True}, got
+            # It never scrolls away: on a phone's short window the table runs past the bottom, and scrolled to the end the
+            # header is still at the top of the window, on top of the table.
+            page.set_viewport_size({"width": 390, "height": 664})
+            page.wait_for_timeout(300)
+            got = page.evaluate("""() => { window.scrollTo(0, document.documentElement.scrollHeight);
+  const h = document.querySelector('header.league-header'), b = h.querySelector('.lg-brand').getBoundingClientRect();
+  const at = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
+  return { scrolled: scrollY > 0, top: Math.round(h.getBoundingClientRect().top), onTop: !!at && h.contains(at) }; }""")
+            page.evaluate("() => window.scrollTo(0, 0)")
+            page.set_viewport_size({"width": 1280, "height": 800})
+            assert got == {"scrolled": True, "top": 0, "onTop": True}, ("the header scrolled away", got)
 
         @step("TORN: a table's answer the page cannot read is asked again, never taken for no table: the page goes on at the user's table")
         def _():
