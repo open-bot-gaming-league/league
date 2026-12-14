@@ -426,8 +426,8 @@ func TestBusy(t *testing.T) {
 		t.Fatalf("%d tables, %d opening", len(s.tables), s.opening)
 	}
 
-	// Memory: the pool's bots are limited to 100 MiB a seat, so each chair
-	// holds 100 MiB, whoever sits there: room for two tables.
+	// Memory: the pool's bots are limited to 100 MiB a seat, and a table
+	// holds a spare of 100 MiB besides its five bots: room for two tables.
 	s, ts, _ = versionServer(t)
 	s.snapshots = true
 	for i := range s.pool {
@@ -475,34 +475,29 @@ func TestBusy(t *testing.T) {
 // heldMiB is what the server's seats hold, in MiB.
 func heldMiB(s *server) uint64 { return s.mem.used.Load() >> 20 }
 
-// A chair holds the pool's largest seat whoever sits there, so a bot
-// from the pool takes the chair of a version that did not load, bigger
-// pool bots and smaller alike, without passing -memory; and the version's
-// memory beyond its chair's comes back once its sandbox has gone.
-func TestAPoolBotTakesAFailedVersionsChairWithinMemory(t *testing.T) {
+// A pool bot takes the chair of a version that did not load even when the
+// server is full and needs more than the version gave back: its limit
+// comes from the table's spare, which it gives back as it closes; without
+// the spare free, it would be refused for want of room.
+func TestAReplacementTakesTheSpareWhenTheServerIsFull(t *testing.T) {
 	f := serveFiles(t)
 	s, ts, _ := versionServer(t)
 	s.snapshots = true
-	s.pool[0].reserve, s.pool[1].reserve = 512<<20, 100<<20 // mixed: Random 512 MiB, Caller 100
-	v := versionOf(t, f, "Mine v1", "big", guest(t, "../../testdata/guests/ctorerr"), "")
-	v.Peak = 512 << 20 // limited to 1 GiB
-	owner := "github:1"
-	// While it waits for its chair, the version's sandbox and the sitter's
-	// are both live: room for what its limit passes the chair's share is
-	// not room for it.
-	s.mem = &budget{limit: 6*512<<20 + 512<<20}
-	st := openPlay(t, ts, owner)
-	if _, code := toVersion(t, ts, st, owner, 0, v); code != 503 {
-		t.Fatalf("a version waiting beside its chair's sitter, with room for only its part past the share: %d", code)
+	for i := range s.pool {
+		s.pool[i].reserve = 512 << 20
 	}
-	evict(s.tables[st.Table])
-	s.mem = &budget{limit: 6*512<<20 + 1024<<20}
-	st = openPlay(t, ts, owner)
+	v := versionOf(t, f, "Mine v1", "bad", guest(t, "../../testdata/guests/ctorerr"), "") // limited to 256 MiB
+	owner := "github:1"
+	s.mem = &budget{limit: 512<<20 + 5*512<<20 + 256<<20} // the spare, five bots and the version: full
+	st := openPlay(t, ts, owner)
+	if heldMiB(s) != 3072 {
+		t.Fatalf("a new table holds %d MiB (want its spare and five bots)", heldMiB(s))
+	}
 	if _, code := toVersion(t, ts, st, owner, 0, v); code != 200 { // the owner's chair: they stand up
 		t.Fatalf("chair to version: %d", code)
 	}
-	if heldMiB(s) != 4096 {
-		t.Fatalf("held %d MiB with the version waiting", heldMiB(s))
+	if heldMiB(s) != 3328 {
+		t.Fatalf("held %d MiB with the version loading", heldMiB(s))
 	}
 	loaded(t, s)
 	for range 4 {
@@ -511,15 +506,76 @@ func TestAPoolBotTakesAFailedVersionsChairWithinMemory(t *testing.T) {
 			t.Fatalf("next: %d", c)
 		}
 		st = got
-		if held := heldMiB(s); held > 4096 {
-			t.Fatalf("hand %d: %d MiB held, past the limit", st.Hand, held)
+	}
+	if n := st.Seats[0].Name; n == "Mine v1" || n == "" || st.Seats[0].Loading != "" || st.Done {
+		t.Fatalf("chair 0 after the version stood up: %+v, done %v", st.Seats[0], st.Done)
+	}
+	s.mu.Lock()
+	tb := s.tables[st.Table]
+	s.mu.Unlock()
+	if heldMiB(s) != 3072 || tb.spare.used.Load() != 512<<20 {
+		t.Fatalf("after the version's sandbox went: %d MiB held, %d MiB of the spare", heldMiB(s), tb.spare.used.Load()>>20)
+	}
+	s.mu.Lock()
+	s.drop(tb)
+	s.mu.Unlock()
+	evict(tb)
+	if heldMiB(s) != 0 {
+		t.Fatalf("after the table closed, %d MiB held", heldMiB(s))
+	}
+}
+
+// A restored table's version, sitting in its chair and still loading,
+// whose chair is given to a bot between hands: the deal does not wait for
+// the version, and the bot sits; the version's load may still start a
+// sandbox of its whole limit, so both are held until the load ends.
+func TestAChairGivenAwayFromASeatedLoadHoldsBoth(t *testing.T) {
+	f := serveFiles(t)
+	s, ts, _ := versionServer(t)
+	s.snapshots = true
+	for i := range s.pool {
+		s.pool[i].reserve = 100 << 20
+	}
+	owner := "github:1"
+	st := openPlay(t, ts, owner)
+	v := versionOf(t, f, "Mine v1", "m", guest(t, seatsGuest), "")
+	toVersion(t, ts, st, owner, 1, v)
+	loaded(t, s)
+	st = toOwnersTurn(t, ts, st, owner, 0)
+	for st.Seats[1].Name != "Mine v1" {
+		st = toOwnersTurn(t, ts, playOn(t, ts, st, owner), owner, 0)
+	}
+	for k := 0; !st.Over; k++ {
+		if k > 30 {
+			t.Fatal("the hand never ended")
 		}
+		st = playOn(t, ts, st, owner)
 	}
-	if n := st.Seats[0].Name; n == "Mine v1" || st.Seats[0].Loading != "" {
-		t.Fatalf("chair 0 after the version stood up: %+v", st.Seats[0])
+	f2 := serveFiles(t)
+	s2, ts2, _ := versionServer(t)
+	s2.snapshots = true
+	for i := range s2.pool {
+		s2.pool[i].reserve = 100 << 20
 	}
-	if heldMiB(s) != 3072 {
-		t.Fatalf("after the version's sandbox went, %d MiB held", heldMiB(s))
+	s2.mem = &budget{limit: 1 << 40}
+	f2.gate = make(chan struct{})
+	again := versionOf(t, f2, "Mine v1", "m-again", guest(t, seatsGuest), "")
+	var rs state
+	if c := call(t, ts2, "POST", "/api/restore", map[string]any{"snapshot": st.Snapshot, "versions": []version{again}}, &rs); c != 200 {
+		t.Fatalf("restore: %d", c)
+	}
+	if heldMiB(s2) != 756 { // the spare, four bots and the version
+		t.Fatalf("restored: %d MiB held", heldMiB(s2))
+	}
+	rs = chairTo(t, ts2, rs, owner, 1, "bot")
+	rs = toOwnersTurn(t, ts2, rs, owner, 0)
+	if rs.Seats[1].Name == "Mine v1" || heldMiB(s2) != 856 {
+		t.Fatalf("dealt on: chair 1 %q, %d MiB held (want the bot's and the loading version's both)", rs.Seats[1].Name, heldMiB(s2))
+	}
+	f2.open()
+	loaded(t, s2)
+	if heldMiB(s2) != 600 {
+		t.Fatalf("after the load: %d MiB held", heldMiB(s2))
 	}
 }
 
@@ -554,7 +610,7 @@ func TestALoadGivenAwayHoldsItsMemoryUntilItEnds(t *testing.T) {
 	if heldMiB(s) != 700 {
 		t.Fatalf("after the load ended, %d MiB held (want the chairs and the queued bot)", heldMiB(s))
 	}
-	st = toOwnersTurn(t, ts, st, owner, 0) // the queued bot sits: its chair's share holds it
+	st = toOwnersTurn(t, ts, st, owner, 0) // the queued bot sits, and the one it replaced closes
 	if heldMiB(s) != 600 {
 		t.Fatalf("after the queued bot sat, %d MiB held", heldMiB(s))
 	}
@@ -623,9 +679,9 @@ type roundTrip func(*http.Request) (*http.Response, error)
 func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 // A table restored with a version sitting in a chair, still loading, and
-// closed before the load ends: the version's chair share stays held with
-// it (its load may still start a sandbox there) until the load ends.
-func TestATableClosedWhileItsVersionLoadsHoldsItsShare(t *testing.T) {
+// closed before the load ends: the version's memory stays held (its load
+// may still start a sandbox) until the load ends.
+func TestATableClosedWhileItsVersionLoadsHoldsItsMemory(t *testing.T) {
 	f := serveFiles(t)
 	s, ts, _ := versionServer(t)
 	s.snapshots = true
@@ -653,7 +709,7 @@ func TestATableClosedWhileItsVersionLoadsHoldsItsShare(t *testing.T) {
 	if c := call(t, ts2, "POST", "/api/restore", map[string]any{"snapshot": st.Snapshot, "versions": []version{again}}, nil); c != 200 {
 		t.Fatalf("restore: %d", c)
 	}
-	if heldMiB(s2) != 756 { // six chairs of 100, and the version's 156 past its chair's
+	if heldMiB(s2) != 756 { // the spare and four bots of 100, and the version's 256
 		t.Fatalf("restored: %d MiB held", heldMiB(s2))
 	}
 	s2.mu.Lock()
@@ -662,7 +718,7 @@ func TestATableClosedWhileItsVersionLoadsHoldsItsShare(t *testing.T) {
 	s2.mu.Unlock()
 	evict(tb)
 	if heldMiB(s2) != 256 {
-		t.Fatalf("closed while its version loads: %d MiB held, want the version's chair and its own", heldMiB(s2))
+		t.Fatalf("closed while its version loads: %d MiB held, want the version's 256", heldMiB(s2))
 	}
 	f2.open()
 	loaded(t, s2)
@@ -672,7 +728,7 @@ func TestATableClosedWhileItsVersionLoadsHoldsItsShare(t *testing.T) {
 }
 
 // A restored version still queued for a chair waits beside its sitter,
-// both live: it holds its whole limit, not only its part past the share.
+// both live: each holds its whole limit.
 func TestARestoredQueuedVersionHoldsItsWholeLimit(t *testing.T) {
 	f := serveFiles(t)
 	s, ts, _ := versionServer(t)
@@ -700,7 +756,7 @@ func TestARestoredQueuedVersionHoldsItsWholeLimit(t *testing.T) {
 	if c := call(t, ts2, "POST", "/api/restore", map[string]any{"snapshot": st.Snapshot, "versions": []version{again}}, nil); c != 200 {
 		t.Fatalf("restore: %d", c)
 	}
-	if heldMiB(s2) != 856 { // six chairs of 100, and the queued version's whole 256
+	if heldMiB(s2) != 856 { // the spare and five bots of 100, and the queued version's 256
 		t.Fatalf("restored with a version queued: %d MiB held", heldMiB(s2))
 	}
 	f2.open()

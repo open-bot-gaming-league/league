@@ -726,8 +726,12 @@ func TestGive(t *testing.T) {
 		t.Fatalf("the given table restored: %d", c)
 	}
 	_, plain, _ := seatServer(t, 200)
-	if c := call(t, plain, "POST", "/api/give", map[string]any{"owner": visitor, "to": account}, nil); c != 404 {
+	openPlay(t, plain, visitor) // a table there to give: only the missing -snapshots refuses it
+	if c := call(t, plain, "POST", "/api/give", map[string]any{"owner": visitor, "to": account, "replace": true}, nil); c != 404 {
 		t.Fatalf("a give at a server without -snapshots: %d", c)
+	}
+	if c := call(t, plain, "GET", "/api/state?owner="+visitor, nil, nil); c != 200 {
+		t.Fatalf("the giver's table after a refused give: %d", c)
 	}
 }
 
@@ -847,14 +851,15 @@ func TestNotesInSnapshots(t *testing.T) {
 	}
 	for _, spoil := range []func(*snapshot){
 		func(x *snapshot) { x.Left = append([]string(nil), sn.Left...); x.Left[2] += "x" },
-		func(x *snapshot) { x.Log = append(slices.Clone(sn.Log), sn.Log...) }, // each note fits; the log does not
+		func(x *snapshot) { x.Log = append(slices.Clone(sn.Log), sn.Log...) },       // each note fits; the log does not
+		func(x *snapshot) { x.Log = slices.Repeat([]logLine{{Hand: 1}}, maxLog+1) }, // a few bytes, but more lines than maxLog
 	} {
 		long := sn
 		long.Table = "0123456789abcdef"
 		spoil(&long)
 		_, third := snapServer(t, 200)
 		if c := call(t, third, "POST", "/api/restore", map[string]any{"snapshot": long}, nil); c != http.StatusBadRequest {
-			t.Fatalf("a snapshot with a note past maxNote or a log past maxLogBytes: %d", c)
+			t.Fatalf("a snapshot with a note past maxNote, or a log past maxLogBytes or maxLog: %d", c)
 		}
 	}
 }

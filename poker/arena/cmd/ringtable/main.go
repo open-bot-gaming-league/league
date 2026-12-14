@@ -79,7 +79,7 @@ func main() {
 	snapshots := flag.Bool("snapshots", false, "answer each table's snapshot with every change, and take one back by api/restore (API.md): only behind a caller that keeps them from pages, as they hold the seed")
 	memory := flag.Uint64("memory", 0, "the bytes of memory the seats of every table may hold in all: what would hold more is refused, busy (0: no limit; needs -snapshots)")
 	var peaks botFlags
-	flag.Var(&peaks, "peak", "with -memory, a pool bot's peak memory, Name=bytes (repeat it): its seats are limited to half again as much (a bot with none, to a seat's whole limit), and every chair holds the largest of these")
+	flag.Var(&peaks, "peak", "with -memory, a pool bot's peak memory, Name=bytes (repeat it): its seats are limited to half again as much (a bot with none, to a seat's whole limit), and each table holds the largest of these spare, for a bot that replaces one that stopped")
 	localFiles := flag.Bool("local-files", false, "with -snapshots, a version's files may come over http from this machine too: the local stack's web, which serves them itself; never in a service (K_SERVICE set)")
 	work := flag.String("work", "", "where the coaches' versions' files are kept as they come down (default: a new folder in the system's temporary one)")
 	flag.Parse()
@@ -161,7 +161,7 @@ func main() {
 
 // load reads a -bot flag: session.LoadHouse with -native, else
 // session.LoadModule. A bot with a reserve (-memory) is limited to it in
-// each seat; every chair holds the pool's largest (chairBase).
+// each seat, and each of its seats holds it of -memory while it lives.
 func load(flagValue, nativeDir string, reserves map[string]uint64) (entrant, error) {
 	load := session.LoadModule
 	if nativeDir != "" {

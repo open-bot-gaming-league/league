@@ -88,11 +88,10 @@ func (v *version) valid(files bool) error {
 }
 
 // reserve is the memory a seat of a version is limited to, and holds of
-// the server's: twice its measured peak, at least 256 MiB
-// (session.ChallengerReserve, as a challenger's in a session, whose peak
-// was seen the same way). A version that outgrows it faults, and a bot
-// from the pool takes its chair. Its chair's share (chairBase) counts
-// toward it: a version takes only what it needs beyond that.
+// the server's from its load until it closes: twice its measured peak,
+// at least 256 MiB (session.ChallengerReserve, as a challenger's in a
+// session, whose peak was seen the same way). A version that outgrows it
+// faults, and a bot from the pool takes its chair.
 func (v *version) reserve() uint64 { return session.ChallengerReserve(v.Peak) }
 
 // toVersion gives chair c to a coach's version v from the next hand, or as
@@ -102,7 +101,7 @@ func (s *server) toVersion(tb *table, c int, v version) error {
 	if err := v.valid(true); err != nil {
 		return refuse(http.StatusBadRequest, "%v", err)
 	}
-	p, err := tb.pending(v, false)
+	p, err := tb.pending(v)
 	if err != nil {
 		return err
 	}
@@ -114,23 +113,16 @@ func (s *server) toVersion(tb *table, c int, v version) error {
 	return nil
 }
 
-// pending is a new seat for version v, still loading (s.load), its memory
-// taken from the server's: its whole limit, to wait for a chair beside
-// whoever sits there; or, sitting in it at once (seated: a restored
-// table's chair, which no live sandbox holds), what its limit passes its
-// chair's share.
-func (tb *table) pending(v version, seated bool) (*player, error) {
+// pending is a new seat for version v, still loading (s.load), its whole
+// limit taken from the server's memory.
+func (tb *table) pending(v version) (*player, error) {
 	r := v.reserve()
-	held := r
-	if seated {
-		held = r - min(r, tb.chairMem)
-	}
-	if !tb.mem.take(held) {
+	if !tb.mem.take(r) {
 		return nil, busy("this server has no room for %s right now: try again in a minute", v.Name)
 	}
 	v.Files = nil // kept without its URLs: they are for this load only
 	p := tb.sit(loadingBot{}, v.Name)
-	p.version, p.loading, p.limit, p.held, p.covered, p.mem = &v, true, r, held, seated, tb.mem
+	p.version, p.loading, p.limit, p.held, p.mem = &v, true, r, r, tb.mem
 	return p, nil
 }
 
@@ -238,9 +230,11 @@ func (u unloadedBot) Act(s sdk.State) sdk.Action { return s.CheckOrFold() }
 func (u unloadedBot) Fault() *arena.Fault        { return u.fault }
 
 // budget is the memory the server's seats may hold in all (-memory): each
-// table takes its chairs' share as it opens (holdChairs), and a version
-// what it needs beyond its chair's as it is given one (pending); each
-// gives it back as it closes. A nil budget has no limit.
+// seat holds its whole limit from the moment its sandbox is made (seat,
+// pending) until it closes, and each table one spare seat's (holdSpare)
+// until it closes. A table's spare is itself a budget, which a
+// replacement takes from when the server's has no room. A nil budget has
+// no limit.
 type budget struct {
 	limit uint64
 	used  atomic.Uint64

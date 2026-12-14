@@ -33,7 +33,7 @@ type entrant struct {
 	Name        string
 	module      string // its module's sha, for the log
 	precompiled bool   // loaded from its native artifact, for the log
-	reserve     uint64 // the memory each of its seats is limited to with -memory (0 without): a chair holds the pool's largest (chairBase)
+	reserve     uint64 // the memory each of its seats is limited to with -memory (0 without), and holds of the server's from start to close
 	Seat        func() (sdk.Bot, error)
 }
 
@@ -51,15 +51,13 @@ type player struct {
 	version *version
 	loading bool
 	// limit is its sandbox's memory limit with -memory (0: Limits' own).
-	// held is what it holds of the server's memory itself, given back
-	// when its sandbox closes (for a version still loading, loadStarted,
-	// when its load has finished): its whole limit while it waits for a
-	// chair, beside whoever sits there; once it sits (covered), only what
-	// its limit passes its chair's share (chairBase), which the table
-	// holds for whoever sits in the chair.
+	// held is what it holds of mem: its whole limit, from the moment its
+	// sandbox is made (or, for a version, its load begins) until it closes
+	// (for a version still loading, loadStarted, until its load has
+	// finished), whether it waits for a chair or sits in one. mem is the
+	// server's memory, or its table's spare (a replacement: replace).
 	limit       uint64
 	held        uint64
-	covered     bool
 	mem         *budget
 	loadStarted bool
 }
@@ -92,31 +90,6 @@ func (p *player) close() {
 	}
 	p.mem.give(p.held)
 	p.held = 0
-}
-
-// cover moves what a player holds to its chair's share once it sits:
-// it keeps only what its limit passes the share, and gives back the
-// rest. The caller holds tb.mu.
-func (tb *table) cover(p *player) {
-	if p.covered {
-		return
-	}
-	p.covered = true
-	keep := p.limit - min(p.limit, tb.chairMem)
-	if p.held > keep {
-		p.mem.give(p.held - keep)
-		p.held = keep
-	}
-}
-
-// coverSeated covers each chair's sitter (cover): run after the table
-// moves on, which seats who was queued. Until then a sitter newly seated
-// is counted twice, its whole limit and its chair's share: more than it
-// holds, never less. The caller holds tb.mu.
-func (tb *table) coverSeated() {
-	for c := range seats {
-		tb.cover(tb.t.Seated(c).Player.(*player))
-	}
 }
 
 type server struct {
@@ -195,8 +168,7 @@ type table struct {
 	pool     []entrant    // to seat a bot where an AI was
 	unloaded map[int]bool // pool bots that failed to load here, by pooled (draw)
 	mem      *budget      // the server's (server.mem)
-	base     uint64       // what the table holds of mem for its chairs (holdChairs), given back as it closes
-	chairMem uint64       // each chair's share of base: the pool's largest seat (chairBase)
+	spare    *budget      // room for one replacement, taken from mem as the table opens (holdSpare); nil without -memory
 	swapped  int          // the bots seated so far where an AI was
 	t        *session.Table
 	seq      int64     // the snapshots the table has emitted (snapshot.go)
@@ -260,6 +232,12 @@ func refuse(status int, format string, args ...any) error {
 // busy refuses what the server has no room for.
 func busy(format string, args ...any) error {
 	return apiError{status: http.StatusServiceUnavailable, msg: fmt.Sprintf(format, args...), busy: true}
+}
+
+// isBusy says whether err is busy's.
+func isBusy(err error) bool {
+	var ae apiError
+	return errors.As(err, &ae) && ae.busy
 }
 
 func (s *server) api(fn func(*http.Request) (any, error)) http.HandlerFunc {
@@ -426,7 +404,7 @@ func (s *server) newTable(r *http.Request) (any, error) {
 	rand.Read(id[:])
 	tb := &table{id: hex.EncodeToString(id[:]), seed: q.Seed, you: -1, names: map[string]bool{}, log: s.log, logged: map[int]bool{},
 		ais: map[int]*ai{}, next: map[int]*player{}, now: s.now, pool: s.pool, unloaded: map[int]bool{}, copy: newCopy()}
-	if err := s.holdChairs(tb); err != nil {
+	if err := s.holdSpare(tb); err != nil {
 		return nil, err
 	}
 	if owned {
@@ -447,7 +425,7 @@ func (s *server) newTable(r *http.Request) (any, error) {
 			ps[i], tb.you = tb.me, 0
 			continue
 		}
-		p, err := tb.fill(order[bots%len(order)])
+		p, err := tb.seat(order[bots%len(order)])
 		bots++
 		if err != nil {
 			tb.close()
@@ -488,10 +466,7 @@ func (tb *table) config(players []sdk.Bot, hands int) session.Config {
 			}
 		},
 		Replace: func(k int) (sdk.Bot, error) {
-			// Its chair's share holds any pool bot (holdChairs), and the
-			// faulted one has closed (Retire): a replacement is never
-			// refused for want of room.
-			return tb.fill(tb.draw(tb.seed, k, -1))
+			return tb.replace(tb.draw(tb.seed, k, -1))
 		},
 	}
 }
@@ -512,59 +487,59 @@ func shuffle(seed uint64, n int) []int {
 }
 
 // seat makes a fresh bot of pool bot i's, under a name not yet used at
-// the table (the second Bass is "Bass 2"), to queue for a chair: it holds
-// its whole limit of the server's memory beside whoever sits there now,
-// refused busy if there is no room, until it sits (cover).
+// the table (the second Bass is "Bass 2"). Its sandbox holds its whole
+// limit of the server's memory from now until it closes, whether it waits
+// for a chair beside whoever sits there or sits in one; it is refused busy
+// if there is no room.
 func (tb *table) seat(i int) (*player, error) {
-	e := &tb.pool[i]
-	if !tb.mem.take(e.reserve) {
-		return nil, busy("this server has no room for another bot right now: try again in a minute")
-	}
-	p, err := tb.fill(i)
-	if err != nil {
-		tb.mem.give(e.reserve)
-		return nil, err
-	}
-	p.held, p.covered = e.reserve, false
-	return p, nil
+	return tb.seatIn(i, tb.mem)
 }
 
-// fill is seat for a bot that sits down at once in a chair no live sandbox
-// holds (a new table's, a restored one's, a faulted bot's once it has
-// closed): its chair's share holds it, so it takes nothing more.
-func (tb *table) fill(i int) (*player, error) {
+// replace is seat for the bot that takes the chair of one that stopped
+// (a fault, a version that did not load), which has closed: from the
+// server's memory if it has room, else from the table's spare, which
+// holds any pool bot. So a chair is not left empty for want of room
+// while the spare is free; a bot in the spare gives it back as it closes.
+func (tb *table) replace(i int) (*player, error) {
+	if p, err := tb.seatIn(i, tb.mem); !isBusy(err) {
+		return p, err
+	}
+	return tb.seatIn(i, tb.spare)
+}
+
+// seatIn is seat with pool bot i's limit taken from mem.
+func (tb *table) seatIn(i int, mem *budget) (*player, error) {
 	e := &tb.pool[i]
+	if !mem.take(e.reserve) {
+		return nil, busy("this server has no room for another bot right now: try again in a minute")
+	}
 	b, err := e.Seat()
 	if err != nil {
+		mem.give(e.reserve)
 		return nil, err
 	}
 	p := tb.sit(b, e.Name)
-	p.pooled, p.limit, p.mem, p.covered = i+1, e.reserve, tb.mem, true
+	p.pooled, p.limit, p.held, p.mem = i+1, e.reserve, e.reserve, mem
 	return p, nil
 }
 
-// chairBase is a chair's share of the server's memory (-memory): the most
-// any pool bot's seat is limited to. Every chair holds it, whoever sits
-// there, so that a bot from the pool can always take a chair whose sitter
-// stopped (a fault, a version that did not load) without passing -memory,
-// and without waiting for another table to give memory back. A person's
-// chair holds it too: it may go to a bot at any time.
-func (s *server) chairBase() uint64 {
+// holdSpare takes tb's spare from the server's memory (-memory), or
+// refuses busy: room for the pool's largest seat, so that a bot from the
+// pool can take a chair whose sitter stopped even while the server is
+// full. The table gives it back as it closes.
+func (s *server) holdSpare(tb *table) error {
+	tb.mem = s.mem
+	if s.mem == nil {
+		return nil
+	}
 	var most uint64
 	for _, e := range s.pool {
 		most = max(most, e.reserve)
 	}
-	return most
-}
-
-// holdChairs takes the memory tb's chairs hold (chairBase each) from the
-// server's, or refuses busy; the table gives it back as it closes.
-func (s *server) holdChairs(tb *table) error {
-	tb.mem, tb.chairMem = s.mem, s.chairBase()
-	if !s.mem.take(seats * tb.chairMem) {
+	if !s.mem.take(most) {
 		return busy("this server has no room for another table right now: try again in a minute")
 	}
-	tb.base = seats * tb.chairMem
+	tb.spare = &budget{limit: most}
 	return nil
 }
 
@@ -672,16 +647,12 @@ func (tb *table) claim(name string) string {
 func (tb *table) close() {
 	tb.closed = true
 	for _, p := range tb.players {
-		if !p.closed && p.loading && p.loadStarted && p.covered && tb.base >= tb.chairMem {
-			// Its load may still start a sandbox in its chair's share: the
-			// share goes with it, and its load gives it back.
-			tb.base -= tb.chairMem
-			p.held += tb.chairMem
-		}
-		p.close()
+		p.close() // a version still loading gives its memory back as its load ends
 	}
-	tb.mem.give(tb.base)
-	tb.base = 0
+	if tb.spare != nil {
+		tb.mem.give(tb.spare.limit) // only pool bots use it, which have all closed
+		tb.spare = nil
+	}
 }
 
 // evict closes a table the server has let go of.
@@ -912,7 +883,6 @@ func (tb *table) advance() error {
 	}
 	for {
 		err := tb.t.Advance()
-		tb.coverSeated()
 		tb.report()
 		if err != nil {
 			return err

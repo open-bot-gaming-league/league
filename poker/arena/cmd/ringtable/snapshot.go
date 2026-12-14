@@ -244,16 +244,12 @@ func (s *server) restore(r *http.Request) (any, error) {
 		now: s.now, pool: s.pool, unloaded: map[int]bool{}, swapped: sn.Swapped, seq: sn.Seq,
 		copy: newCopy(), copyAt: sn.Seq, reset: sn.Reset, lines: sn.Log, logged0: sn.Session.Hands}
 	copy(tb.left[:], sn.Left)
-	if err := s.holdChairs(tb); err != nil {
+	if err := s.holdSpare(tb); err != nil {
 		return nil, err
 	}
 	ps := make([]*player, len(sn.Players))
 	var loads []*player
 	var loadVs []version
-	queuedAt := map[int]bool{} // players queued for a chair: they wait beside its sitter
-	for _, nq := range sn.Next {
-		queuedAt[nq.Player] = true
-	}
 	for i, sp := range sn.Players {
 		var p *player
 		var err error
@@ -264,16 +260,12 @@ func (s *server) restore(r *http.Request) (any, error) {
 		case sp.Version != nil:
 			v := *sp.Version
 			v.Files = files[i]
-			if p, err = tb.pending(v, !queuedAt[i]); err == nil {
+			if p, err = tb.pending(v); err == nil {
 				loads, loadVs = append(loads, p), append(loadVs, v)
 			}
 		default:
 			k := slices.IndexFunc(s.pool, func(e entrant) bool { return e.Name == sp.Bot })
-			if queuedAt[i] {
-				p, err = tb.seat(k)
-			} else {
-				p, err = tb.fill(k)
-			}
+			p, err = tb.seat(k)
 		}
 		if err != nil {
 			tb.close()

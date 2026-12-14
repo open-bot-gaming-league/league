@@ -268,15 +268,17 @@ table not asked about for `-idle` closes.
 With `-memory BYTES` (it needs `-snapshots`), each seat's wasm memory is
 limited: a pool bot's to half again its peak as `-peak Name=BYTES` gives
 it (a seat's whole limit when it has none), a version's to twice its peak
-(above). Every chair of a table holds the largest pool bot's limit of the
-server's memory, whoever sits there (a person too: the chair may go to a
-bot at any time), so a bot from the pool can always take the chair of one
-that stopped. A version limited to more holds the rest besides. A bot or a
-version given a chair waits beside whoever sits there, both live, so until
-it sits it holds its whole limit. Each holds what it holds until its
-sandbox is gone: one given away while it loads, or whose table closes,
-holds it until its load ends. A `new` or a `restore` whose chairs, or a
-chair change whose newcomer, would hold more than `BYTES` in all is
+(above). Every bot and version holds its whole limit of the server's
+memory from the moment its sandbox is made (a version's, as its load
+begins) until the sandbox is gone, whether it waits for a chair beside
+whoever sits there or sits in one: one given away while it loads, or whose
+table closes, holds it until its load ends. A person or an agent holds
+none. Each table also holds one spare, the largest pool bot's limit, from
+the moment it opens until it closes: the bot from the pool that takes the
+chair of one that stopped (a fault, a version that did not load) takes its
+limit from the spare when the server has no room for it, so a chair is not
+left empty for want of room. A `new` or a `restore` whose spare and bots,
+or a chair change whose newcomer, would hold more than `BYTES` in all is
 refused busy (503) in the same way. The count is of the seats' wasm memory
 only, not of the files kept or the compiled modules, so `-memory` is set
 below what the server has, with room for them.
