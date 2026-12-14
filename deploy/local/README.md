@@ -23,8 +23,11 @@ python deploy/local/smoke.py --url http://127.0.0.1:9792 --repo $OBGL_LOCAL_ROOT
 taken, (3) stages and verifies the bot data (`stage-data.sh`), (4) builds the
 image tree once per sha under `$OBGL_LOCAL_ROOT/trees/<sha>/` by running
 **this repo's own Dockerfile** through `image.py`, then (5) runs the image's ENTRYPOINT
-(`entrypoint.sh`, unmodified except one line, below) with the Dockerfile's ENV.
-A sha whose image still starts the heads-up table is refused: run that sha's own `run.sh`.
+(`entrypoint.sh`, unmodified except one line, below) with the Dockerfile's ENV, twice:
+first as the ring table service (`OBGL_SERVICE=ring`), then, once it answers `/health`, as
+the site, which reaches it at `OBGL_RING_URL`, as a deploy's site reaches `obgl-ring`.
+A sha whose image starts a table inside the site (the heads-up table, or the ring table
+before it was its own service) is refused: run that sha's own `run.sh`.
 `image.py` knows only the instructions the Dockerfile uses today and fails on
 anything else, so an image change cannot silently go missing locally.
 
@@ -51,15 +54,13 @@ manifest. Check any staged data dir with
 **Ports and binding**
 - MCP port is **9792**, not Cloud Run's `$PORT` (8080 by default): a dev box often
   has other services on the common ports. Override: `OBGL_LOCAL_PORT`.
-- The ring table's private port is **9794**, not 9791: `entrypoint.sh` hard-codes
-  `RING_ADDR=127.0.0.1:9791`, so run.sh `sed`s that one line in the per-sha copy (it must
-  match exactly once, or run.sh stops). Override: `OBGL_LOCAL_RING_PORT`. The ring table is **on** by default here (`OBGL_RING=1`,
-  so a local run serves what a ring-enabled deploy serves); `OBGL_RING=0` turns it off.
-- The ring table also runs with `-snapshots -local-files` (a second `sed` on its line, same
-  rule), so a chair may hold a coach's version as at the ring table service: the site signs
-  URLs to the version's files on itself (`/bots/files/`), and `-local-files` lets the ring
-  table take http from this machine. No image passes it; the ring table refuses it where
-  `K_SERVICE` is set.
+- The ring table service listens on **9794** (`OBGL_LOCAL_RING_PORT`), on this machine
+  only (`-addr 127.0.0.1`, which run.sh checks once it answers), with no ID token: the site's `OBGL_RING_URL` is `http://127.0.0.1:9794/`, where a
+  deploy's is obgl-ring's URL, called with an ID token for `OBGL_RING_AUDIENCE`.
+- The ring table service also runs with `-local-files` (run.sh `sed`s its one line in the
+  per-sha copy; it must match exactly once, or run.sh stops): the site signs URLs to a
+  version's files on itself (`/bots/files/`), and `-local-files` lets the ring table take
+  http from this machine. No image passes it; the ring table refuses it where `K_SERVICE` is set.
 - `OBGL_PUBLIC_URL=http://127.0.0.1:<port>` (the image bakes no issuer; a deploy sets prod's):
   it is the OAuth issuer and token audience, so it must be the URL clients actually use.
   No GitHub/Google credentials are set, so the sign-in page offers no way to sign in: smoke checks the page and skips the signed-in steps.
@@ -86,8 +87,8 @@ manifest. Check any staged data dir with
   `trees/<sha>/fs/<stage>/`; the entrypoint runs with that `app/` as cwd.
 - `OBGL_STATE_DIR` is a fresh `state/<sha>-<utc time>/` per run (a new instance);
   old ones are left, not deleted.
-- Stopping: SIGTERM kills the process group. In a container, the MCP server dying ends
-  the container (and the ring table with it); `run.sh` does that explicitly.
+- Stopping: SIGTERM stops both process groups. When the MCP server exits, `run.sh` stops
+  the ring table service too (on Cloud Run they are two services, each with its own life).
 
 **Build**
 - Go is whatever `go` is on PATH (`go version`), with `GOTOOLCHAIN=local` as

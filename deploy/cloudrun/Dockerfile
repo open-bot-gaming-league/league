@@ -1,6 +1,6 @@
-# deploy/cloudrun/Dockerfile: one container for Cloud Run -- the MCP
-# server (Streamable HTTP mode), and with OBGL_RING=1 the six-seat ring
-# table beside it on 127.0.0.1; the session job runs from the same image.
+# deploy/cloudrun/Dockerfile: one image for Cloud Run -- the MCP server
+# (Streamable HTTP mode); with OBGL_SERVICE=ring, the six-seat ring table
+# service instead; the session job runs from the same image.
 # CLOUDRUN.md says how to build, deploy and check it.
 #
 # Build from the REPO ROOT (not from this directory), so poker/engine,
@@ -115,7 +115,7 @@ COPY --from=arenabuilder /out/sessionjob ./arena/bin/sessionjob
 # Run job `python ./mcp/finalize.py run`, which the service starts
 # (mcp/jobs.py).
 COPY mcp/finalize.py mcp/jobs.py ./mcp/
-# The six-seat ring table to watch and its bots (entrypoint.sh, OBGL_RING).
+# The six-seat ring table service and its bots (entrypoint.sh, OBGL_SERVICE=ring).
 COPY --from=arenabuilder /out/ringtable ./arena/bin/ringtable
 COPY --from=guestbuilder /out/ring/ ./arena/ring/
 COPY poker/arena/guests/tgen/animals/ ./arena/ring/animals/

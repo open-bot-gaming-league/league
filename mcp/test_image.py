@@ -262,6 +262,26 @@ def test_the_ring_service_runs_the_ring_table_alone_on_its_port(tmp_path):
                     "-memory", "3221225472", "-peak", "Bass=1000", "-peak", "Perch=2000"]
 
 
+def test_the_site_starts_no_ring_table_of_its_own(tmp_path):
+    """Without OBGL_SERVICE the entrypoint execs the MCP server alone: no
+    ring table beside it, whatever OBGL_RING says (it once started one).
+    The site reaches the ring table service at OBGL_RING_URL."""
+    import shutil
+    import subprocess
+    shutil.copy(os.path.join(MCP, "..", "deploy", "cloudrun", "entrypoint.sh"), tmp_path / "entrypoint.sh")
+    (tmp_path / "arena" / "bin").mkdir(parents=True)
+    (tmp_path / "bin").mkdir()
+    started = tmp_path / "ring-started"
+    for path, text in ((tmp_path / "arena" / "bin" / "ringtable", f'#!/bin/sh\ntouch {started}\nsleep 5\n'),
+                       (tmp_path / "bin" / "python", '#!/bin/sh\necho "$@ $OBGL_TRANSPORT"\n')):
+        path.write_text(text)
+        path.chmod(0o755)
+    run = subprocess.run(["sh", "./entrypoint.sh"], cwd=tmp_path, capture_output=True, text=True, timeout=30,
+                         env={"PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}", "OBGL_RING": "1"})
+    assert run.returncode == 0 and run.stdout == "./mcp/server.py http\n", (run.stdout, run.stderr)
+    assert not started.exists()
+
+
 def test_the_image_never_lets_a_ring_table_take_files_from_this_machine():
     """ringtable -local-files (a version's files over http on this
     machine) is the local stack's alone (run.sh adds it): no branch of the

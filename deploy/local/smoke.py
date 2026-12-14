@@ -29,8 +29,8 @@ venv with mcp==2.3.0). Checks, printing one line each:
   ring     GET /table/ring/api/info without sign-in or cookie is 200, a visitor's view:
            visitor, a sign-in link, no account, table or versions, and no cookie set
            (asking opens no table); POST api/chair to a version is 403. The route is
-           mounted only once the ring table server answered /health (entrypoint.sh,
-           OBGL_RING=1); absent (404) when the ring is off
+           mounted where the site has a ring table service (OBGL_RING_URL);
+           absent (404) where it has none
 --sign-in IDP: click that IdP's button ("github") on the sign-in page. Only a server
 wired to a test IdP (mcp/oauth_testing.FakeIdP, as in mcp/test_smoke.py) lets a script
 through it; a real deployment or the local stack (run.sh) has no such IdP, so there the

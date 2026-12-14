@@ -52,9 +52,10 @@ class RingWeb:
     becomes the account's on sign-in (hand_over). Every API call names the signed-in
     account as the owner, replacing any owner the caller sent: a table the
     account opens, to play at or to watch, belongs to it (it may sit down at
-    one it watches), and to another account is no table at all (404); a
-    table only watched (one opened with a seed) is open to whoever has its
-    id. An account has one table, the last it opened.
+    one it watches), and to another account is no table at all (404); no
+    seed is passed on, so there is no table of no one's, to watch by its id.
+    A page names no table to read: the account's own, which the ring table
+    finds. An account has one table, the last it opened.
 
     From the page only, the owner says who holds each chair of their
     table (chair): themselves, an AI, both, or a bot; a chair given to an
@@ -71,9 +72,9 @@ class RingWeb:
     A program token plays its owner's table: it may open one (new with
     play), and its state, next and act are always about the owner's play
     table. Naming no table means that table; naming another (one that has
-    closed since, because the owner opened a new one, or a table only
-    watched) is no table (404), so a move decided at an old table is never
-    played at its successor. It cannot open a table to watch (403).
+    closed since, because the owner opened a new one) is no table (404),
+    so a move decided at an old table is never played at its successor. It
+    cannot open a table without play (403).
     The MCP tools reach the same table through play().
 
     The web keeps each account's table, not the ring table (live_tables.py):
@@ -88,8 +89,8 @@ class RingWeb:
         GET  /table/ring/                the page (signed out: a visitor's)
         GET  /table/ring/<file>          the page's files: scripts, card faces, the mark
         GET  /table/ring/api/info        the ring table's api/info
-        GET  /table/ring/api/state       ?table=ID
-        POST /table/ring/api/new         {seed, play}
+        GET  /table/ring/api/state       the caller's own table (a program, a seat code: ?table=ID, theirs)
+        POST /table/ring/api/new         {play}
         POST /table/ring/api/next        {table, hand}
         POST /table/ring/api/act         {table, hand, step, kind, amount}
         POST /table/ring/api/chair       {table, chair, to, version}  the owner's page: who holds the chair
@@ -202,7 +203,7 @@ class RingWeb:
         if name == "touch":
             await self.idle.input(visitor.owner)
             return {}, visitor
-        table = body.get("table") if method == "POST" else request.query_params.get("table")
+        table = body.get("table") if method == "POST" else None  # the visitor's own (as a page's, api())
         result = await self.play(None, method, name, body, table, visitor=visitor, page=True)
         if name == "info":
             result = {**result, "visitor": True, "signIn": sign_in}
@@ -235,9 +236,11 @@ class RingWeb:
         who = {"seat": seat} if seat is not None else {"owner": visitor.owner if visitor else account}
         wanted = (body or {}).get("version") if method == "POST" else None
         if method == "POST":
-            # Every spelling of owner, seat, table and version goes: the ring table would read "Owner" as owner,
-            # and a version is the web's to give, with its files (version()), never a client's.
-            body = {k: v for k, v in (body or {}).items() if k.casefold() not in ("owner", "seat", "table", "version")}
+            # Every spelling of owner, seat, table, version and seed goes: the ring table would read "Owner" as
+            # owner; a version is the web's to give, with its files (version()), never a client's; and a table
+            # opened with a seed would be no one's, open to whoever had its id, where every table here is its
+            # owner's alone.
+            body = {k: v for k, v in (body or {}).items() if k.casefold() not in ("owner", "seat", "table", "version", "seed")}
             body = {**body, **who, **({"table": table} if table is not None else {})}
             query = None
         else:
@@ -451,11 +454,15 @@ class RingWeb:
                     if program and name == "new" and not (body or {}).get("play"):
                         raise ApiError(403, "a program token plays its owner's table: open one with play, "
                                             "not a table to watch")
-                    table = body.get("table") if method == "POST" else request.query_params.get("table")
+                    # A page names no table to read: the account's own, which the ring table finds by
+                    # owner. Its moves name the table it shows, so one that has gone is refused, not
+                    # played at another.
+                    table = body.get("table") if method == "POST" else \
+                        request.query_params.get("table") if program else None
                     if program and name in ("state", "next", "act") and table is not None \
                             and table != (await self.play(account, "GET", "info")).get("mine"):
                         raise ApiError(404, "no such table to play at: a program token plays its owner's table, "
-                                            "api/info's mine (the table named has closed, or was opened with a seed, only to watch)")
+                                            "api/info's mine (the table named has closed)")
                     if name == "touch":
                         await self.idle.input(account)
                         result = {}

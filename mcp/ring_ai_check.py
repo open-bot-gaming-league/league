@@ -349,7 +349,7 @@ def main():
         @step("WATCH-SIT: standing up leaves the owner watching their same table: every chair has Change Player; "
               "Sit here yourself on chair 4 sits them down at that SAME table from the next hand")
         def _():
-            table_of = lambda: urllib.parse.parse_qs(urllib.parse.urlparse(page.url).query).get("table", [""])[0]
+            table_of = lambda: page.evaluate("() => window.ring.table")  # the page names no table in its address
             played = table_of()
             held = [i for i in range(6) if plate(i).locator(".n").inner_text().startswith("You")]
             assert held, [plate(i).locator(".n").inner_text() for i in range(6)]

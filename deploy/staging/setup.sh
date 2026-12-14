@@ -4,7 +4,10 @@
 # the first image. What each piece is for: ../cloudrun/CLOUDRUN.md and
 # BOT-STORAGE.md.
 #
-#   deploy/staging/setup.sh [--dry-run] --project=PROJECT --region=REGION
+#   deploy/staging/setup.sh [--dry-run] --project=PROJECT --region=REGION [--image=IMAGE]
+#
+# With --image (the league's image, built and pushed), it also makes the
+# ring table service, obgl-ring, from that image when it is missing.
 #
 # --dry-run prints every gcloud command the script can run, numbered and
 # in order, and calls nothing. A real run prints the same numbered lines
@@ -18,7 +21,11 @@
 # check: for a bucket, this project's number first); when it does not,
 # the script names it and stops with exit 4 before anything is granted
 # on it. It is never changed to fit. Service accounts and secrets are
-# checked for existence only.
+# checked for existence only. obgl-ring's IAM policy must hold no grant
+# but the site's run.invoker (or none, before that grant is first added):
+# grants are only ever added here, so a broader one already there would
+# stay; the script stops with exit 4 before granting anything. Grants
+# made on the project, which reach every service, are not checked here.
 # The "run" lines repeat on every run and change nothing when already in
 # place: enabling APIs, adding IAM bindings, enabling TTL policies. The
 # TTL policies come last because each one can take several minutes.
@@ -26,9 +33,12 @@
 # PROJECT must already exist with billing linked, and its id must end in
 # "-staging": the script refuses any other project.
 #
-# Not done here: the two jobs, the service, roles/run.invoker on the
-# jobs (all three need an image first), the OAuth apps, and the secret
-# values (the four secrets are created empty when missing).
+# Not done here: the two jobs, the site's service, roles/run.invoker on
+# the jobs (all three are deployed with each image), the site's env that
+# names obgl-ring (OBGL_RING_URL and OBGL_RING_AUDIENCE, its URL), the
+# OAuth apps, and the secret values (the four secrets are created empty
+# when missing). obgl-ring is made once and not deployed again here: a
+# new image goes to it with the site's, obgl-ring first.
 set -euo pipefail
 
 usage() {
@@ -39,11 +49,13 @@ usage() {
 DRY=0
 PROJECT=
 REGION=
+IMAGE=
 for arg in "$@"; do
   case "$arg" in
     --dry-run) DRY=1 ;;
     --project=*) PROJECT=${arg#--project=} ;;
     --region=*) REGION=${arg#--region=} ;;
+    --image=*) IMAGE=${arg#--image=} ;;
     *) echo "setup.sh: unknown argument: $arg" >&2; usage ;;
   esac
 done
@@ -64,14 +76,20 @@ APIS=(
   secretmanager.googleapis.com
   storage.googleapis.com
   iam.googleapis.com
+  iamcredentials.googleapis.com
   logging.googleapis.com
 )
 REPOSITORY=obgl
 SERVICE_ACCOUNT=obgl-run
 FINALIZE_ACCOUNT=obgl-finalize
+RING_ACCOUNT=obgl-ring
+RING_SERVICE=obgl-ring
+# The ring table service's request timeout: the site waits as long for a
+# ring call (a cold instance, then a restore there), and no longer.
+RING_TIMEOUT=90
 BOTS_BUCKET=$PROJECT-bots
 SECRETS=(obgl-github-client-id obgl-github-client-secret obgl-google-client-id obgl-google-client-secret)
-TTL_COLLECTIONS=(oauth_pending oauth_codes oauth_access oauth_refresh)
+TTL_COLLECTIONS=(oauth_pending oauth_codes oauth_access oauth_refresh oauth_feedback-rate oauth_ring-visitor-rate oauth_ring-input)
 
 sa() { echo "$1@$PROJECT.iam.gserviceaccount.com"; }
 LOCATION=$(printf %s "$REGION" | tr '[:lower:]' '[:upper:]')  # as a bucket reports it
@@ -121,6 +139,21 @@ missing() {
   return 0
 }
 
+# private ALLOWED CHECK...: the check's output (one line per grant) is
+# empty or exactly ALLOWED, or the script stops with exit 4.
+private() {
+  local allowed=$1 got
+  shift
+  line check "$@"
+  printf '    expect nothing, or %s\n' "$allowed"
+  [ "$DRY" = 1 ] && return 0
+  got=$("$@") || stop $?
+  if [ -n "$got" ] && [ "$got" != "$allowed" ]; then
+    echo "setup.sh: S$(printf %02d "$N") exists with other settings: $(printf %s "$got" | tr '\n' ' '); nothing changed; stopped" >&2
+    exit 4
+  fi
+}
+
 create() {
   line create "$@"
   [ "$DRY" = 1 ] && return 0
@@ -153,6 +186,7 @@ account() {  # account NAME DISPLAY-NAME
 }
 account "$SERVICE_ACCOUNT" "OBGL Cloud Run runtime"
 account "$FINALIZE_ACCOUNT" "OBGL finalize job"
+account "$RING_ACCOUNT" "OBGL ring table service"  # it is granted nothing: coaches' code runs there
 
 # A bucket's settings as the storage API names them (--raw), in the
 # order the create line sets them.
@@ -178,6 +212,23 @@ missing "FIRESTORE_NATIVE,$REGION,DELETE_PROTECTION_ENABLED" "${G[@]}" firestore
   --format='value[separator=","](type,locationId,deleteProtectionState)' &&
   create "${G[@]}" firestore databases create --project="$PROJECT" --location="$REGION" --type=firestore-native --delete-protection
 
+# The ring table service: no credentials of its own, no caller but the
+# site (an ID token for it; anything else gets 403), scale to zero, and
+# a table kept on its instance while there (session affinity).
+# OBGL_RING_MEMORY and OBGL_RING_PEAKS are not set: they wait on the
+# service's measured peaks (CLOUDRUN.md). Checked with the other things
+# made here, before anything is granted; the site's invoker grant is below.
+if [ -n "$IMAGE" ]; then
+  missing "$(sa "$RING_ACCOUNT"),$RING_TIMEOUT" "${G[@]}" run services describe "$RING_SERVICE" --project="$PROJECT" --region="$REGION" \
+    --format='value[separator=","](spec.template.spec.serviceAccountName,spec.template.spec.timeoutSeconds)' &&
+    create "${G[@]}" run deploy "$RING_SERVICE" --project="$PROJECT" --region="$REGION" --image="$IMAGE" \
+      --service-account="$(sa "$RING_ACCOUNT")" --no-allow-unauthenticated --ingress=all --timeout="$RING_TIMEOUT" \
+      --min-instances=0 --max-instances=2 --memory=4Gi --cpu=2 --session-affinity --set-env-vars=OBGL_SERVICE=ring
+  private "roles/run.invoker;serviceAccount:$(sa "$SERVICE_ACCOUNT")" \
+    "${G[@]}" run services get-iam-policy "$RING_SERVICE" --project="$PROJECT" --region="$REGION" \
+    --flatten='bindings[].members' --format='value[separator=";"](bindings.role,bindings.members)'
+fi
+
 project_role() {  # project_role ACCOUNT ROLE
   run "${G[@]}" projects add-iam-policy-binding "$PROJECT" --member="serviceAccount:$(sa "$1")" --role="$2" --condition=None
 }
@@ -196,10 +247,22 @@ for s in "${SECRETS[@]}"; do
     --member="serviceAccount:$(sa "$SERVICE_ACCOUNT")" --role=roles/secretmanager.secretAccessor
 done
 
+# The site signs URLs to a coach's files for the ring table service as
+# itself, through the IAM API (Cloud Run has no key file): signBlob on its
+# own account.
+run "${G[@]}" iam service-accounts add-iam-policy-binding "$(sa "$SERVICE_ACCOUNT")" --project="$PROJECT" \
+  --member="serviceAccount:$(sa "$SERVICE_ACCOUNT")" --role=roles/iam.serviceAccountTokenCreator
+
+if [ -n "$IMAGE" ]; then
+  run "${G[@]}" run services add-iam-policy-binding "$RING_SERVICE" --project="$PROJECT" --region="$REGION" \
+    --member="serviceAccount:$(sa "$SERVICE_ACCOUNT")" --role=roles/run.invoker
+fi
+
 for c in "${TTL_COLLECTIONS[@]}"; do
   run "${G[@]}" firestore fields ttls update expires_at --project="$PROJECT" --collection-group="$c" --enable-ttl
 done
 
+[ -n "$IMAGE" ] || echo "setup.sh: no --image: obgl-ring not made or checked"
 if [ "$DRY" = 1 ]; then
   echo "setup.sh: dry run, $N lines, nothing called"
 else

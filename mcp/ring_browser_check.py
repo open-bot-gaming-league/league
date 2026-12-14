@@ -108,8 +108,8 @@ class Fake(BaseHTTPRequestHandler):
         if path == "/api/info":
             info = {"seats": 6, "smallBlind": 50, "bigBlind": 100, "buyIn": 20000, "hands": 100000, "pool": NAMES}
             return self.send(200, {**info, **({"mine": Fake.mine} if Fake.mine else {})})
-        if path == "/api/state":
-            t = query.removeprefix("table=")
+        if path == "/api/state":  # the page names no table: the user's own (mine), as the site finds it
+            t = urllib.parse.parse_qs(query).get("table", [Fake.mine])[0]
             if t not in self.hands:
                 return self.send(404, {"error": "no table"})
             s = state(t, self.hands[t], self.you.get(t), decide=True)
@@ -131,8 +131,7 @@ class Fake(BaseHTTPRequestHandler):
             t = "t%d" % (len(self.hands) + 1)
             self.hands[t] = 0
             self.you[t] = 0 if body.get("play") else None
-            if body.get("play"):
-                Fake.mine = t
+            Fake.mine = t  # the site names the owner: every table is the user's, played or watched
             return self.send(200, state(t, 0, self.you[t]))
         if self.path == "/api/next":
             t = body.get("table")
@@ -238,8 +237,9 @@ def main():
             on), and the page opened at it."""
             t = page.evaluate("""async play => (await (await fetch('api/new', {method: 'POST',
                 headers: {'Content-Type': 'application/json'}, body: JSON.stringify(play ? {play: true} : {})})).json()).table""", play)
-            page.goto(base + "?table=" + t + frag)
-            wait(lambda: page.evaluate("() => !!window.ring"), 5, "no window.ring")
+            page.goto("about:blank")  # a new page load, even where only the fragment would differ
+            page.goto(base + frag)
+            wait(lambda: page.evaluate("() => window.ring && window.ring.table") == t, 5, "the page is not at the user's new table")
             return t
 
         def hide(hidden):
@@ -499,13 +499,13 @@ def main():
 
         @step("REPLACED: a page whose table is replaced elsewhere follows the user's new table and deals its first hand")
         def _():
-            old = page.evaluate("() => localStorage.getItem('ringtable')")
+            old = page.evaluate("() => window.ring.table")
             t = "t%d" % (len(Fake.hands) + 1)  # what the user's agent opening a new table does: the old one closes
             Fake.hands[t], Fake.you[t], Fake.mine = 0, 0, t
             del Fake.hands[old]
             gone.add(old)
             wait_nudged(lambda: Fake.hands[t] >= 1, 6, "the page did not deal the user's new table")
-            assert page.evaluate("() => localStorage.getItem('ringtable')") == t
+            assert page.evaluate("() => window.ring.table") == t
             # Chrome logs the old table's 404, which is how the page learns it has gone: unexpected() passes
             # over those lines by their URL; nothing else may be logged.
             assert not unexpected(), unexpected()
@@ -526,30 +526,25 @@ def main():
   return { inside: b.width > 0 && b.left >= 0 && b.right <= innerWidth, clipped: w.scrollWidth > w.clientWidth }; }""", 'Alexandria Catherine Montgomery-Williams of the Very Long Display Name')
             assert got == {"inside": True, "clipped": True}, got
 
-        @step("TORN: a table's answer the page cannot read is no table: it goes on at the user's table and remembers no other")
+        @step("TORN: a table's answer the page cannot read is asked again, never taken for no table: the page goes on at the user's table")
         def _():
-            torn = []
+            torn, mine = [], Fake.mine
 
             def cut(route):  # the first state the page asks for answers 200 with nothing readable
                 if torn:
                     return route.continue_()
                 torn.append(route.request.url)
                 route.fulfill(status=200, content_type="application/json", body="")
-            page.route("**/api/state?*", cut)
+            page.route("**/api/state*", cut)
             try:
                 page.reload()
                 wait(lambda: torn, 5, "the page asked for no table's state")
-                page.wait_for_timeout(1500)  # it goes on to some table, or (as it once did) shows the unreadable answer as one
+                wait(lambda: page.evaluate("() => window.ring && window.ring.table") == mine, 5,
+                     "after an unreadable answer the page is not at the user's table")
             finally:
-                page.unroute("**/api/state?*", cut)
-            remembered = page.evaluate("() => localStorage.getItem('ringtable')")
-            # The next visit asks for the table remembered. Were that the unreadable answer's missing id, it would
-            # ask for table=undefined and log a 404 no closed table accounts for: the ring check's stray 404.
-            page.goto(base)
-            wait(lambda: page.evaluate("() => !!window.ring"), 5, "no window.ring after a reload")
-            page.wait_for_timeout(1500)
+                page.unroute("**/api/state*", cut)
+            assert Fake.mine == mine, f"an unreadable answer opened a new table, {Fake.mine}, over the user's {mine}"
             assert not unexpected(), unexpected()
-            assert remembered in Fake.hands, f"after an unreadable answer the page remembered {remembered!r}, no table it has"
 
         for name, fn in steps:
             try:

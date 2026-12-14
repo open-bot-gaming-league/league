@@ -1,7 +1,8 @@
 #!/bin/bash
 # run.sh <sha>: run the league repo at <sha> as one process tree on this
-# box, the way the Cloud Run container runs it: the MCP server in
-# Streamable HTTP mode, and the ring table on a private loopback port.
+# box, the way the Cloud Run services run it: the MCP server in Streamable
+# HTTP mode, and the ring table service (the same image, OBGL_SERVICE=ring)
+# on a port of its own on this machine.
 # Shas from before the heads-up table left the image need their own run.sh.
 # Local only. Read README.md in this directory for every place it differs
 # from the image. Stop it with SIGTERM/SIGINT (or `bg kill`); the whole
@@ -13,8 +14,7 @@
 #   (required: OBGL_LOCAL_ROOT, and OBGL_PIRANHA_DATA and
 #   OBGL_STURGEON_DATA for stage-data.sh: see common.sh)
 #   OBGL_LOCAL_PORT        MCP server port (default 9792; $PORT inside the container)
-#   OBGL_LOCAL_RING_PORT   the ring table's loopback port (default 9794; 9791 in the image)
-#   OBGL_RING              the six-seat ring table: on (1, the default here) or off (0)
+#   OBGL_LOCAL_RING_PORT   the ring table service's port (default 9794)
 #   OBGL_LOCAL_ROOT        (required) where trees, venvs, data and state live
 #   OBGL_LOCAL_AUTH_STORE  file (default) or firestore (the Firestore emulator at
 #                          FIRESTORE_EMULATOR_HOST, project GOOGLE_CLOUD_PROJECT)
@@ -43,9 +43,10 @@ if [ -z "$SHA" ]; then
   SHA=$(resolve "$1" || true)
 fi
 [ -n "$SHA" ] || die "cannot resolve $1 in $REPO (a sha from another worktree: git fetch <that worktree> <branch> first)"
-# This run.sh runs images without the heads-up table; an older sha's image starts it.
-if git -C "$REPO" show "$SHA:deploy/cloudrun/entrypoint.sh" | grep -q '^TABLE_ADDR='; then
-  die "$SHA's image still starts the heads-up table: run that sha's own run.sh"
+# This run.sh runs the site and the ring table service as two processes; an
+# older sha's image starts the heads-up table, or a ring table inside the site.
+if git -C "$REPO" show "$SHA:deploy/cloudrun/entrypoint.sh" | grep -q '^TABLE_ADDR=\|^  RING_ADDR='; then
+  die "$SHA's image starts a table inside the site: run that sha's own run.sh"
 fi
 
 # --- ports: refuse to share, never take over -----------------------------------
@@ -74,23 +75,16 @@ if [ ! -e "$TREE/.built" ]; then
   command -v go >/dev/null || die "no go on PATH"
   python3 "$HERE/image.py" --context "$CTX" --out "$TREE/fs" --venvs "$ROOT/venvs" \
       --build-arg "OBGL_GIT_SHA=$SHA"
-  # The one edit to entrypoint.sh: the ring table's address, hard-coded to
-  # the image's port, moves to RING_PORT. Must match exactly once.
+  # The one edit to entrypoint.sh: the ring table service listens on this
+  # machine only (the image's -addr is every interface: Cloud Run puts IAM
+  # in front of it, and here nothing is) and seats coaches' versions with
+  # their files from this machine (signed URLs to this server:
+  # -local-files, which no image passes). Must match exactly once.
   EP=$(ls "$TREE"/fs/*/app/entrypoint.sh)
-  if grep -q '^  RING_ADDR=' "$EP"; then
-    [ "$(grep -c '^  RING_ADDR=127.0.0.1:9791$' "$EP")" = 1 ] || die "entrypoint.sh no longer has the RING_ADDR line run.sh patches"
-    sed -i "s|^  RING_ADDR=127.0.0.1:9791\$|  RING_ADDR=127.0.0.1:$RING_PORT|" "$EP"
-  fi
-  # And the ring table seats coaches' versions, as the ring table service
-  # does, their files from this server (its bots are files in a directory,
-  # read by signed URLs on this machine): -snapshots -local-files, which no
-  # image passes. Must match exactly once, where a sha has the service.
-  if grep -q 'OBGL_SERVICE' "$EP"; then
-    RING_LINE='^  ./arena/bin/ringtable -addr "$RING_ADDR" .* -native ./arena/ring/native "$@" &$'
-    [ "$(grep -c "$RING_LINE" "$EP")" = 1 ] || die "entrypoint.sh no longer has the ring table line run.sh patches"
-    sed -i "s|^\(  ./arena/bin/ringtable -addr \"\$RING_ADDR\" .* -native ./arena/ring/native\) \"\$@\" &\$|\1 -snapshots -local-files \"\$@\" \&|" "$EP"
-    [ "$(grep -c -- '-snapshots -local-files "\$@" &$' "$EP")" = 1 ] || die "run.sh's ring table patch didn't take"
-  fi
+  RING_LINE='^  exec ./arena/bin/ringtable -addr ":${PORT:-8080}" "$@"$'
+  [ "$(grep -c "$RING_LINE" "$EP")" = 1 ] || die "entrypoint.sh no longer has the ring table line run.sh patches"
+  sed -i 's|^  exec ./arena/bin/ringtable -addr ":${PORT:-8080}" "$@"$|  exec ./arena/bin/ringtable -addr "127.0.0.1:${PORT:-8080}" -local-files "$@"|' "$EP"
+  [ "$(grep -c -- '-addr "127.0.0.1:${PORT:-8080}" -local-files "\$@"$' "$EP")" = 1 ] || die "run.sh's ring table patch didn't take"
   touch "$TREE/.built"
 fi
 # --- run: the image's ENV, then the entrypoint, with the local overrides ---------
@@ -98,10 +92,9 @@ fi
 . "$TREE/fs/image.env"
 STATE=$ROOT/state/$SHA-$(date -u +%Y%m%dT%H%M%SZ)   # fresh per run, like a new instance
 mkdir -p "$STATE"
-export PORT HOST=127.0.0.1 OBGL_STATE_DIR=$STATE
-# The ring table is on here unless OBGL_RING says otherwise, so a local run
-# serves what a deploy with OBGL_RING=1 serves.
-export OBGL_RING=${OBGL_RING:-1}
+export HOST=127.0.0.1 OBGL_STATE_DIR=$STATE
+# The site reaches the ring table service as a deploy's reaches obgl-ring.
+export OBGL_RING_URL=http://127.0.0.1:$RING_PORT/
 # OAuth's issuer is the URL clients reach us at: here, not the image's public
 # origin (a sha without OAuth ignores it).
 export OBGL_PUBLIC_URL=http://127.0.0.1:$PORT
@@ -123,14 +116,47 @@ esac
 # image's botcheck at its path on this box. (A sha from before them ignores both.)
 export OBGL_BOT_STORE=local:$STATE/bots OBGL_BOTCHECK=$IMAGE_WORKDIR/arena/bin/botcheck
 # The image only has OBGL_GIT_SHA if its Dockerfile has the ARG (the /version commit).
-echo "run.sh: $SHA on 127.0.0.1:$PORT (ring 127.0.0.1:$RING_PORT if OBGL_RING=1: $OBGL_RING, state $STATE)"
+echo "run.sh: $SHA on 127.0.0.1:$PORT (ring table service 127.0.0.1:$RING_PORT, state $STATE)"
 cd "$IMAGE_WORKDIR"
-set -m   # the entrypoint execs python and leaves its ring table child behind: own group, killed as one
-"${IMAGE_ENTRYPOINT[@]}" &
-CHILD=$!
-trap 'kill -TERM -- -$CHILD 2>/dev/null || true' TERM INT
+set -m   # each process its own group, killed as one
+# The ring table service first, as a deploy rolls obgl-ring out before the
+# site: the image's entrypoint with OBGL_SERVICE=ring on its own port.
+OBGL_SERVICE=ring PORT=$RING_PORT "${IMAGE_ENTRYPOINT[@]}" &
+RING=$!
+SITE=
+stop() {
+  kill -TERM -- -$RING 2>/dev/null || true
+  if [ -n "$SITE" ]; then kill -TERM -- -$SITE 2>/dev/null || true; fi
+}
+trap 'stop' TERM INT
+for i in $(seq 1 300); do
+  python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:$RING_PORT/health', timeout=1)" 2>/dev/null && break
+  kill -0 "$RING" 2>/dev/null || die "the ring table service exited as it started"
+  [ "$i" -lt 300 ] || { stop; die "the ring table service did not answer /health in 300 tries"; }
+  sleep 0.2
+done
+# The ring table service takes calls with no ID token here, so it must be
+# reachable from this machine alone: every socket listening on its port is
+# 127.0.0.1's (the kernel's table; 0100007F is 127.0.0.1 as it writes it).
+python3 - "$RING_PORT" <<'PY' || { stop; die "the ring table service listens beyond 127.0.0.1"; }
+import sys
+port = ":%04X" % int(sys.argv[1])
+seen = []
+for table in ("/proc/net/tcp", "/proc/net/tcp6"):
+    try:
+        rows = open(table).read().splitlines()[1:]
+    except OSError:
+        continue
+    for row in rows:
+        f = row.split()
+        if f[3] == "0A" and f[1].endswith(port):  # 0A: listening
+            seen.append(f[1].rsplit(":", 1)[0])
+sys.exit(0 if seen and all(a == "0100007F" for a in seen) else 1)
+PY
+PORT=$PORT "${IMAGE_ENTRYPOINT[@]}" &
+SITE=$!
 rc=0
-wait "$CHILD" || rc=$?
-# the MCP server is gone; take the ring table with it
-kill -TERM -- -$CHILD 2>/dev/null || true
+wait "$SITE" || rc=$?
+# the MCP server is gone; take the ring table service with it
+stop
 exit $rc

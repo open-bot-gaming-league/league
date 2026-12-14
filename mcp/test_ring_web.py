@@ -138,14 +138,13 @@ class FakeRing(BaseHTTPRequestHandler):
 
     @staticmethod
     def _open(opener, play):
-        """A new table; one with a person closes its opener's last, as the ring table does."""
+        """A new table, its opener's (the site always names one): it closes their last, as the ring table does."""
         t = f"t{len(FakeRing.tables) + 1}"
-        FakeRing.tables[t] = {"opener": opener, "owner": opener if play else None, "hand": 0, "moves": 0,
-                              "step": 0, "over": True}
-        if play:
-            if opener in FakeRing.mine:
-                FakeRing.tables[FakeRing.mine[opener]]["closed"] = True
-            FakeRing.mine[opener] = t
+        FakeRing.tables[t] = {"opener": opener, "owner": opener, "hand": 0, "moves": 0, "step": 0, "over": True,
+                              "watching": not play}  # opened without play: the owner watches, in no chair
+        if opener in FakeRing.mine:
+            FakeRing.tables[FakeRing.mine[opener]]["closed"] = True
+        FakeRing.mine[opener] = t
         return t
 
     def _table(self, t, owner, seat=""):
@@ -157,7 +156,7 @@ class FakeRing(BaseHTTPRequestHandler):
         tb = FakeRing.tables.get(t)
         if tb is None or tb.get("closed"):
             return None
-        return t if tb["owner"] in (None, owner) else None  # a watched table has no owner
+        return t if tb["owner"] == owner else None
 
 
 @pytest.fixture
@@ -215,8 +214,9 @@ async def test_the_ring_table_signed_in(ring_site):
         r = await browser.get("/table/ring/api/state", params={"table": t, "other": "x"})
         assert r.status_code == 200 and r.json()["hand"] == 1
         owner = FakeRing.tables[t]["opener"]
-        assert owner and ("GET", "/api/state?" + urlencode({"owner": owner, "table": t})) in FakeRing.seen  # the table, and who asks
-        assert (await browser.get("/table/ring/api/state", params={"table": "nope"})).status_code == 404
+        assert owner and FakeRing.seen[-1] == ("GET", "/api/state?" + urlencode({"owner": owner}))  # who asks: their own table
+        r = await browser.get("/table/ring/api/state", params={"table": "nope"})  # a page names no table to read
+        assert r.status_code == 200 and r.json()["table"] == t
         r = await browser.post("/table/ring/api/new", json={}, headers={"Origin": "https://evil.example"})
         assert r.status_code == 403
 
@@ -232,35 +232,36 @@ async def _token(site, user):
 async def test_a_program_token_plays_its_owners_table_and_no_other(ring_site):
     """A program token may open its owner's table to play at and play it.
     Its state, next and act are about that table: naming none means it,
-    and naming any other, a table only watched or one closed since the
-    owner opened a new one, finds no table (404) and moves nothing, so a
-    move decided at an old table is never played at the new one. It
-    cannot open a table only watched, and another account's token never
-    reaches the owner's table."""
+    and naming any other, one closed since the owner opened a new one or
+    one that never was, finds no table (404) and moves nothing, so a move
+    decided at an old table is never played at the new one. It cannot open
+    a table without play, and another account's token never reaches the
+    owner's table."""
     token, bobs = await _token(ring_site, USER_A), await _token(ring_site, USER_B)
-    async with ring_site.browser(USER_A) as alice:
-        watched = (await alice.post("/table/ring/api/new", json={})).json()["table"]
     async with httpx2.AsyncClient(base_url=ring_site.base, timeout=10) as http:
         auth, bob = {"Authorization": f"Bearer {token}"}, {"Authorization": f"Bearer {bobs}"}
         assert (await http.get("/table/ring/api/info", headers=auth)).status_code == 200
         assert (await http.post("/table/ring/api/new", json={}, headers=auth)).status_code == 403
         assert (await http.post("/table/ring/api/new", json={"seed": "3"}, headers=auth)).status_code == 403
-        assert (await http.get("/table/ring/api/state", headers=auth)).status_code == 404  # no play table yet
+        assert (await http.get("/table/ring/api/state", headers=auth)).status_code == 404  # no table yet
         r = await http.post("/table/ring/api/new", json={"play": True}, headers=auth)
         assert r.status_code == 200
-        mine = r.json()["table"]
-        owner = FakeRing.tables[mine]["owner"]
+        old = r.json()["table"]
+        async with ring_site.browser(USER_A) as alice:  # the owner opens a new table on the page: the old one closes
+            mine = (await alice.post("/table/ring/api/new", json={})).json()["table"]
+        assert mine != old
         for params in ({}, {"table": mine}):
             r = await http.get("/table/ring/api/state", params=params, headers=auth)
             assert r.status_code == 200 and r.json()["table"] == mine, params
-        for params in ({"table": watched}, {"table": "t999"}):
+        for params in ({"table": old}, {"table": "t999"}):
             assert (await http.get("/table/ring/api/state", params=params, headers=auth)).status_code == 404, params
-        r = await http.post("/table/ring/api/act", json={"table": watched, "hand": 0, "step": 0, "kind": "call"}, headers=auth)
+        r = await http.post("/table/ring/api/act", json={"table": old, "hand": 0, "step": 0, "kind": "call"}, headers=auth)
         assert r.status_code == 404 and FakeRing.tables[mine]["moves"] == 0
-        r = await http.post("/table/ring/api/next", json={"table": watched, "hand": 0}, headers=auth)
-        assert r.status_code == 404 and FakeRing.tables[watched]["hand"] == 0 and FakeRing.tables[mine]["hand"] == 0
+        r = await http.post("/table/ring/api/next", json={"table": old, "hand": 0}, headers=auth)
+        assert r.status_code == 404 and FakeRing.tables[old]["hand"] == 0 and FakeRing.tables[mine]["hand"] == 0
         r = await http.post("/table/ring/api/act", json={"hand": 0, "step": 0, "kind": "call"}, headers=auth)
         assert r.status_code == 200 and r.json()["table"] == mine
+        owner = FakeRing.tables[mine]["owner"]
         assert FakeRing.seen[-1] == ("POST", "/api/act", {"hand": 0, "step": 0, "kind": "call", "owner": owner})
         r = await http.post("/table/ring/api/next", json={"table": mine, "hand": 0}, headers=auth)
         assert r.status_code == 200 and r.json()["hand"] == 1
@@ -301,8 +302,7 @@ async def test_a_program_token_is_rate_limited_at_the_ring_table(ring_site):
 async def test_a_ring_table_is_its_openers_alone(ring_site):
     """The sign-in names the owner on every call, over any the page sends:
     the account that opened a table with a person may play it; another
-    account, even one that names the first as owner, finds no table. A
-    table only watched is open to anyone signed in who has its id."""
+    account, even one that names the first as owner, finds no table."""
     async with ring_site.browser(USER_A) as alice:
         r = await alice.post("/table/ring/api/new", json={"play": True, "owner": "someone else"})
         assert r.status_code == 200
@@ -312,7 +312,6 @@ async def test_a_ring_table_is_its_openers_alone(ring_site):
         r = await alice.post("/table/ring/api/act", json={"table": t, "hand": 0, "step": 0, "kind": "check"})
         assert r.status_code == 200 and r.json()["moves"] == 1
         assert FakeRing.seen[-1] == ("POST", "/api/act", {"table": t, "hand": 0, "step": 0, "kind": "check", "owner": owner})
-        watched = (await alice.post("/table/ring/api/new", json={})).json()["table"]
     async with ring_site.browser(USER_B) as bob:
         for method, path, body in (("GET", "/table/ring/api/state", None),
                                    ("POST", "/table/ring/api/next", {"table": t, "hand": 0, "owner": owner}),
@@ -323,8 +322,6 @@ async def test_a_ring_table_is_its_openers_alone(ring_site):
         for spelling in ("Owner", "OWNER", "owneR"):  # no other spelling of owner reaches the ring table
             r = await bob.post("/table/ring/api/next", json={"table": t, "hand": 0, "owner": "x", spelling: owner})
             assert r.status_code == 404 and FakeRing.seen[-1][2] == {"table": t, "hand": 0, "owner": f"github:{USER_B['id']}"}, spelling
-        r = await bob.get("/table/ring/api/state", params={"table": watched})
-        assert r.status_code == 200 and r.json()["table"] == watched  # a table only watched is anyone's to watch
 
 
 @pytest.mark.asyncio
@@ -420,8 +417,8 @@ async def test_the_agents_move_is_for_the_table_it_saw(ring_site):
 
 
 @pytest.mark.asyncio
-async def test_a_ring_table_link_comes_back_whole_after_sign_in(ring_site):
-    link = "/table/ring/?table=0123abcd"
+async def test_the_ring_page_comes_back_whole_after_sign_in(ring_site):
+    link = "/table/ring/?keep=1"
     async with httpx2.AsyncClient(base_url=ring_site.base, timeout=30) as http:
         r = await http.get(link)
         assert r.status_code == 200  # signed out: a visitor's page
@@ -431,23 +428,26 @@ async def test_a_ring_table_link_comes_back_whole_after_sign_in(ring_site):
 
 
 @pytest.mark.asyncio
-async def test_a_watch_table_link_opens_the_same_table_for_any_signed_in_account(ring_site):
-    """A watch table (bots only, every card shown, no one's seat): its
-    ?table= id is a link, not a key. Another account that opens it watches
-    the same table, and the ring table is told that account as the owner,
-    never the opener's, so it gets no seat. (A table with a person is its
-    opener's alone: another account's id there is a 404,
-    test_a_ring_table_is_its_openers_alone.)"""
+async def test_a_page_reads_only_its_own_table(ring_site):
+    """A page names no table to read: the site asks the ring table for the
+    signed-in account's own, whatever ?table= the browser sends, so
+    another account's table id gets nothing of that table (bob has none
+    of his own: 404). Signed out, the same: a visitor's own."""
     async with ring_site.browser(USER_A) as alice:
-        made = (await alice.post("/table/ring/api/new", json={})).json()
+        made = (await alice.post("/table/ring/api/new", json={"seed": "3", "SEED": "4"})).json()
+        assert FakeRing.seen[-1][2] == {"owner": f"github:{USER_A['id']}"}  # no seed: a table of no one's, to watch by id
         link = f"/table/ring/api/state?table={made['table']}"
-        as_alice = (await alice.get(link)).json()
+        assert (await alice.get(link)).json()["table"] == made["table"]
     async with ring_site.browser(USER_B) as bob:
         FakeRing.seen.clear()
         r = await bob.get(link)
-        assert r.status_code == 200 and r.json() == as_alice
+        assert r.status_code == 404, r.text
         assert [(m, urlsplit(u).path, parse_qs(urlsplit(u).query)) for m, u in FakeRing.seen] == [
-            ("GET", "/api/state", {"table": [made["table"]], "owner": [f"github:{USER_B['id']}"]})]  # bob as bob, not as the opener
+            ("GET", "/api/state", {"owner": [f"github:{USER_B['id']}"]})]
+    async with httpx2.AsyncClient(base_url=ring_site.base, timeout=30) as visitor:
+        FakeRing.seen.clear()
+        assert (await visitor.get(link)).status_code == 404  # no visitor yet: no table
+        assert not any(parse_qs(urlsplit(u).query).get("table") for _, u in FakeRing.seen)
 
 
 async def _seat_code(site, user, chair=2):

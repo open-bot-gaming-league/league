@@ -17,16 +17,16 @@ Amounts are chips: the blinds are 50/100, so 100 chips are a big blind.
 Chairs are numbered 0 to 5 clockwise; the button moves one chair a hand.
 Cards are two characters, rank then suit: `As`, `Td`, `2c`.
 
-The page's address names its table: `?table=ID` opens that table (a closed
-one gets a new table), and the page keeps the parameter on the table it
-shows, so the address is a link to it. Behind the league's sign-in (a 401
+The page shows its user's table, which the server in front of it (the
+league's site) finds by who is signed in: its address names no table. It
+opens a new table when there is none. Behind the league's sign-in (a 401
 with `signIn`) the page signs in and comes back to the same address.
 
 | request | body or query | answer |
 |---|---|---|
 | `GET api/info` | | `{seats, smallBlind, bigBlind, buyIn, hands, pool, mine, versions}`: `hands` is the most a table plays; `pool` the bots' names; `mine`, for an owner, the id of their table (to play at, or one they watch), left out if they have none; `versions` true if a chair may hold a coach's version (with `-snapshots` only, below), left out if not. |
 | `POST api/new` | `{seed, play}`: `seed` a decimal string (`"77"`), or left out for any; `play` true to sit in chair 0 | a state with `hand` 0: the table, seated, no hand played yet. The same seed seats the same bots and deals the same cards. A seed is a 64-bit number, sent both ways as a string, because a JavaScript number cannot hold every one. A table with an owner draws its own seed and never shows it, since the seed would show every card to whoever sits down: a seed with `play` is refused (400). Without `play`, an owner and no seed open a table the owner only watches for now, in no chair, but owns (below); a seed opens a table only watched, no one's. |
-| `GET api/state?table=ID` | | the table's state. |
+| `GET api/state?table=ID` | | the table's state; with `owner` and no `table`, the owner's table (404 if they have none). |
 | `POST api/next` | `{table, hand}` | a state: the next hand, played to its end, or at a table with a person until the first decision of a person there (owner or AI). `hand` is the hand the page has, so a second ask for the same hand is refused (409) rather than skipping one; so is a next while a hand waits for a person. While a coach's version the table needs is still loading (below) nothing is dealt: the answer is the state as it is, and the page asks again; a hand it held up plays on from where it stopped. |
 | `POST api/act` | `{table, hand, step, kind, amount}` | a state: the caller's move, then the bots' until a person is to act again or the hand is over. `hand` and `step` are the state's, naming the decision the move is for: a move for any other is refused (409), so a second click cannot play twice. `kind` is `fold`, `check`, `call`, `bet`, `raise` or `allin`; `amount`, for a bet or raise, is the chips the seat will have in this betting round ("raise to"), any whole number from `legal.minTo` to `legal.maxTo`. An illegal move is refused (400) and changes nothing. |
 | `POST api/chair` | `{table, chair, to, version}`, the owner's | the owner's state: who holds the chair from the next hand (below). `to` is `me`, `agent`, `both`, `bot`, `bot:<name>` or `version`, with `version` given for `version` and only then. For `agent` and `both`, `seats[chair].ai` has the new seat code. |
@@ -276,8 +276,10 @@ table closes, holds it until its load ends. A person or an agent holds
 none. Each table also holds one spare, the largest pool bot's limit, from
 the moment it opens until it closes: the bot from the pool that takes the
 chair of one that stopped (a fault, a version that did not load) takes its
-limit from the spare when the server has no room for it, so a chair is not
-left empty for want of room. A `new` or a `restore` whose spare and bots,
+limit from the spare when the server has no room for it. The spare holds
+one bot at a time: while a replacement holds it and the server is still
+full, another replacement at that table finds no room, and the table ends
+with an error, as when a replacement fails to start. A `new` or a `restore` whose spare and bots,
 or a chair change whose newcomer, would hold more than `BYTES` in all is
 refused busy (503) in the same way. The count is of the seats' wasm memory
 only, not of the files kept or the compiled modules, so `-memory` is set

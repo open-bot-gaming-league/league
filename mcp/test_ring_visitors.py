@@ -52,8 +52,9 @@ async def test_a_visitors_table_is_theirs_alone_and_the_web_keeps_none(league):
         assert (await http.get(API + "state", params={"table": st["table"]})).json()["hand"] == st["hand"]
         r = await other.get(API + "state", params={"table": st["table"]})
         assert r.status_code == 404  # another browser, no table of its own
-        await _visit(other, 1)
-        assert (await other.get(API + "state", params={"table": st["table"]})).status_code == 404  # nor with one
+        theirs = await _visit(other, 1)
+        r = await other.get(API + "state", params={"table": st["table"]})  # with one: its own, whatever it names
+        assert r.status_code == 200 and r.json()["table"] == theirs["table"] != st["table"]
         for to in ("agent", "both", "version"):
             r = await http.post(API + "chair", json={"table": st["table"], "chair": 2, "to": to,
                                                      **({"version": {"name": "x", "version": 1}} if to == "version" else {})})

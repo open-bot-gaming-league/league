@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 # Checks setup.sh against a stand-in gcloud; calls nothing real.
 #   deploy/staging/test_setup.sh
+# Runs with --image (the ring table service's lines included), and once
+# without (none of them).
 # Pins: a dry run calls nothing; a real run on an empty project runs
 # exactly the dry run's lines, in order; on a complete project it runs
 # no create; a registry, bucket or database that exists with other
-# settings stops it before anything is granted; it stops at the first
+# settings, or a ring table service with any grant but the site's
+# invoker, stops it before anything is granted; it stops at the first
 # failure of any kind of line; it refuses a project whose id does not
 # end in -staging.
 set -euo pipefail
@@ -18,19 +21,22 @@ cat > "$T/bin/gcloud" <<'STUB'
 # Stand-in: records its arguments. "projects describe" prints project
 # number 123456. Any other "describe" fails unless STUB_EXISTS=1, and
 # then prints what a correctly made thing prints, or the STUB_BOTS,
-# STUB_DATABASE or STUB_REGISTRY given instead. A command
-# matching STUB_FAIL_ON exits 7.
+# STUB_DATABASE or STUB_REGISTRY given instead. "get-iam-policy" prints
+# STUB_RING_POLICY (nothing by default). A command matching STUB_FAIL_ON
+# exits 7.
 { printf 'gcloud'; printf ' %q' "$@"; printf '\n'; } >> "$STUB_CALLS"
 all=" $* "
 if [ -n "${STUB_FAIL_ON:-}" ] && [[ "$all" == *"$STUB_FAIL_ON"* ]]; then exit 7; fi
 case "$all" in
   *" projects describe "*) echo 123456 ;;
+  *" get-iam-policy "*) [ -z "${STUB_RING_POLICY:-}" ] || printf '%s\n' "$STUB_RING_POLICY" ;;
   *" describe "*)
     [ "${STUB_EXISTS:-0}" = 1 ] || exit 1
     case "$all" in
       *" buckets describe "*-bots" "*) echo "${STUB_BOTS-123456,US-WEST1,STANDARD,True,enforced,0,1,Delete,8,uploads/}" ;;
       *" databases describe "*) echo "${STUB_DATABASE-FIRESTORE_NATIVE,us-west1,DELETE_PROTECTION_ENABLED}" ;;
       *" repositories describe "*) echo "${STUB_REGISTRY-DOCKER}" ;;
+      *" run services describe "*) echo "${STUB_RING-obgl-ring@example-staging.iam.gserviceaccount.com,90}" ;;
       *) echo exists ;;
     esac
     ;;
@@ -39,7 +45,7 @@ exit 0
 STUB
 chmod +x "$T/bin/gcloud"
 export PATH="$T/bin:$PATH" STUB_CALLS="$T/calls"
-ARGS=(--project=example-staging --region=us-west1)
+ARGS=(--project=example-staging --region=us-west1 --image=us-west1-docker.pkg.dev/example-staging/obgl/obgl:test)
 
 fail() { echo "test_setup.sh: FAILED: $1" >&2; exit 1; }
 commands() { grep -E '^S[0-9]+ (run|check|create) ' "$1" | sed -E 's/^S[0-9]+ [a-z]+ +//'; }
@@ -70,7 +76,8 @@ diff <(grep -E '^S[0-9]+ create ' "$T/dry" | cut -c1-3) <(grep -E '^S[0-9]+ skip
 # 4. Stops at the first failure of each kind of line (the first command,
 # a run, a create), with that command's exit code.
 for at in " projects describe " " services enable " " buckets create " " projects add-iam-policy-binding " \
-  " buckets add-iam-policy-binding " " secrets add-iam-policy-binding " " ttls update "; do
+  " buckets add-iam-policy-binding " " secrets add-iam-policy-binding " " service-accounts add-iam-policy-binding " \
+  " run deploy " " get-iam-policy " " run services add-iam-policy-binding " " ttls update "; do
   : > "$STUB_CALLS"
   rc=0
   STUB_FAIL_ON="$at" "$HERE/setup.sh" "${ARGS[@]}" > "$T/stop" 2> "$T/stop.err" || rc=$?
@@ -100,6 +107,22 @@ wrong "bots bucket in another region" "-bots " STUB_BOTS=123456,US-EAST1,STANDAR
 wrong "registry of another format" " repositories describe " STUB_REGISTRY=MAVEN
 wrong "database without delete protection" " databases describe " STUB_DATABASE=FIRESTORE_NATIVE,us-west1,DELETE_PROTECTION_DISABLED
 wrong "database in Datastore mode" " databases describe " STUB_DATABASE=DATASTORE_MODE,us-west1,DELETE_PROTECTION_ENABLED
+wrong "ring table service as another account" " run services describe " STUB_RING=obgl-run@example-staging.iam.gserviceaccount.com,90
+wrong "ring table service with another timeout" " run services describe " STUB_RING=obgl-ring@example-staging.iam.gserviceaccount.com,300
+SITE_INVOKER="roles/run.invoker;serviceAccount:obgl-run@example-staging.iam.gserviceaccount.com"
+wrong "ring table service open to anyone" " get-iam-policy " "STUB_RING_POLICY=roles/run.invoker;allUsers"
+wrong "ring table service open to any Google account" " get-iam-policy " "STUB_RING_POLICY=roles/run.invoker;allAuthenticatedUsers"
+wrong "ring table service with another invoker beside the site" " get-iam-policy " "STUB_RING_POLICY=$SITE_INVOKER"$'\n'"roles/run.invoker;user:someone@example.com"
+wrong "ring table service with another role for the site" " get-iam-policy " "STUB_RING_POLICY=roles/run.developer;serviceAccount:obgl-run@example-staging.iam.gserviceaccount.com"
+
+# 5a. A ring table service whose one grant is the site's run.invoker
+# (from an earlier run) passes its check.
+STUB_EXISTS=1 STUB_RING_POLICY="$SITE_INVOKER" "$HERE/setup.sh" "${ARGS[@]}" > /dev/null || fail "the site's own invoker grant stopped the run"
+
+# 5b. Without --image: none of the ring table service's lines, and it says so.
+"$HERE/setup.sh" --dry-run --project=example-staging --region=us-west1 > "$T/noimage"
+! grep -q -E ' run (deploy|services) ' "$T/noimage" || fail "a run without --image has a line for the ring table service"
+grep -q 'no --image: obgl-ring not made or checked' "$T/noimage" || fail "a run without --image does not say obgl-ring was left"
 
 # 6. Refuses other projects and missing arguments, calling nothing.
 : > "$STUB_CALLS"

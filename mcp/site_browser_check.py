@@ -947,8 +947,6 @@ def main():
                 if shots:
                     page.screenshot(path=os.path.join(shots, f"landing-{width}.png"))
             assert not asked, asked
-            # A recorded table is never this browser's table: the six-seat table's page would open it again.
-            assert page.evaluate("() => localStorage.getItem('ringtable')") is None
             page.set_viewport_size({"width": 1280, "height": 800})
 
         @step("FOLD: at every window shape, the table fits its frame (every plate whole) and the frame the window's width, "

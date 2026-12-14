@@ -6,13 +6,11 @@ the same image tree on a machine without Docker, see
 
 ## What's here
 
-- `Dockerfile`, `entrypoint.sh` -- one container: the MCP server
-  (`mcp/server.py`, Streamable HTTP, `OBGL_TRANSPORT=http`) on `$PORT`
-  (Cloud Run sets it; 8080 by default), and with `OBGL_RING=1` the
-  six-seat ring table beside it on `127.0.0.1:9791`, never exposed
-  outside the container ("Ring table", below). The entrypoint starts the
-  ring table if asked, waits for its `/health`, then runs the MCP server
-  in the foreground.
+- `Dockerfile`, `entrypoint.sh` -- one image, two services: the site,
+  the MCP server (`mcp/server.py`, Streamable HTTP, `OBGL_TRANSPORT=http`)
+  on `$PORT` (Cloud Run sets it; 8080 by default); and, with
+  `OBGL_SERVICE=ring`, the six-seat ring table service, `obgl-ring`
+  ("Ring table service", below), which the site calls at `OBGL_RING_URL`.
 - `data/README.md` -- the six-seat bots' data and how to stage it before
   a build.
 - `../../.gcloudignore` -- what a `gcloud` source upload includes. It
@@ -42,8 +40,8 @@ The service answers on `/mcp` (the connector), `/` and `/docs/` (see
 Not in git. Stage it in `deploy/cloudrun/data/` (`data/README.md`): the
 data of two session-pool bots (`session-pool.json`), Piranha's weights,
 `piranha/piranha.bin` (~18.8 MB), and Sturgeon's blueprint,
-`sturgeon/cfr6.bp` (~163 MB). Every image needs both, whether or not the
-ring table is switched on (`OBGL_RING`, below): without the files in
+`sturgeon/cfr6.bp` (~163 MB). Every image needs both, the site's as well
+as the ring table service's: without the files in
 `ring-data.sha256` the image does not build. The image copies only
 `piranha/` and `sturgeon/`; anything else staged there is left out of
 the image, though a Cloud Build upload still carries it (`data/README.md`).
@@ -67,11 +65,10 @@ the build fails at its `ring-data.sha256` check.
 
 ## Memory and instance state
 
-The service runs with a 2 GiB limit: the ring table's bots, when it is on
-(its peak is measured in "Ring table", below), and the MCP server. Keep
-`--max-instances 1`: the ring table's tables, the seat codes, each
-program token's rate bucket and lookup are in the instance's memory, and
-a cold start begins with none of them. Nothing is kept on the container's
+The service runs with a 2 GiB limit: the MCP server (the ring table, its
+tables and seat codes are obgl-ring's, "Ring table service" below). Keep
+`--max-instances 1`: each program token's rate bucket and lookup are in
+the instance's memory, and a cold start begins with none of them. Nothing is kept on the container's
 disk (`OBGL_STATE_DIR`, `/state`, is only where a file OAuth store would
 keep `oauth.json`; the image's store is Firestore).
 
@@ -430,14 +427,15 @@ deployment a person does it: sign in, make (or regenerate) the token on
 Your bots, read `/table/api/info` with it (the answer names the account),
 then revoke it.
 
-## Ring table (OBGL_RING)
+## Ring table service (obgl-ring)
 
-With `OBGL_RING=1` set on the service, the entrypoint starts the
-six-seat ring table, to watch or to play at (`poker/arena/cmd/ringtable`), on
-`127.0.0.1:9791`, never exposed outside the container, waits for its
-`/health`, and sets `OBGL_RING_URL` so the MCP server serves it at
-`/table/ring/`, behind the site's sign-in. Without `OBGL_RING` nothing
-starts and `/table/ring/` is not served.
+The six-seat ring table (`poker/arena/cmd/ringtable`) is a Cloud Run
+service of its own, `obgl-ring`, from the site's image: with
+`OBGL_SERVICE=ring` the entrypoint execs the ring table on `$PORT`, and no
+MCP server. The site serves the table at `/table/ring/`, each account's
+own (and a visitor's, signed out), calling the service at `OBGL_RING_URL`;
+without `OBGL_RING_URL`, `/table/ring/` is not served. The site starts no
+ring table of its own.
 
 Its pool is `OBGL_RING_BOTS`, space-separated `Name=module.wasm@datadir`
 entries; by default six bots, Bass, Perch, Piranha, Sturgeon, Archerfish
@@ -454,13 +452,13 @@ sandbox closes and its replacement starts, both are held. Piranha's
 weights and Sturgeon's blueprint are not published; they are staged with
 the other bot data (Bot data, above), and the build checks them against
 `ring-data.sha256` and fails on anything else. A bot whose data directory is missing stops the ring table server at
-start, and with it the container (the entrypoint fails closed). A data
+start, and with it the service's container. A data
 file missing from the directory fails that bot's load at each table
 instead: it stands up before its first hand, and a bot drawn from the
 others in the pool takes the chair.
 The image build checks the data's sha256 and runs `botcheck` on one ring
 module (Archerfish), but plays no ring table: the ring modules are first
-played when the container starts.
+played when the service's container starts.
 The build does compile the ring modules to machine code (`ringtable
 precompile`, into `./arena/ring/native/`, one file per module sha), and the
 entrypoint starts the ring table with `-native ./arena/ring/native`, so it
@@ -494,20 +492,19 @@ asks for it (`api/next`), so the table needs no CPU between requests. A seat gai
 arena's ceiling for any one decision; pilot1, the neural player the table
 seated before the fish, used about 90 million.
 
-Each open table holds six wasm instances: measured outside a container,
+Each open table holds up to six wasm instances: measured outside a container,
 the ring table server's peak resident memory was about 0.9 GB with four
 tables open from the pool of then (the animals and pilot1, before the
 fish) and 1.3 GB with four tables of six pilot1s (about 50 MB an
-instance); not yet measured with the fish. `OBGL_RING_TABLES` caps how many
-tables are open, 2 by default; the least recently asked about closes
-first, and a table closes after 30 minutes unasked.
+instance); not yet measured with the fish. A table closes after 30
+minutes unasked; the site keeps it (below), and opens it again when it is
+next asked for.
 
-### The ring table as its own service (OBGL_SERVICE=ring)
+### The service
 
-The same image runs the ring table as a service of its own: with
-`OBGL_SERVICE=ring` the entrypoint execs the ring table on `$PORT`, with
-`-snapshots` and the same pool and precompiled modules, and starts no MCP
-server. It holds no credentials. Its one caller is the site, which keeps
+The entrypoint runs the ring table with `-snapshots` and the image's pool
+and precompiled modules. The service holds no credentials: its account,
+`obgl-ring@`, is granted nothing. Its one caller is the site, which keeps
 each table's snapshot (and takes it off every answer), and which gives,
 for a coach's version, short-lived signed URLs to its files: the service
 brings them down over https, checks the module and data against their shas
@@ -518,16 +515,46 @@ the container's own disk, which is memory on Cloud Run.
 `OBGL_RING_TABLES` caps the tables it holds (2 by default); a full service
 answers 503 `{"busy": true}` rather than close a table in use.
 `OBGL_RING_MEMORY` (bytes, unset: no limit) caps what the seats of all its
-tables hold: each chair holds the largest pool bot's limit (half again the
-peak `OBGL_RING_PEAKS` gives it, `Name=bytes`, space-separated; a seat's
-whole limit without one), and a coach's version limited to more (twice its
-measured peak, at least 256 MiB) holds the rest besides; a bot or version
-waiting for a chair, beside its sitter, holds its whole limit. The count leaves
-out the files and the compiled modules, so the cap is set below the
-instance's memory. The service must have no caller but the site: it runs
-the league's precompiled artifact of a version as the site gives it. The numbers for
-these are measured when the service is set up; until then nothing
-deploys it.
+tables hold: each bot holds its whole limit from its start to its close
+(a pool bot's, half again the peak `OBGL_RING_PEAKS` gives it, `Name=bytes`,
+space-separated, or a seat's whole limit without one; a coach's version's,
+twice its measured peak, at least 256 MiB), waiting for a chair or sitting
+in one, and each table holds one spare, the largest pool bot's limit, for
+the bot that replaces one that stopped when the service has no room for
+it. The spare holds one bot at a time: a second replacement at that table
+while the first holds it and the service is still full ends the table with
+an error. A person or an agent holds none. The
+count leaves out the files and the compiled modules, so the cap is set
+below the instance's memory. Neither is set until the service's peaks are
+measured on staging. The service must have no caller but the site: it runs
+the league's precompiled artifact of a version as the site gives it.
+
+Setup (`deploy/staging/setup.sh --image=IMAGE` makes it once, on staging):
+- the account `obgl-ring@`, with no roles;
+- the service from the image, as that account, `OBGL_SERVICE=ring`,
+  `--no-allow-unauthenticated` with ingress all (the site calls it over
+  the internet with an ID token; anything else gets 403), min 0 and max 2
+  instances, 4 GiB and 2 vCPU, session affinity, and a request timeout of
+  90 s, the time the site waits for a ring call (a cold instance, then a
+  restore there); the site's own request timeout must be no shorter;
+- `roles/run.invoker` on it for the site's account, `obgl-run@`, alone;
+  setup.sh stops (exit 4) when obgl-ring's own policy holds any other
+  grant, as it only adds grants. Grants made on the project reach every
+  service and are not checked there: look before pointing the site at it;
+- `roles/iam.serviceAccountTokenCreator` for `obgl-run@` on itself, and
+  the IAM Service Account Credentials API, for the signed URLs (below);
+- TTL policies on `expires_at` for `oauth_ring-visitor-rate` (visitors'
+  new tables, per address) and `oauth_ring-input` (each owner's last
+  input, for idle).
+
+Then the site's service gets `OBGL_RING_URL` and `OBGL_RING_AUDIENCE`, both
+the service's URL. A release deploys the image to `obgl-ring` first, then
+to the site. Rolling the site back to an image from before the ring table
+service brings back the ring table inside its own container, which keeps
+no tables (`oauth_live-tables` is left as it is); `obgl-ring` can stay up
+unused. That older image starts its ring table only with `OBGL_RING=1`, so
+keep `OBGL_RING=1` in the site's env: this image ignores it, and a
+rollback needs it.
 
 ### The site keeps each table
 
@@ -554,7 +581,7 @@ What the site needs for it, beyond the service (`OBGL_RING_URL` naming it):
   callers with an ID token (`--no-allow-unauthenticated`, run.invoker held
   by the site's service account alone): the site sends a Google ID token
   for that audience from the metadata server on each call. Unset, it sends
-  none (the ring table inside the same container needs none).
+  none (the local stack's ring table service, on this machine, needs none).
 - For a coach's version, signed URLs to its files (V4, 10 minutes), signed
   through the IAM API as the site's service account, since Cloud Run has no
   key file: the IAM Service Account Credentials API

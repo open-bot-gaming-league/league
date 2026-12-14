@@ -60,23 +60,22 @@ async function call(method, path, body) {
   }
   return j;
 }
-// Behind the league's sign-in: sign in, then come back to this very link (its ?table= included).
+// Behind the league's sign-in: sign in, then come back to this page.
 function signIn(url) {
   const u = new URL(url, location.href);
   u.searchParams.set('next', location.pathname + location.search + location.hash);
   location.assign(u.href);
 }
-// The table this page shows, remembered here and in the address: the address is a link to it.
+// The table this page shows: the user's one table (or a visitor's), which the site finds for them; no link
+// names it. Sign-in's ?keep=1 (RingWeb.hand_over) has done its work once the page is here.
 function useTable(id) {
   tableId = id;
-  if (replayed) return;
-  localStorage.setItem('ringtable', id);
+  if (replayed || !new URL(location.href).searchParams.has('keep')) return;
   const u = new URL(location.href);
   u.searchParams.delete('keep');
-  u.searchParams.set('table', id);
   history.replaceState(null, '', u.href);
 }
-const stateOf = id => call('GET', 'api/state?table=' + encodeURIComponent(id));
+const ownState = () => call('GET', 'api/state');
 
 /* ---------- layout ---------- */
 function layout() {
@@ -416,7 +415,7 @@ async function send(path, body) {                // a request that moves the tab
     if (s.asleep) { asking = false; sleep('Nobody has touched this page for a while.'); return; }   // the server's idle rule
     take(s);
   } catch (e) {
-    if (e.status === 409) take(await stateOf(tableId));   // another page moved it on
+    if (e.status === 409) take(await ownState());   // another page moved it on
     else if (e.status === 404) other = (owned() && await mine()) || await newTable(playing());
     else { console.error(e); paused = true; showPaused(); $('turn').textContent = e.message; }
   } finally { asking = false; }
@@ -435,18 +434,14 @@ function showHand(n) { $('hand-label').innerHTML = `Hand <b id="hand-number">${e
 // seat, and AIs given chairs play theirs. While a hand is in play (the person's decision, or an AI's), or
 // it is paused between hands, it asks for the table's state every POLL ms and plays out anything new,
 // which counts as activity: a page whose user's agent, or AIs, are playing does not fall asleep. Asleep, it
-// asks nothing. If the table is gone, it follows the user's current one.
+// asks nothing. The state asked for is the user's table as it is now: one put in this one's place is followed.
 const POLL = 2000;
 async function poll() {
   if (asleep || !owned() || asking || M.busy || st.over && !paused) return;
   let s = null;
-  try { s = await stateOf(tableId); } catch (e) {
-    if (e.status !== 404) return;
-    try { s = await mine(); } catch { return; }   // the next poll tries again
-    if (s && !asleep && !asking) adopt(s);
-    return;
-  }
-  if (asleep || asking || M.busy || s.table !== tableId) return;
+  try { s = await ownState(); } catch { return; }   // none now, or no answer: the next poll asks again
+  if (asleep || asking || M.busy) return;
+  if (s.table !== tableId) { adopt(s); return; }
   if (s.hand !== st.hand || s.step !== st.step || s.over !== st.over) { lastActive = Date.now(); take(s); ui(); }
   else if (JSON.stringify(s.seats.map(x => x.ai || null)) !== JSON.stringify(st.seats.map(x => x.ai || null))) { st = s; showAIs(s); showHelp(s); }   // an AI joined
 }
@@ -572,7 +567,7 @@ function closeInvite() { $('invite').hidden = true; inert(asleep); }
 async function mine() {                           // the user's table to play at, if they have one
   const id = (await call('GET', 'api/info')).mine;
   if (!id) return null;
-  try { return await stateOf(id); } catch (e) { if (e.status === 404) return null; throw e; }
+  try { return await ownState(); } catch (e) { if (e.status === 404) return null; throw e; }
 }
 // Another table in place of this one (the user, or their agent, opened a new one): shown as it stands, and
 // dealt on from there as any table is, unless paused or asleep. Shown alone, a table between hands would wait.
@@ -587,7 +582,7 @@ function togglePause() { if (asleep) { resume(); return; } paused = !paused; sho
 // looks for moves made elsewhere, so it sleeps as an unpaused page does, and wakes still paused.
 let asleep = false, lastActive = Date.now();
 const idleMs = () => 1000 * (IDLE_SET || (playing() ? 300 : 1800));
-window.ring = { get asleep() { return asleep; }, idleMs };   // for the browser check
+window.ring = { get asleep() { return asleep; }, get table() { return tableId; }, idleMs };   // for the browser check
 // Under the pause screen the page is inert: Tab cannot reach a control there, so nothing under it is clicked.
 const inert = on => { for (const el of document.querySelectorAll('body > header, body > main')) el.inert = on; };
 function sleep(why) {
@@ -848,14 +843,13 @@ async function boot() {
     $('unsaved-link').href = u.pathname + u.search;
     $('unsaved').hidden = false;
   }
-  // A link's ?table= first, else the table this browser had; one that has closed gets a new table.
-  const want = replayed ? null : new URLSearchParams(location.search).get('table') || localStorage.getItem('ringtable');
+  // The user's table, else (none, or gone: 404) a new one. An answer the page cannot read (0) is asked again
+  // once, never taken for no table: a new table would take the place of the user's.
   let s = null;
-  if (want) {
-    // Gone (404), not a table id (400), or its answer unreadable (0): go on as with no table remembered.
-    try { s = await stateOf(want); } catch (e) { if (e.status !== 404 && e.status !== 400 && e.status !== 0) throw e; }
+  for (let tries = 1; ; tries++) {
+    try { s = await mine(); break; } catch (e) { if (e.status !== 0 || tries === 2) throw e; }
   }
-  show(s || await mine() || await newTable(false));
+  show(s || await newTable(false));
   $('pause').onclick = togglePause;
   const sp = $('speed');
   sp.oninput = () => { M.speed = SPEEDS[sp.value]; $('speed-label').textContent = SPEEDS[sp.value] + '\u00d7'; };
