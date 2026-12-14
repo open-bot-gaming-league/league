@@ -77,7 +77,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import unquote, urlencode
 
-import anyio
 from mcp.server.mcpserver import MCPServer
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 from starlette.requests import Request
@@ -222,7 +221,6 @@ class AccountWeb:
         self.redirect_uri = self.public_url + TABLE_PATH + "/signin/callback"
         self.secure = self.public_url.startswith("https://")
         self._client_info: OAuthClientInformationFull | None = None
-        self._locks: dict[str, anyio.Lock] = {}
         # What the league's header links to besides Your bots: set as those pages are registered.
         self.nav = {"sessions": False, "ring": False}
         # The account's compute credits, for the header: set where sessions are queued (server.py).
@@ -516,14 +514,6 @@ class AccountWeb:
 
     # ---- the program token -----------------------------------------------------
 
-    def _lock(self, key: str) -> anyio.Lock:
-        """Hold this across a change to an account's program token (key:
-        "token:<account>"): no two made at once."""
-        lock = self._locks.get(key)
-        if lock is None:
-            lock = self._locks[key] = anyio.Lock()
-        return lock
-
     async def token(self, request: Request, account: str, party: Party) -> dict:
         return {"token": await self.programs.get(account)}
 
@@ -535,20 +525,17 @@ class AccountWeb:
     async def make_token(self, request: Request, account: str, party: Party) -> dict:
         b = await self.json_body(request)
         try:
-            async with self._lock("token:" + account):  # one token: no two made at once
-                return await self.programs.create(account, self._label(b) or "")
+            return await self.programs.create(account, self._label(b) or "")  # one store transaction (programs.py)
         except programs.TooMany as e:
             raise ApiError(409, str(e)) from None
 
     async def regenerate_token(self, request: Request, account: str, party: Party) -> dict:
         b = await self.json_body(request)
-        async with self._lock("token:" + account):
-            return await self.programs.regenerate(account, self._label(b))
+        return await self.programs.regenerate(account, self._label(b))
 
     async def revoke_token(self, request: Request, account: str, party: Party) -> dict:
         await self.json_body(request)
-        async with self._lock("token:" + account):
-            revoked = await self.programs.revoke(account)
+        revoked = await self.programs.revoke(account)
         if not revoked:
             raise ApiError(404, "you have no program token")
         return {"revoked": True}
