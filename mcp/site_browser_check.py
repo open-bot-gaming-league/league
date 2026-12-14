@@ -156,10 +156,19 @@ PUBLIC = ["/", "/news", "/docs/", "/docs/privacy", "/docs/terms", "/docs/connect
 # The pages PINNED scrolls, signed in: the league's own and the reading pages.
 PINNED = ["/", "/news", "/docs/connect", "/table/sessions/", "/table/sessions/alices", "/table/bots/", "/table/feedback/"]
 # Scrolled to the end of the page: is the header at the top of the window, and on top there (the point at its mark is the header's)?
-PINNED_AT = """() => { const room = document.documentElement.scrollHeight - innerHeight; window.scrollTo(0, room);
-  const h = document.querySelector('header.league-header'), b = h.querySelector('.lg-brand').getBoundingClientRect();
-  const at = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
-  return { room, scrolled: scrollY > 0, top: Math.round(h.getBoundingClientRect().top), onTop: !!at && h.contains(at) }; }"""
+# A page that scrolls is checked at its own end. One that fits the window is checked where it stands, then gets a
+# spacer at the end of its main and is checked scrolled, so every page is checked scrolled. The window must be what
+# scrolls: a main that scrolls inside itself (its content past its own height) fails.
+PINNED_AT = """() => { const h = document.querySelector('header.league-header');
+  const look = () => { const b = h.querySelector('.lg-brand').getBoundingClientRect(), at = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
+    return { top: Math.round(h.getBoundingClientRect().top), onTop: !!at && h.contains(at) }; };
+  let fits = null;
+  if (document.documentElement.scrollHeight <= innerHeight) {
+    fits = look();
+    const pad = document.createElement('div'); pad.style.height = (2 * innerHeight) + 'px'; (document.querySelector('main') || document.body).append(pad); }
+  const room = document.documentElement.scrollHeight - innerHeight; window.scrollTo(0, room);
+  const main = document.querySelector('main');
+  return { room, fits, scrolled: scrollY > 0, inner: !!main && getComputedStyle(main).overflowY !== 'visible' && main.scrollHeight > main.clientHeight + 1, ...look() }; }"""
 # A link to a part of the page: the last part below the window that the page can scroll to the top, given an id and
 # its address; where it lands, against the header's bottom.
 PINNED_LINK = """() => { const h = document.querySelector('header.league-header'), end = document.documentElement.scrollHeight - innerHeight;
@@ -912,8 +921,10 @@ def main():
                     page.goto(base + path)
                     page.wait_for_selector("header.league-header .lg-who", state="attached", timeout=10000)  # cut at a phone's width
                     got = page.evaluate(PINNED_AT)
-                    assert got["scrolled"] or got["room"] <= 0, (path, w, h, "did not scroll", got)
+                    assert got["scrolled"], (path, w, h, "did not scroll", got)
+                    assert not got["inner"], (path, w, h, "the page scrolls inside its main, not the window", got)
                     assert got["top"] == 0 and got["onTop"], (path, w, h, "the header scrolled away", got)
+                    assert got["fits"] is None or got["fits"] == {"top": 0, "onTop": True}, (path, w, h, "the header is not on top", got)
             page.set_viewport_size({"width": 390, "height": 664})
             page.goto(base + "/docs/connect")  # long, and drawn by the server: its parts are there at load
             page.wait_for_selector("header.league-header .lg-who", state="attached", timeout=10000)
