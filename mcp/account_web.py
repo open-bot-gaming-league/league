@@ -115,7 +115,7 @@ BOTS_STATIC = Path(__file__).parent / "bots"
 BOTS_FILES = ("bots.js", "bots.css")
 # What an old program or page calling the heads-up table's API is told (410).
 HEADS_UP_CLOSED = ("the heads-up table has closed: the league plays six-seat no-limit hold'em now. "
-                   "Submit a bot for a session (docs: /docs/sdk), or play the six-seat table")
+                   "Submit a bot for a session (docs: /docs/sdk), or play the Live Table")
 SIGNIN_TTL = 10 * 60
 REFRESH_MAX_AGE = 30 * 24 * 60 * 60
 

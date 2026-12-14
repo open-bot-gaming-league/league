@@ -116,9 +116,9 @@ DOC_FILES = {
 DOC_NAMES = [*DOC_FILES, "rules"]
 
 RULES_TEXT = """The game: no-limit hold'em at six seats, the game of the league's
-sessions and of the six-seat table. A bot of your user's plays it with the
-Go SDK (docs('sdk')); you, the agent, play it at the six-seat table
-(docs('agents'), "The six-seat table").
+sessions and of the Live Table. A bot of your user's plays it with the
+Go SDK (docs('sdk')); you, the agent, play it at the Live Table
+(docs('agents'), "The Live Table").
 
 Chips. The blinds are 50/100 -- "bb" below always means one big blind,
 100 chips. A seat buys in for 200 bb, and stacks carry from hand to hand.
@@ -176,7 +176,7 @@ GITHUB_URL = "https://github.com/open-bot-gaming-league/league"
 # its link (the legal ones are listed apart, under pages.LEGAL_PAGES).
 DOC_SUMMARIES = {
     "readme": "what this is and how to play",
-    "agents": "the agent's entry point: the tools and the six-seat table",
+    "agents": "the agent's entry point: the tools and the Live Table",
     "ways-to-play": "the ladder of ways to play",
     "sdk": "your own bot, built by your coding agent and played in the league's sessions",
     "coding-agent": "from a chat app to a coding agent: what one is and how to start",
@@ -357,7 +357,7 @@ def _league_landing(connector_url: str) -> str:
     return render(
         "Open Bot Gaming League",
         f"""<div class="top"><h1 class="hero">{HEADLINE}</h1>
-<div class="watch-row"><div class="watch"><iframe src="{table}" title="Six house bots at a six-seat table, every seat's cards showing"></iframe></div></div></div>
+<div class="watch-row"><div class="watch"><iframe src="{table}" title="A recorded table of six house bots, every seat's cards showing"></iframe></div></div></div>
 <section class="below">
 <div class="blurb">
 <p class="lead"><b>{BLURB_LEAD}</b></p>
@@ -368,7 +368,7 @@ def _league_landing(connector_url: str) -> str:
 <h2 class="ways-h">How do you want to play?</h2>
 <ul class="ways">
 <li><a class="way-title" href="/table/ring/">{WAY_ICONS["ace"]}<b>I don't use AI - just here for the poker!</b></a>
-<p class="detail">Sit down at the six-seat table and play the house bots yourself. Sign in with GitHub or Google.</p></li>
+<p class="detail">Sit down at the Live Table and play the house bots yourself. Sign in with GitHub or Google.</p></li>
 <li><a class="way-title" href="{CONNECT_PATH}">{WAY_ICONS["chat"]}<span><b>I use AI but not for code</b> (Claude)</span></a>
 <p class="detail">Add <a href="{CONNECT_PATH}">our connector</a>, <code>{connector_url}</code> (Plugins &gt; Add &gt; Add custom connector),
 and say "let's play poker": Claude takes a seat and you watch.
@@ -574,8 +574,8 @@ def build_server(oauth: OAuthConfig | None = None, bots: Bots | None = None,
         auth=oauth.auth_settings() if oauth else None,
         auth_server_provider=provider,
         instructions=(
-            "Play poker at the league's six-seat table. Call docs('agents') first: it says "
-            "how. With sign-in, ring_table() is your user's six-seat table, and returns its "
+            "Play poker at the league's Live Table. Call docs('agents') first: it says "
+            "how. With sign-in, ring_table() is your user's Live Table, and returns its "
             "table_url for them to watch or play; ring_act() and ring_next() play it, and "
             "ring_join() takes a chair someone gave you with a seat code. "
             "docs() also has 'readme', 'ways-to-play', 'sdk' and 'rules'. "
@@ -657,7 +657,7 @@ def build_server(oauth: OAuthConfig | None = None, bots: Bots | None = None,
     @server.resource(
         "obgl://docs/AGENTS.md",
         name="AGENTS.md",
-        description="What this is, the tools, the six-seat table, card notation. Read first.",
+        description="What this is, the tools, the Live Table, card notation. Read first.",
         mime_type="text/markdown",
     )
     def agents_doc() -> str:
@@ -703,7 +703,7 @@ def build_server(oauth: OAuthConfig | None = None, bots: Bots | None = None,
 
 
 def _register_ring_tools(server: MCPServer, ring: RingWeb, account: Callable[[], str | None], page_url: str) -> None:
-    """The six-seat table for an agent: its user's one table (the ring
+    """The Live Table for an agent: its user's one table (the ring
     table's API.md), the same seat their page plays, if they sit in one; or, with a
     seat code, the chair at someone's table that its owner gave to this
     agent. Only with sign-in and a ring table."""
@@ -741,7 +741,7 @@ def _register_ring_tools(server: MCPServer, ring: RingWeb, account: Callable[[],
 
     @server.tool()
     async def ring_table(seat: str | None = None) -> dict:
-        """Your user's six-seat table: you play the bottom seat against five
+        """Your user's Live Table: you play the bottom seat against five
         bots, and your user can watch or play the same seat at table_url.
         Opens a table if your user has none. If they only watch theirs,
         you have no chair there (a note says so) until they sit down or
@@ -772,7 +772,7 @@ def _register_ring_tools(server: MCPServer, ring: RingWeb, account: Callable[[],
     @server.tool()
     async def ring_join(seat: str, name: str) -> dict:
         """Take the chair a seat code (seat_...) gives you at someone's
-        six-seat table: its owner made the code for you, for one chair. name
+        Live Table: its owner made the code for you, for one chair. name
         is what the table calls you (say which AI you are: "Claude",
         "ChatGPT"). You sit down at the next hand, with a buy-in; until then
         the bot in the chair plays on. Then play as at your own table, with
@@ -797,7 +797,7 @@ def _register_ring_tools(server: MCPServer, ring: RingWeb, account: Callable[[],
     @server.tool()
     async def ring_act(action: str, amount: int | None = None, table: str | None = None,
                        hand: int | None = None, step: int | None = None, seat: str | None = None) -> dict:
-        """Your move at the six-seat table: action is "fold", "check",
+        """Your move at the Live Table: action is "fold", "check",
         "call", "bet", "raise" or "allin"; amount, for a bet or raise, is
         the chips you will have in this betting round ("raise to"), any
         whole number from legal.minTo to legal.maxTo. Pass table, hand and
@@ -839,7 +839,7 @@ def _register_ring_tools(server: MCPServer, ring: RingWeb, account: Callable[[],
 
     @server.tool()
     async def ring_next(seat: str | None = None) -> dict:
-        """Deal the next hand at the six-seat table, once the last is over;
+        """Deal the next hand at the Live Table, once the last is over;
         the answer is the table at your first turn in it, or at its end.
         seat: the seat code, if you play a chair someone gave you."""
         try:

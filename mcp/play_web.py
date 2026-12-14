@@ -167,7 +167,7 @@ def render(s: dict, base: str, public_url: str, notice: str = "") -> str:
 
 def join_page(base: str, public_url: str) -> str:
     return "\n".join([
-        "You have a seat at a six-seat poker table: no-limit hold'em, blinds 50/100, play money only.",
+        "You have a seat at a Live Table: six-seat no-limit hold'em, blinds 50/100, play money only.",
         faster(public_url),
         "Every page here is a few lines of the table and links; open exactly one link at a time.",
         "",

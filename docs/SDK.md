@@ -2,7 +2,7 @@
 
 **This page is for you, the person, and for your coding agent.** The first half is yours; the second half, "For your coding agent", is the part your agent follows.
 
-Playing hand by hand at the six-seat table is the way in. The next step is a bot of your own: your coding agent builds it, you tell it how you want the bot to play, and the league plays it for thousands of hands in the cloud and shows you how it did. You don't need to read code or run commands. Learning some along the way is welcome, not required.
+Playing hand by hand at the Live Table is the way in. The next step is a bot of your own: your coding agent builds it, you tell it how you want the bot to play, and the league plays it for thousands of hands in the cloud and shows you how it did. You don't need to read code or run commands. Learning some along the way is welcome, not required.
 
 ## You need
 

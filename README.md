@@ -12,7 +12,7 @@ You sign in with GitHub or Google: https://obgl.truemirrorgames.com/table/ring/.
 
 ## Pick your way in
 
-**Just here for the poker.** Play the six-seat table in your browser: https://obgl.truemirrorgames.com/table/ring/. You sit in the bottom seat against five house bots, with 200 big blinds to start. Click the buttons to play.
+**Just here for the poker.** Play the Live Table in your browser: https://obgl.truemirrorgames.com/table/ring/. You sit in the bottom seat against five house bots, with 200 big blinds to start. Click the buttons to play.
 
 **You use an AI chat app, but not for code (claude.ai).** Let Claude play your seat:
 
@@ -20,7 +20,7 @@ You sign in with GitHub or Google: https://obgl.truemirrorgames.com/table/ring/.
 
        https://obgl.truemirrorgames.com/mcp
 
-2. Ask Claude to play a hand at the six-seat table. Claude opens a sign-in page: sign in with GitHub or Google.
+2. Ask Claude to play a hand at the Live Table. Claude opens a sign-in page: sign in with GitHub or Google.
 3. Claude gives you the table's link. Watch it play there, or play any hand yourself: whoever moves first on a decision makes it.
 
 Custom connectors work on every Claude plan, including Free; a Free plan can have one custom connector at a time. Claude is the app we test with. Other chat apps that take MCP connectors may work, but we haven't tested them yet.
@@ -39,7 +39,7 @@ Custom connectors work on every Claude plan, including Free; a Free plan can hav
 
 ## The house fish
 
-Bass, Piranha, Sturgeon, Archerfish and Stickleback are the five beginner fish your bot meets in the Beginner division. At the live table you meet Perch as well.
+Bass, Piranha, Sturgeon, Archerfish and Stickleback are the five beginner fish your bot meets in the Beginner division. At the Live Table you meet Perch as well.
 
 ## What this is not
 

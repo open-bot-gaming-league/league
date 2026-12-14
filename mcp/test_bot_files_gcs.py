@@ -145,6 +145,8 @@ def test_a_signed_url_is_signed_through_iam_as_the_service_account(monkeypatch):
     from google.cloud import storage
     from google.cloud.storage import _signing
 
+    # The client reads STORAGE_EMULATOR_HOST: with it set (a run beside the emulator) the URL names the emulator.
+    monkeypatch.delenv("STORAGE_EMULATOR_HOST", raising=False)
     signed = []
 
     def sign(string_to_sign, access_token, service_account_email, universe_domain="googleapis.com"):

@@ -368,7 +368,7 @@ class RingWeb:
                     cookie = None
                     continue
                 if e.status == 503 and e.busy:
-                    raise ApiError(503, "The six-seat tables are full right now; try again in a minute.") from None
+                    raise ApiError(503, "There is no room at the Live Table right now; try again in a minute.") from None
                 log.warning("table of %s: the ring table did not restore it: %s %s", account, e.status, e.message)
                 return _GONE
             now = ring_cookie(got.cookies) or cookie
@@ -444,11 +444,11 @@ class RingWeb:
                         handed = True
                     program = party is not None and party.kind == PROGRAM
                     if party is None or party.kind != BROWSER and not program:
-                        raise ApiError(403, "only the ring table page or a program token can do this")
+                        raise ApiError(403, "only the Live Table page or a program token can do this")
                     if name == "join":
                         raise ApiError(400, "join with the seat code your user gave you: Authorization: Bearer seat_...")
                     if program and name in ("chair", "reset", "touch"):
-                        raise ApiError(403, "only the ring table page says who holds a chair, resets the numbers "
+                        raise ApiError(403, "only the Live Table page says who holds a chair, resets the numbers "
                                             "or says someone is there")
                     body = await self.web.json_body(request) if method == "POST" else None
                     if program and name == "new" and not (body or {}).get("play"):

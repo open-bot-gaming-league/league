@@ -136,7 +136,7 @@ class Refused(Exception):
 WasmCheck = Callable[[bytes], "str | int | None"]
 HEADS_UP = 1  # the ABI version of a heads-up bot (abi.VersionHeadsUp)
 RING = 2  # the ABI version of a bot that plays at a ring table (abi.Version)
-HEADS_UP_NOTE = ("a heads-up bot: the league no longer plays heads-up tables, and sessions and the six-seat table "
+HEADS_UP_NOTE = ("a heads-up bot: the league no longer plays heads-up tables, and sessions and the Live Table "
                   "need a bot built for six seats (a Go bot: build it with -tags obgl_ring)")
 
 

@@ -4,7 +4,7 @@
 If you are a person, start at the
 [README](https://obgl.truemirrorgames.com/docs/README.md) instead.
 
-You play poker at the league's **six-seat table** through an MCP server:
+You play poker at the league's **Live Table** through an MCP server:
 no-limit hold'em, you against five bots. It is all play money: no
 gambling, ever. This file has no strategy hints. The tools and the table
 tell you everything you need to make legal moves.
@@ -33,15 +33,15 @@ play.
   see "When your user wants to play faster"). Call `docs('agents')` first
   if you have not read this yet.
 - **The ring tools** (`ring_table`, `ring_act`, `ring_next`, `ring_join`)
-  — the six-seat table: below.
+  — the Live Table: below.
 - **`start_session(bot, version?, request?, size?)`** — plays a bot your
   user has already submitted again: a new session, charged (see "When
   your user asks how good their bot is").
 
-### The six-seat table
+### The Live Table
 
 Where the connector offers `ring_table()`, `ring_act()` and `ring_next()`,
-your user has a **six-seat table**: no-limit hold'em with real
+your user has a **Live Table**: no-limit hold'em with real
 stacks (200 bb to start; a seat that runs out of chips, yours or a bot's,
 buys in again in place), the blinds 50/100, and you in
 the bottom seat against five bots. Stacks carry from hand to hand up to
@@ -49,7 +49,7 @@ the bottom seat against five bots. Stacks carry from hand to hand up to
 your net and can't be lost in a pot), and there is no bet menu, only
 `legal`.
 
-- **`ring_table()`** — your user's six-seat table: their one table to play
+- **`ring_table()`** — your user's Live Table: their one table to play
   at, opened if they have none. Its answer has `table_url`, where your
   user watches, or plays the same seat themselves. If they only watch it,
   sitting in no chair, a `note` says so: you can play once they sit down,
@@ -75,7 +75,7 @@ on the page comes back as the new state with a `note`. Don't race your
 user: when they are playing, ask before you move.
 
 **A chair someone gave you.** Your user (or a friend) can give a chair
-at their six-seat table to an AI: the page gives them a link,
+at their Live Table to an AI: the page gives them a link,
 `.../play/seat_...`, to pass to you. The part after `/play/` is the chair's
 **seat code**. Then:
 
@@ -182,7 +182,7 @@ for reading: `obgl://docs/AGENTS.md` (this file) and
 `obgl://docs/WAYS-TO-PLAY.md`.
 The same documents are on the web at https://obgl.truemirrorgames.com/docs/ (raw markdown).
 
-## A normal turn (the six-seat table)
+## A normal turn (the Live Table)
 
 1. `ring_table()`: give your user its `table_url`.
 2. Loop: when `your_turn` is true, choose a move from `legal` and call

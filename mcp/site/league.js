@@ -101,10 +101,10 @@
     if (!head) build();
     var nav = site ? site.nav : guest ? guest.nav || {} : {};
     var who = site && site.account ? site.account.name : "";
-    put("brand", '<a class="lg-brand" data-key="brand" aria-label="OBGL" href="' + (guest ? "/" : nav.sessions ? SESSIONS + "/" : "/table/bots/") + '">' +
+    put("brand", '<a class="lg-brand" data-key="brand" aria-label="OBGL" href="/">' +
       '<span class="lg-mark" aria-hidden="true"></span><span class="lg-name">OBGL</span></a>');
     put("nav", "<nav>" + (nav.sessions ? link("sessions", SESSIONS + "/", "Sessions") : "") +
-      (nav.ring ? link("ring", "/table/ring/", 'Six-seat<span class="lg-long"> table</span>') : "") +
+      (nav.ring ? link("ring", "/table/ring/", 'Live<span class="lg-long"> Table</span>') : "") +
       (site ? link("bots", "/table/bots/", "Your bots") : "") +  // signed in only
       link("docs", "/docs/", "Docs") + "</nav>");
     put("stats", list && list.recent ? stats(list.recent) : "");

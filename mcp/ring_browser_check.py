@@ -510,11 +510,11 @@ def main():
             # over those lines by their URL; nothing else may be logged.
             assert not unexpected(), unexpected()
 
-        @step("HEADER: the league's header heads the page: its nav (the six-seat table marked), who is signed in, Sign out; a redraw keeps the focus; a long name shrinks, Sign out stays in view")
+        @step("HEADER: the league's header heads the page: its nav (the Live Table marked), who is signed in, Sign out; a redraw keeps the focus; a long name shrinks, Sign out stays in view")
         def _():
             head = page.locator("header.league-header")
             wait(lambda: head.locator(".lg-who").count() == 1, 5, "no league header with who is signed in")
-            assert head.locator("nav a.lg-here").inner_text() == "Six-seat table", head.locator("nav").inner_text()
+            assert head.locator("nav a.lg-here").inner_text() == "Live Table", head.locator("nav").inner_text()
             assert head.locator(".lg-who").inner_text() == "alice" and page.locator("#league-signout").is_visible()
             got = page.evaluate("""() => { const h = document.querySelector('header.league-header').getBoundingClientRect(), t = document.getElementById('top').getBoundingClientRect();
   return { first: document.body.firstElementChild.matches('header.league-header'), above: h.bottom <= t.top + 0.5, brand: getComputedStyle(document.querySelector('#top .brand')).display }; }""")

@@ -3,6 +3,11 @@
 What changed on the site, release by release, newest first. Each entry is
 the day the change went live.
 
+## December 13, 2026: The Live Table
+
+- The six-seat table is now called the Live Table.
+- The OBGL mark in the header takes you to the home page.
+
 ## December 12, 2026: Sessions, divisions and a new home page
 
 - Sessions are six-seat no-limit hold'em, and the ranked heads-up tables have ended.

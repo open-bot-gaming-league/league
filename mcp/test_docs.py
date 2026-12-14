@@ -10,6 +10,7 @@ import re
 import sys
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -367,7 +368,7 @@ def test_the_leagues_landing_page_is_a_recorded_table_what_it_is_the_news_and_th
     assert page.index('class="lead"') < page.index("How do you want to play?") < page.index('<ul class="ways">') < page.index('<aside class="news"')
     news = re.findall(r'<li><a href="/news">([^<]+)</a><span class="date">([^<]+)</span></li>', page)
     assert news == [(t, d) for d, t in server_module.latest_news()] and len(news) == server_module.NEWS_ON_LANDING, news
-    assert news[0] == ("Sessions, divisions and a new home page", "December 12, 2026")
+    assert news[0] == ("The Live Table", "December 13, 2026")
     # The ways in: one card each, with its icon, no number; the recorded table's buttons go to the same pages.
     cards = re.findall(r'<li><a class="way-title" href="([^"]+)"><span class="way-icon way-([a-z]+)"', page)
     assert cards == [("/table/ring/", "ace"), ("/docs/connect", "chat"), ("/docs/sdk", "code")], cards
@@ -570,3 +571,45 @@ def test_the_token_comes_after_the_try_and_just_before_the_first_submit():
     assert "Before anything else" not in readme
     top = read(FILES["/docs/README.md"])
     assert "Sign in first" not in top and "with a coding agent, you sign in when your bot is ready to submit" in top
+
+
+def test_no_page_or_doc_a_person_or_their_agent_reads_calls_the_live_table_the_six_seat_table():
+    """The six-seat table at /table/ring/ is the Live Table wherever a
+    person or their agent reads its name: the docs, the landing and docs
+    pages, the table's own page, Your bots, the agent's rules and ring
+    tools, the plain-text seat pages. NEWS keeps its dated entries as
+    written, with a line for the rename. Sessions still play at several
+    six-seat tables (the plural), and code keeps its names."""
+    import inspect
+
+    import pages
+    import play_web
+
+    root = Path(__file__).resolve().parent.parent
+    texts = {str(p.relative_to(root)): p.read_text() for p in
+             [root / "README.md", *sorted(p for p in (root / "docs").glob("*.md") if p.name != "NEWS.md"), root / "mcp" / "bots" / "index.html",
+              root / "poker" / "arena" / "cmd" / "ringtable" / "static" / "index.html"]}
+    texts["landing"] = server_module.landing_html(True)
+    texts["docs index"] = server_module.docs_index_html(True)
+    texts["connect"] = pages.connect_html(server_module.CONNECTOR_URL, True)
+    texts["rules"] = server_module.RULES_TEXT
+    texts["doc summaries"] = " ".join(server_module.DOC_SUMMARIES.values())
+    texts["ring tools"] = inspect.getsource(server_module._register_ring_tools)
+    texts["seat page"] = play_web.join_page("/play/seat_x/", "https://example.org")
+    assert len(texts) > 12, sorted(texts)
+    said = {name: m.group(0) for name, text in texts.items()
+            for m in [re.search(r"six-(?:seat|max) table(?!s)", text, re.IGNORECASE)] if m}
+    assert not said, said
+    assert "Live Table" in texts["landing"] and "Live Table" in texts["docs/AGENTS.md"]
+    # NEWS keeps each release as it was written (left out above); the rename has its own line.
+    assert "- The six-seat table is now called the Live Table." in (root / "docs" / "NEWS.md").read_text()
+
+
+def test_the_headers_mark_goes_to_the_landing_page_and_its_table_link_says_live_table():
+    """league.js draws the header: its mark links to the landing page
+    (/), signed in or out, and the link to /table/ring/ reads Live Table
+    (the browser checks see it drawn: site_browser_check, ring_browser_check)."""
+    js = (Path(__file__).parent / "site" / "league.js").read_text()
+    brand = re.search(r'put\("brand", \'<a class="lg-brand"[^\n]*', js).group(0)
+    assert 'href="/">\'' in brand and "SESSIONS" not in brand and "/table/bots/" not in brand, brand
+    assert re.search(r'link\("ring", "/table/ring/", \'Live<span class="lg-long"> Table</span>\'\)', js), "the table link's text"
