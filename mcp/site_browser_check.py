@@ -14,6 +14,7 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.parse
 import urllib.request
 
@@ -266,6 +267,35 @@ def main():
         page.on("pageerror", lambda e: errors.append(str(e)))
         steps = []
 
+        # Every step routes through these, never page.route/unroute itself. A handler can still be running when its
+        # step unroutes it (a header's list fetch, sent as the step's last page loads); the next navigation then
+        # cancels its request and the fulfill fails, "Route is already handled!", in whatever step comes next.
+        # So unroute() returns only once no handler is running.
+        running = [0]
+        counted = {}
+
+        def route(pattern, fn):
+            def run(r):
+                running[0] += 1
+                try:
+                    fn(r)
+                finally:
+                    running[0] -= 1
+            counted[(pattern, fn)] = run
+            page.route(pattern, run)
+
+        def unroute(pattern, fn=None):
+            if fn is None:
+                page.unroute(pattern)
+                for k in [k for k in counted if k[0] == pattern]:
+                    del counted[k]
+            else:
+                page.unroute(pattern, counted.pop((pattern, fn)))
+            deadline = time.monotonic() + 10
+            while running[0]:
+                assert time.monotonic() < deadline, "a route handler still running 10 s after its unroute"
+                page.wait_for_timeout(10)
+
         def step(name):
             def add(fn):
                 steps.append((name, fn))
@@ -337,7 +367,7 @@ def main():
             assert page.locator("#token-error").inner_text() == "", page.locator("#token-error").inner_text()
             # Where submissions are kept, each version is a row (the list as the API gives it).
             listed = "**/table/api/bots"
-            page.route(listed, lambda route: route.fulfill(json={"open": "sub-2", "bots": [
+            route(listed, lambda route: route.fulfill(json={"open": "sub-2", "bots": [
                 {"name": "alpha", "version": 1, "created_at": 1765000000, "abi": 1, "division": "beginner"},
                 {"name": "alpha", "version": 2, "created_at": 1765100000, "abi": 2, "division": "league"},
                 {"name": "beta", "version": 1, "created_at": 1765200000, "division": "practice"}]}))
@@ -383,19 +413,19 @@ def main():
                         assert page.locator("#versions-list th.wide").first.is_hidden() and page.locator("#versions-list td.division").first.is_visible()
             finally:
                 page.set_viewport_size({"width": 1280, "height": 800})
-                page.unroute(listed)
+                unroute(listed)
             page.go_back()
 
         @step("ERROR: a plain-text 500 (a proxy's, or a server's that failed) is said in words with its status, not as a JSON parse error")
         def _():
             listed = "**/table/sessions/api/list"
-            page.route(listed, lambda route: route.fulfill(status=500, content_type="text/plain", body="Internal Server Error"))
+            route(listed, lambda route: route.fulfill(status=500, content_type="text/plain", body="Internal Server Error"))
             try:
                 page.goto(base + "/table/sessions/")
                 page.wait_for_selector("p.error", timeout=10000)
                 said = page.text_content("p.error")
             finally:
-                page.unroute(listed)
+                unroute(listed)
             assert "HTTP 500" in said and "Try again" in said and "JSON" not in said and "token" not in said, said
 
         @step("ONE: one session's page has the same header")
@@ -437,7 +467,7 @@ def main():
                     s.update(state="failed", result=None, progress=0)
                 route.fulfill(json=body)
 
-            page.route(one, waves)
+            route(one, waves)
             try:
                 for given_up in (False, True):
                     page.goto(base + "/table/sessions/alices")
@@ -450,7 +480,7 @@ def main():
                     status = page.locator("#content #status").inner_text()
                     assert ("Given up" in status) == given_up and ("Stopped by" in status) != given_up, status
             finally:
-                page.unroute(one, waves)
+                unroute(one, waves)
 
         @step("DEFENSE: a defending coach's row is marked Defense with its versions vs the challenger; its page is titled from its seat, with a seat picker that asks the boards for that seat")
         def _():
@@ -475,9 +505,9 @@ def main():
                 asked.append(route.request.url)
                 route.fulfill(response=route.fetch(url=route.request.url.split("?")[0]))
 
-            page.route(lst, as_list)
-            page.route(one, as_one)
-            page.route(stats, as_stats)
+            route(lst, as_list)
+            route(one, as_one)
+            route(stats, as_stats)
             try:
                 page.goto(base + "/table/sessions/")
                 page.wait_for_selector("#content tr.row", timeout=10000)
@@ -501,9 +531,9 @@ def main():
                 got = tables.locator("tbody tr").first.locator("td").nth(2).inner_text()
                 assert got.replace("\u2212", "-").lstrip("+") == f"{want:.1f}", (got, want)
             finally:
-                page.unroute(lst, as_list)
-                page.unroute(one, as_one)
-                page.unroute(stats, as_stats)
+                unroute(lst, as_list)
+                unroute(one, as_one)
+                unroute(stats, as_stats)
 
         @step("STOPWORDS: a session played in waves says what its scheduler stopped it for, in words, and names only its tables' other reasons")
         def _():
@@ -515,13 +545,13 @@ def main():
                 body["session"]["result"]["stops"] = {"stopped": 2, "outgrowth": 1}
                 route.fulfill(json=body)
 
-            page.route(one, waves)
+            route(one, waves)
             try:
                 page.goto(base + "/table/sessions/alices")
                 page.wait_for_selector("#content #status")
                 status = page.locator("#content #status").inner_text()
             finally:
-                page.unroute(one, waves)
+                unroute(one, waves)
             assert status.startswith("Stopped by its target (its size in hands") and "a bot outgrowing its memory \u00D7 1" in status, status
             assert status.count("\u00D7") == 1, status  # the tables' stopped (the session's own stop) is not named again
 
@@ -532,7 +562,7 @@ def main():
                 body["session"]["tables"][0].pop("stop_reason", None)
                 route.fulfill(json=body)
 
-            page.route(one, lost_and_given_up)
+            route(one, lost_and_given_up)
             try:
                 page.goto(base + "/table/sessions/alices")
                 page.wait_for_selector("table.board tr.you")
@@ -540,7 +570,7 @@ def main():
                 cells = page.evaluate("""() => [...document.querySelectorAll('.panel')].find(p => (p.querySelector('h2') || {}).textContent === 'Tables')
                   .querySelector('tbody tr').lastElementChild.textContent""")
             finally:
-                page.unroute(one, lost_and_given_up)
+                unroute(one, lost_and_given_up)
             assert "nothing recorded" in status and " by  \u00D7" not in status and "nothing recorded" in cells, (status, cells)
 
             def failed_start(route):
@@ -549,13 +579,13 @@ def main():
                 body["session"]["compute"]["stop"] = "start_failed"
                 route.fulfill(json=body)
 
-            page.route(one, failed_start)
+            route(one, failed_start)
             try:
                 page.goto(base + "/table/sessions/alices")
                 page.get_by_text("Given up", exact=True).wait_for()
                 status = page.locator("#content #status").inner_text()
             finally:
-                page.unroute(one, failed_start)
+                unroute(one, failed_start)
             assert "Stopped by no table starting" in status, status
 
         @step("LATE RESULT: a given-up fixed session keeps its final layout and picks up a late result")
@@ -605,7 +635,7 @@ def main():
                 body["row"].update(tables=3, hz=127, compute={k: compute[k] for k in ("jobs", "waves", "runtime", "total", "total_bound")})
                 route.fulfill(json=body)
 
-            page.route(one, waves)
+            route(one, waves)
             try:
                 page.goto(base + "/table/sessions/alices")
                 page.wait_for_selector("#compute svg")
@@ -634,7 +664,7 @@ def main():
                     page.screenshot(path=os.path.join(shots, "session-summary-390.png"), full_page=True)
                 page.set_viewport_size({"width": 1280, "height": 800})
             finally:
-                page.unroute(one, waves)
+                unroute(one, waves)
 
         @step("LOST: a table whose end never came plays to the latest its record showed, says its end was not recorded, and with the last wave's end unknown the total is the least it was")
         def _():
@@ -648,7 +678,7 @@ def main():
                 body["row"].update(compute={k: compute[k] for k in ("jobs", "waves", "runtime", "total", "total_bound")})
                 route.fulfill(json=body)
 
-            page.route(one, lost)
+            route(one, lost)
             try:
                 page.goto(base + "/table/sessions/alices")
                 page.wait_for_selector("#compute svg")
@@ -659,7 +689,7 @@ def main():
           play: [...svg.querySelectorAll('rect')].filter(r => r.getAttribute('fill') === 'var(--copper)').length}; }""")
                 assert got["play"] == 3 and "1,758 hands \u00B7 end not recorded" in got["texts"], got
             finally:
-                page.unroute(one, lost)
+                unroute(one, lost)
 
         @step("LISTROW: a row's \u25B8 opens its two lines with the bots it played against, without leaving the list; again closes them")
         def _():
@@ -696,8 +726,8 @@ def main():
                     s["hands"] += polls[0]
                 route.fulfill(json=body)
 
-            page.route(one, waves)
-            page.route(listed, more)
+            route(one, waves)
+            route(listed, more)
             page.set_viewport_size({"width": 390, "height": 800})
             try:
                 for url, ready in ((base + "/table/sessions/alices", "table.board tr.you"), (base + "/table/sessions/", "tr.row")):
@@ -724,8 +754,8 @@ def main():
                     if shots:
                         page.screenshot(path=os.path.join(shots, ("session" if "alices" in url else "sessions-open") + "-page-390.png"), full_page=True)
             finally:
-                page.unroute(one, waves)
-                page.unroute(listed, more)
+                unroute(one, waves)
+                unroute(listed, more)
                 page.set_viewport_size({"width": 1280, "height": 800})
 
         @step("LOADMORE: the list comes 25 rows at a time; Load more adds the next page below without moving the page or the focus, and a session started meanwhile is added at the top without dropping a row")
@@ -745,7 +775,7 @@ def main():
                     body.pop("recent", None)
                 route.fulfill(json=body)
 
-            page.route(listed, pages)
+            route(listed, pages)
             try:
                 page.goto(base + "/table/sessions/")
                 page.wait_for_selector("button.more")
@@ -773,7 +803,7 @@ def main():
                     page.screenshot(path=os.path.join(shots, "sessions-more-390.png"))
                 page.set_viewport_size({"width": 1280, "height": 800})
             finally:
-                page.unroute(listed, pages)
+                unroute(listed, pages)
 
         @step("LATEST: the header's 7-day bb/100 and latest session are the list's recent (the server's), not its rows'")
         def _():
@@ -800,7 +830,7 @@ def main():
                 body = route.fetch().json()
                 change(body)
                 route.fulfill(json=body)
-            page.route(stats, edit)
+            route(stats, edit)
             try:
                 page.goto(base + "/table/sessions/alices")
                 page.wait_for_selector("table.board", timeout=10000)
@@ -814,7 +844,7 @@ def main():
           made: panels.some(p => (p.querySelector('h2') || {}).textContent === 'Your results by hand')};
 }""")
             finally:
-                page.unroute(stats)
+                unroute(stats)
 
         @step("OLDBOARDS: boards filed before you, endings, results by hand and together_net read as before: no rate column, note, You row, endings or by-hand panel")
         def _():
@@ -840,7 +870,7 @@ def main():
                     seen.setdefault("order", body["chips"].get("order"))
                     change(body["chips"])
                     route.fulfill(json=body)
-                page.route(stats, edit)
+                route(stats, edit)
                 try:
                     page.goto(base + "/table/sessions/alices")
                     page.wait_for_selector("svg.chart", timeout=10000)
@@ -850,7 +880,7 @@ def main():
   return {axis: texts[texts.length - 1], note: panel.querySelector('p.note').textContent};
 }""")
                 finally:
-                    page.unroute(stats)
+                    unroute(stats)
 
             def legacy(chips):  # saved before boards said an order: two tables of two hands, the total at hand k
                 chips.pop("order", None)
@@ -894,7 +924,7 @@ def main():
             def with_credits(route):
                 body = route.fetch().json()
                 route.fulfill(json={**body, "credits": 1900})
-            page.route("**/table/site/api/header", with_credits)
+            route("**/table/site/api/header", with_credits)
             page.reload()
             page.wait_for_selector("#league-credits", timeout=10000)
             got = page.evaluate("() => [document.querySelector('#league-credits').innerText, document.querySelector('.lg-credits .lg-k').innerText]")
@@ -983,7 +1013,7 @@ def main():
 
         @step("FEEDBACKPAGE: signed out, the feedback page opens its box, which names the page it came from; Close goes back there")
         def _():
-            page.unroute("**/table/site/api/header")  # CREDITS' answer, which would make a signed-out header signed in
+            unroute("**/table/site/api/header")  # CREDITS' answer, which would make a signed-out header signed in
             page.goto(base + "/docs/")
             page.goto(base + "/table/feedback/?from=/docs/")  # as the sign-in page's link opens it, from the page before
             page.wait_for_selector("#league-feedback:not([hidden])", timeout=5000)
@@ -1094,7 +1124,7 @@ def main():
                 assert body.count("  snapAll() {\n") == 1, "cardmotion.js has no snapAll to count"
                 route.fulfill(body=body.replace("  snapAll() {\n", "  snapAll() { window.__snaps = (window.__snaps || 0) + 1;\n"),
                               headers={"Content-Type": "text/javascript"})
-            page.route("**/table/replay/cardmotion.js*", counted)
+            route("**/table/replay/cardmotion.js*", counted)
             try:
                 page.set_viewport_size({"width": 1100, "height": 520})
                 page.goto(base + "/")
@@ -1109,7 +1139,7 @@ def main():
                 assert after[1] != before[1], ("the table did not play on", before, after)
                 assert after[0] == before[0], ("cards and chips snapped home in play", before, after)
             finally:
-                page.unroute("**/table/replay/cardmotion.js*")
+                unroute("**/table/replay/cardmotion.js*")
                 page.set_viewport_size({"width": 1280, "height": 800})
 
         @step("REPLAYSAFE: the replay page plays only the site's own recordings, fetched without following a redirect, "
@@ -1130,7 +1160,7 @@ def main():
             routes = {at("/table/site/fish-table.json"): lambda r: r.fulfill(json=rec),
                       at("/table/site/moved.json"): lambda r: r.fulfill(status=302, headers={"Location": "/table/site/fish-table.json"})}
             for pattern, fn in routes.items():
-                page.route(pattern, fn)
+                route(pattern, fn)
             try:
                 page.goto(base + "/table/replay/?replay=/table/site/fish-table.json")
                 try:
@@ -1152,7 +1182,7 @@ def main():
                 assert all(got["refused"]), got  # the last: a redirect, even to a recording of this site
             finally:
                 for pattern in routes:
-                    page.unroute(pattern)
+                    unroute(pattern)
 
         @step("WRAP: the replay page plays past a recording's last hand and on from its first again")
         def _():
@@ -1160,7 +1190,7 @@ def main():
             rec["states"] = rec["states"][:3]  # the table before its deal, hand 1, hand 2
             assert [s["hand"] for s in rec["states"]] == [0, 1, 2], [s["hand"] for s in rec["states"]]
             fish = lambda url: urllib.parse.urlsplit(url).path == "/table/site/fish-table.json"
-            page.route(fish, lambda r: r.fulfill(json=rec))
+            route(fish, lambda r: r.fulfill(json=rec))
             try:
                 page.goto(base + "/table/replay/?replay=/table/site/fish-table.json")
                 for hand in ("2", "1", "2"):  # the last hand, the first again, and on
@@ -1170,7 +1200,7 @@ def main():
                         raise AssertionError(f"waiting for hand {hand}: " + page.locator("#hand-label").inner_text()
                                              + " | " + "; ".join(errors[-3:])) from e
             finally:
-                page.unroute(fish)
+                unroute(fish)
 
         @step("PUBLIC: signed out, every public page has the league's header first (nav, Feedback, Sign in) on the dark shell, and fits a phone")
         def _():
