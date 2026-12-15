@@ -76,7 +76,7 @@ from starlette.responses import FileResponse, HTMLResponse, JSONResponse, Respon
 
 from oauth import OAuthConfig, register_login_routes  # noqa: E402
 from oauth.idp import DevIdP  # noqa: E402
-from doc_address import LEAGUE, served  # noqa: E402
+from doc_address import GITHUB, LEAGUE, SERVED, served  # noqa: E402
 from markdown_lite import render_markdown  # noqa: E402
 from pages import CONNECT_PATH, CONNECT_STEPS, LEGAL_PAGES, SMALL_STYLE, connect_html, legal_links, render  # noqa: E402
 from table_client import TableClient, id_token_auth  # noqa: E402
@@ -116,6 +116,9 @@ DOC_FILES = {
     "coding-agent": ("CODING-AGENT.md", os.path.join(DOCS_DIR, "CODING-AGENT.md")),
 }
 DOC_NAMES = [*DOC_FILES, "rules"]
+# Each document's path in the repository: where its relative links start from (doc_address.linked).
+DOC_SOURCES = {name: os.path.relpath(path, _REPO_DIR).replace(os.sep, "/") for name, (_f, path) in DOC_FILES.items()}
+assert {DOC_SOURCES[n]: DOC_FILES[n][0] for n in DOC_FILES} == SERVED, "doc_address.SERVED lists the documents served"
 
 RULES_TEXT = """The game: no-limit hold'em at six seats, the game of the league's
 sessions and of the Live Table. A bot of your user's plays it with the
@@ -172,7 +175,7 @@ MCP_PATH = "/mcp"
 # off: stdio, the local stack). With OAuth on the page names this server's
 # own /mcp, so staging never points people at prod.
 CONNECTOR_URL = LEAGUE + MCP_PATH
-GITHUB_URL = "https://github.com/open-bot-gaming-league/league"
+GITHUB_URL = GITHUB
 
 # What each document is for: the docs index and /llms.txt say it beside
 # its link (the legal ones are listed apart, under pages.LEGAL_PAGES).
@@ -219,7 +222,7 @@ def doc_page_html(name: str, base: str, oauth: bool) -> str:
     """A doc a person reads, as a page: first, the address to give their AI (this server's: base), then the doc."""
     path, who = DOC_PAGES[name]
     filename = DOC_FILES[name][0]
-    title, body = render_markdown(served(read_doc(name), base), lambda url: page_href(url, base))
+    title, body = render_markdown(served_doc(name, base), lambda url: page_href(url, base))
     lead = (f'<p class="ai-first"><b>The easy way: point {who} at this page.</b> Give it '
             f"<code>{html.escape(base)}/docs/{filename}</code> and ask it to help you start; it can read the rest of "
             f'the league\'s docs from there (<code>{html.escape(base)}/docs/</code>).</p>')
@@ -248,16 +251,14 @@ def llms_txt(base: str) -> str:
     return "\n".join(lines) + "\n"
 
 
-def llms_full_txt(base: str) -> str:
+def llms_full_txt(base: str, here: str = "") -> str:
     """/llms-full.txt: every document in /llms.txt, whole, in its order,
-    each under a line naming where it is served. Read from the files on
-    each call, as /docs/<file> is: what is served is what is in the image."""
+    each under a line naming where it is served, as a server at here
+    serves it (served_doc). Read from the files on each call, as
+    /docs/<file> is: what is served is what is in the image."""
     parts = [f"# Open Bot Gaming League: all the documents\n\n> {LLMS_SUMMARY}\n"]
     for name in [*DOC_SUMMARIES, *(n for n, _p, _l in LEGAL_PAGES)]:
-        filename, path = DOC_FILES[name]
-        with open(path, encoding="utf-8") as f:
-            text = f.read()
-        parts.append(f"---\n\nSource: {base}/docs/{filename}\n\n{text.rstrip()}\n")
+        parts.append(f"---\n\nSource: {base}/docs/{DOC_FILES[name][0]}\n\n{served_doc(name, here).rstrip()}\n")
     return "\n".join(parts)
 
 
@@ -420,6 +421,13 @@ def read_doc(name: str) -> str:
         return f.read()
 
 
+def served_doc(name: str, here: str) -> str:
+    """A document by docs() name as a server at here serves it: the
+    league's address named as here, and its links to other files in the
+    repository sent to here's copy or to GitHub (doc_address.served)."""
+    return served(read_doc(name), here, DOC_SOURCES.get(name, ""))
+
+
 def _register_docs_routes(server: MCPServer, oauth: OAuthConfig | None) -> None:
     """The docs as plain web pages next to /mcp (HTTP transport only in
     practice, harmless under stdio). Files are read on every request, so
@@ -463,15 +471,13 @@ def _register_docs_routes(server: MCPServer, oauth: OAuthConfig | None) -> None:
         """This server's address: its public URL; else the one asked for. What the docs it serves name."""
         return base or f"{request.url.scheme}://{request.url.netloc}"
 
-    def _file_route(filename: str, path: str) -> None:
+    def _file_route(name: str, filename: str) -> None:
         @server.custom_route(f"/docs/{filename}", methods=["GET"])
         async def serve(request: Request) -> Response:
-            with open(path, encoding="utf-8") as f:
-                body = served(f.read(), here(request))
-            return Response(body, media_type="text/markdown; charset=utf-8")
+            return Response(served_doc(name, here(request)), media_type="text/markdown; charset=utf-8")
 
-    for filename, path in DOC_FILES.values():
-        _file_route(filename, path)
+    for name, (filename, _path) in DOC_FILES.items():
+        _file_route(name, filename)
 
     @server.custom_route("/llms.txt", methods=["GET"])
     async def llms(request: Request) -> Response:  # noqa: ARG001
@@ -479,12 +485,12 @@ def _register_docs_routes(server: MCPServer, oauth: OAuthConfig | None) -> None:
 
     @server.custom_route("/llms-full.txt", methods=["GET"])
     async def llms_full(request: Request) -> Response:
-        return Response(served(llms_full_txt(base), here(request)), media_type="text/plain; charset=utf-8")
+        return Response(llms_full_txt(base, here(request)), media_type="text/plain; charset=utf-8")
 
     def _legal_route(name: str, url_path: str) -> None:
         @server.custom_route(url_path, methods=["GET"])
         async def serve(request: Request) -> Response:
-            title, body = render_markdown(served(read_doc(name), here(request)))
+            title, body = render_markdown(served_doc(name, here(request)))
             footer = f'<p class="small"><a href="/">Home</a> &middot; {legal_links(exclude=name)}</p>'
             return HTMLResponse(render(title, f"{body}\n{footer}", SMALL_STYLE, here=_shell(oauth is not None, "legal")))
 
@@ -503,7 +509,7 @@ def _register_docs_routes(server: MCPServer, oauth: OAuthConfig | None) -> None:
 
     @server.custom_route(NEWS_PATH, methods=["GET"])
     async def news(request: Request) -> Response:
-        title, body = render_markdown(served(read_doc("news"), here(request)))
+        title, body = render_markdown(served_doc("news", here(request)))
         footer = (f'<p class="small"><a href="/">Home</a> &middot; <a href="/docs/{DOC_FILES["news"][0]}">markdown</a>'
                   f' &middot; {legal_links()}</p>')
         return HTMLResponse(render(title, f"{body}\n{footer}", SMALL_STYLE, here=_shell(oauth is not None, "news")))
@@ -663,7 +669,7 @@ def build_server(oauth: OAuthConfig | None = None, bots: Bots | None = None,
         mime_type="text/markdown",
     )
     def agents_doc() -> str:
-        return served(read_doc("agents"), public)
+        return served_doc("agents", public)
 
     @server.resource(
         "obgl://docs/WAYS-TO-PLAY.md",
@@ -672,7 +678,7 @@ def build_server(oauth: OAuthConfig | None = None, bots: Bots | None = None,
         mime_type="text/markdown",
     )
     def ways_to_play_doc() -> str:
-        return served(read_doc("ways-to-play"), public)
+        return served_doc("ways-to-play", public)
 
     @server.tool()
     def docs(name: str) -> str:
@@ -684,7 +690,7 @@ def build_server(oauth: OAuthConfig | None = None, bots: Bots | None = None,
         'privacy', 'terms', or 'rules' (the game: blinds, stacks, betting,
         what `legal` holds, cards)."""
         try:
-            return served(read_doc(name), public)
+            return served_doc(name, public)
         except ValueError as e:
             raise ToolError(str(e)) from e
 

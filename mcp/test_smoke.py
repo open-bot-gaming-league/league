@@ -83,23 +83,25 @@ def test_the_docs_check_expects_exactly_the_doc_as_served_at_its_origin():
     """smoke.py's docs check expects one form: the repo's AGENTS.md naming
     the server's public docs origin (doc_address.served). At a staging or
     local origin the unrewritten, league-linked file fails; at the
-    league's own origin the file is the one expected."""
+    league's own origin its addresses are left as they are."""
     import importlib.util
     from doc_address import LEAGUE, served
     spec = importlib.util.spec_from_file_location("smoke", SMOKE)
     smoke = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(smoke)
-    want = open(os.path.join(REPO, "docs", "AGENTS.md"), "rb").read()
+    S = "docs/AGENTS.md"  # where it is in the repository: its relative links start there
+    want = open(os.path.join(REPO, S), "rb").read()
     assert LEAGUE.encode() in want  # else this test checks nothing
     here = "http://127.0.0.1:9792"
-    assert smoke.doc_as_served(REPO, want, here) == served(want.decode(), here).encode()
-    assert smoke.doc_as_served(REPO, want, here + "/") == served(want.decode(), here).encode()
-    assert smoke.doc_as_served(REPO, want, here) != want  # a server that forgot to rewrite fails
-    assert smoke.doc_as_served(REPO, want, LEAGUE) == want
+    assert smoke.doc_as_served(REPO, want, here, S) == served(want.decode(), here, S).encode()
+    assert smoke.doc_as_served(REPO, want, here + "/", S) == served(want.decode(), here, S).encode()
+    assert smoke.doc_as_served(REPO, want, here, S) != want  # a server that forgot to rewrite fails
+    assert smoke.doc_as_served(REPO, want, LEAGUE, S) == served(want.decode(), LEAGUE, S).encode()
+    assert LEAGUE.encode() in smoke.doc_as_served(REPO, want, LEAGUE, S)  # the league's own origin: not renamed
     # A tagged revision (--url its tag URL, --docs-origin the public URL):
     # the doc naming the public URL is expected; the raw league doc and one
     # naming the tag's host are not.
     tag, public = "https://cand---obgl-staging.a.run.app", "https://obgl-staging.example"
-    expected = smoke.doc_as_served(REPO, want, public)
-    assert expected == served(want.decode(), public).encode()
-    assert expected not in (want, served(want.decode(), tag).encode())
+    expected = smoke.doc_as_served(REPO, want, public, S)
+    assert expected == served(want.decode(), public, S).encode()
+    assert expected not in (want, served(want.decode(), tag, S).encode())

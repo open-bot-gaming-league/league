@@ -286,15 +286,16 @@ def account(base, idp, issuer=None):
     assert status == 401, f"a revoked program token still answers {status}"
     return True, f"api/info names {info['league']['account']['name']!r}; heads-up api/state {gone_status}; program token {made['id']} named the same account, then revoked: 401"
 
-def doc_as_served(repo, want, origin):
+def doc_as_served(repo, want, origin, source):
     """The bytes a server whose public docs origin is `origin` serves for
-    the repo document `want`: the league's address in it named as that
-    origin (mcp/doc_address.py served(), the server's own rule; the
-    league's own origin leaves it as it is). One expected form, nothing
-    else accepted."""
+    the repo document `want`, at `source` in the repository: the league's
+    address in it named as that origin, and its links to other files in
+    the repository sent where the server sends them (mcp/doc_address.py
+    served(), the server's own rule). One expected form, nothing else
+    accepted."""
     sys.path.insert(0, os.path.join(repo, "mcp"))
     from doc_address import served
-    return served(want.decode("utf-8"), origin.rstrip("/")).encode("utf-8")
+    return served(want.decode("utf-8"), origin.rstrip("/"), source).encode("utf-8")
 
 
 def main():
@@ -375,7 +376,7 @@ def main():
         check("docs", None, "GET /docs/AGENTS.md")
     else:
         want = open(os.path.join(a.repo, "docs", "AGENTS.md"), "rb").read()
-        same = body == doc_as_served(a.repo, want, a.docs_origin or base)
+        same = body == doc_as_served(a.repo, want, a.docs_origin or base, "docs/AGENTS.md")
         check("docs", status == 200 and same,
               f"GET /docs/AGENTS.md -> {status} {hdrs.get('content-type')}, {len(body)} bytes, "
               f"{'identical to' if same else 'DIFFERENT from'} {a.repo}/docs/AGENTS.md ({len(want)} bytes) as served")

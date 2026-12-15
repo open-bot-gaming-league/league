@@ -63,9 +63,9 @@ def _get(url):
 
 
 def _served(path, base):
-    """A document's file as this server at base serves it (server.served)."""
-    with open(FILES[path], encoding="utf-8") as f:
-        return server_module.served(f.read(), base)
+    """A document's file as this server at base serves it (server.served_doc)."""
+    name = next(n for n, (filename, _p) in server_module.DOC_FILES.items() if path == "/docs/" + filename)
+    return server_module.served_doc(name, base)
 
 
 @pytest.mark.parametrize("path", sorted(FILES))
@@ -83,6 +83,67 @@ def test_served_replaces_only_the_league_s_address():
     assert server_module.served(text, "https://staging.example") == (
         "See https://staging.example/table/bots/ (the league itself is obgl.truemirrorgames.com).")
     assert server_module.served(text, server_module.LEAGUE) == text and server_module.served(text, "") == text
+
+
+def test_a_link_to_a_file_in_the_repository_goes_to_the_servers_copy_or_github():
+    """Documents link each other relative to where they are in the
+    repository, as GitHub reads them. Served, a link goes to this server's
+    copy of a served document (or its docs index), to the file on GitHub
+    otherwise, and to GitHub for everything when the address is unknown."""
+    from doc_address import GITHUB, linked
+    here = "https://staging.example"
+    assert linked("docs/SDK.md", "README.md", here) == here + "/docs/SDK.md"
+    assert linked("SDK.md#the-token", "docs/AGENTS.md", here) == here + "/docs/SDK.md#the-token"
+    assert linked("../README.md", "docs/AGENTS.md", here) == here + "/docs/README.md"
+    assert linked("docs/", "README.md", here) == here + "/docs/"
+    assert linked("LICENSING.md", "README.md", here) == GITHUB + "/blob/main/LICENSING.md"
+    assert linked("../LICENSING.md", "docs/SDK.md", here) == GITHUB + "/blob/main/LICENSING.md"
+    assert linked("poker/engine/sdk/", "README.md", here) == GITHUB + "/tree/main/poker/engine/sdk/"
+    assert linked("docs/SDK.md", "README.md", "") == GITHUB + "/blob/main/docs/SDK.md"
+    for kept in ("https://example.org/x", "mailto:a@b.example", "/docs/sdk", "#top", "../../outside.md"):
+        assert linked(kept, "docs/SDK.md", here) == kept
+    text = "See [SDK.md](docs/SDK.md) and [the code](https://example.org/x)."
+    assert server_module.served(text, here, "README.md") == (
+        "See [SDK.md](https://staging.example/docs/SDK.md) and [the code](https://example.org/x).")
+    assert server_module.served(text, here) == text  # no source: the text's own links
+
+
+def test_every_relative_link_in_a_served_doc_reaches_a_page_that_exists(base):
+    """Each link a served document makes to another file in the repository
+    (written relative, as GitHub reads it) answers on this server, as the
+    raw markdown names it and as the doc page links it; a link sent to
+    GitHub names a file this repository has. Some document must have one."""
+    from doc_address import GITHUB, _LINK, linked
+    seen = 0
+    for name, source in server_module.DOC_SOURCES.items():
+        with open(os.path.join(REPO, source), encoding="utf-8") as f:
+            targets = [t for t in _LINK.findall(f.read()) if not re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:|[/#]", t)]
+        for target in targets:
+            seen += 1
+            url = linked(target, source, base).partition("#")[0]
+            if url.startswith(GITHUB + "/"):
+                path = url.split("/main/", 1)[1]
+                assert os.path.exists(os.path.join(REPO, path)), (source, target, url)
+                continue
+            assert url.startswith(base + "/"), (source, target, url)
+            assert _get(url)[0] == 200, (source, target, url)
+            page = server_module.page_href(url, base)
+            assert _get(base + page if page.startswith("/") else page)[0] == 200, (source, target, page)
+            assert url in _served("/docs/" + server_module.DOC_FILES[name][0], base), (source, target)
+    assert seen, "no document links another by a relative path"
+
+
+# The docs a person or their agent is sent to, by their path in the repository: none
+# links the league's address (it isn't open yet); an address it names is code, not a link.
+USER_DOCS = ["README.md"]
+
+
+def test_the_user_docs_link_nothing_at_the_leagues_address():
+    for source in USER_DOCS:
+        with open(os.path.join(REPO, source), encoding="utf-8") as f:
+            text = f.read()
+        prose = re.sub(r"`[^`\n]*`", "", re.sub(r"(?ms)^```.*?^```", "", re.sub(r"(?m)^(    |\t).*$", "", text)))
+        assert server_module.LEAGUE not in prose, (source, prose[prose.find(server_module.LEAGUE) - 80:][:200])
 
 
 def test_docs_index_links_each_doc(base):
@@ -168,7 +229,7 @@ async def test_the_docs_an_agent_reads_name_this_server():
     srv = server_module.build_server(oauth=cfg)
     for name in ("sdk", "readme", "coding-agent"):
         text = (await srv.call_tool("docs", {"name": name})).content[0].text
-        assert text == server_module.served(server_module.read_doc(name), "https://staging.example"), name
+        assert text == server_module.served_doc(name, "https://staging.example"), name
         assert server_module.LEAGUE not in text and "https://staging.example/" in text, name
     # SDK.md, from staging, tells the agent to point the SDK there; the SDK's own default is still the league.
     sdk = (await srv.call_tool("docs", {"name": "sdk"})).content[0].text
@@ -186,8 +247,12 @@ async def test_docs_tool_returns_file_text(base, name):
     async with Client(f"{base}/mcp") as client:
         result = await client.call_tool("docs", {"name": name})
     assert not result.is_error, result.content
+    # No public URL here: the file's text, its links to other files in the repository sent to GitHub.
+    from doc_address import _LINK
     with open(TOOL_NAMES[name], encoding="utf-8") as f:
-        assert result.content[0].text == f.read()
+        text = f.read()
+    assert result.content[0].text == server_module.served_doc(name, "")
+    assert _LINK.sub("](x)", result.content[0].text) == _LINK.sub("](x)", text)
 
 
 @pytest.mark.asyncio
