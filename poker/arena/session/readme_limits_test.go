@@ -36,12 +36,20 @@ func TestTheSDKReadmeStatesTheSeatLimits(t *testing.T) {
 		}
 		return fmt.Sprintf("%d million", n/1_000_000)
 	}
+	commas := func(n uint64) string {
+		s := fmt.Sprint(n)
+		for i := len(s) - 3; i > 0; i -= 3 {
+			s = s[:i] + "," + s[i:]
+		}
+		return s
+	}
 	for _, want := range []string{
 		"2 GiB of memory",
 		fmt.Sprintf("gets %s fuel for each decision, banked", words(l.FuelPerDecision)),
 		fmt.Sprintf("may spend up to %s, which is also the bank at the start", words(l.DecisionFuel)),
 		fmt.Sprintf("has %d seconds of wall clock", l.DecisionTimeout/time.Second),
 		fmt.Sprintf("has %s fuel and %d seconds", words(l.StartFuel), l.StartTimeout/time.Second),
+		fmt.Sprintf("each WASI call (a file read, a directory listing) costs %s fuel, plus %d fuel for each byte it is charged for", commas(l.CallFuel), l.ByteFuel),
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the SDK README does not say %q", want)

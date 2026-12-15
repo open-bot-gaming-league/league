@@ -191,7 +191,14 @@ carries over to later ones with no cap, and any one decision may spend
 up to 1 billion, which is also the bank at the start. A decision also
 has 5 seconds of wall clock. Loading the bot (instantiating it and
 running its start function, data reads included) has 120 billion fuel
-and 30 seconds. A bot that goes past any of these is stopped with a
+and 30 seconds. Data reads spend the same fuel: each WASI call (a file
+read, a directory listing) costs 1,000 fuel, plus 1 fuel for each byte
+it is charged for. A file read is charged for the bytes it reads (at
+most what is left in the file); a directory listing for the buffer
+you pass (up to 16 MiB), even when fewer entries, or none, come back; a write to
+standard output or error, or random_get, for every byte you pass. So a
+decision that reads a 40 MB weights file spends about 40 million of its
+fuel on the read alone: read data once at load and keep it. A bot that goes past any of these is stopped with a
 fault. When the league
 checks a six-seat bot, it plays it 200 hands against house bots and
 records the most memory it used there (the version's `memory_bytes`). In
