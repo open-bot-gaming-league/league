@@ -29,9 +29,13 @@ type Limits struct {
 	OutputBytes int
 }
 
-// DefaultLimits are the league's Lightweight class: 2 GiB of memory, and
-// fuel enough for 20 million a decision on average, with a ceiling of a
-// billion for any one decision.
+// DefaultLimits are the arena's base limits: a field a caller leaves zero
+// takes its value here. A ring seat (session.Limits) sets its own load
+// fuel and timeout and its fuel a decision (100 million), and takes the
+// rest from here: 2 GiB of memory, a ceiling of a billion for any one
+// decision and 5 s of wall clock for it. The 20 million a decision here
+// applies only where a caller sets none: the arena's own tests, and the
+// ABI check, which makes no decisions.
 //
 // Fuel is wasmtime's: about one unit per wasm instruction, and one per
 // byte that a bulk memory instruction (memory.copy, memory.fill) moves.

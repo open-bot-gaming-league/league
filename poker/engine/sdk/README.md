@@ -183,7 +183,16 @@ fish. Their source is here, so you can read what you are playing:
 
 The league runs every bot as a WebAssembly module, in one sandbox with
 one set of limits: 2 GiB of memory, data files up to 16 GB read on
-demand, and fuel (wasm instructions) for each decision. When the league
+demand, and fuel for each decision. Fuel counts the bot's work: about
+one unit per wasm instruction, and one per byte a bulk memory copy or
+fill moves (Go's runtime clears and copies memory that way). A seat at a six-seat table gets 100
+million fuel for each decision, banked: fuel a decision doesn't spend
+carries over to later ones with no cap, and any one decision may spend
+up to 1 billion, which is also the bank at the start. A decision also
+has 5 seconds of wall clock. Loading the bot (instantiating it and
+running its start function, data reads included) has 120 billion fuel
+and 30 seconds. A bot that goes past any of these is stopped with a
+fault. When the league
 checks a six-seat bot, it plays it 200 hands against house bots and
 records the most memory it used there (the version's `memory_bytes`). In
 a session the bot gets about that peak, with headroom, up to 2 GiB; a
