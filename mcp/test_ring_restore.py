@@ -163,6 +163,18 @@ async def get(http, name, params, **kw):
     return r
 
 
+async def a_decision(owner, st):
+    """Deal on until the person is to act: a hand can be over before the
+    person has a move (everyone folds to the big blind, say), however
+    the cards fell. The state then."""
+    for _ in range(50):
+        if not st["over"]:
+            assert st.get("legal"), st
+            return st
+        st = (await post(owner, "next", {"table": st["table"], "hand": st["hand"]})).json()
+    raise AssertionError("the person never had a move in 50 hands")
+
+
 async def second_decision(owner, st):
     """Play on (the person checking or calling) until the person is to act
     for a second time in one hand; the state then."""
@@ -251,7 +263,7 @@ async def test_a_copy_left_behind_is_dropped_and_nothing_the_kept_table_did_is_u
             table, account = st["table"], f"github:{USER_A['id']}"
             home = Affinity.seen[-1][0]
             other = next(n for n in Affinity.backends if n != home)
-            st = (await post(owner, "next", {"table": table, "hand": 0})).json()
+            st = await a_decision(owner, (await post(owner, "next", {"table": table, "hand": 0})).json())
             Affinity.force = other  # affinity lost: the table is restored there, and moves on there
             r = await post(owner, "chair", {"table": table, "chair": 5, "to": "bot"})
             assert r.status_code == 200 and restores() == [other]
