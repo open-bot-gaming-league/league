@@ -195,6 +195,7 @@ type runner struct {
 	seq      int
 	rec      TableRecord
 	loadMS   int64
+	hand1    time.Time     // when hand 1 was dealt (Times.Hand1): the hand lines' WallMS count from it
 	clock0   time.Time     // when hand 1 ended: the minute of play from hand 2 starts
 	paused   time.Duration // replacements' loads since clock0: not play
 	replaced time.Duration // every replacement's load
@@ -247,7 +248,7 @@ func (r *runner) run() (TableRecord, error) {
 	if stop := r.told(r.o.Clock.Now()); stop != "" { // stopped while it loaded: deal nothing
 		return r.end(stop)
 	}
-	r.rec.State, r.times.Hand1 = "hand1", stamp(seated)
+	r.rec.State, r.times.Hand1, r.hand1 = "hand1", stamp(seated), seated
 	r.write(false)
 	hands := r.p.HandCap
 	if hands == 0 {
@@ -361,8 +362,11 @@ func (r *runner) told(now time.Time) string {
 func (r *runner) hand(h HandRecord) {
 	c := r.tp.Challenger()
 	r.tally.add(h.Net[c])
-	r.lines = append(r.lines, handLine(r.p.Session, r.tp.Table, h, func(e int) string { return r.seated[e].Name }))
-	if h.Hand == 1 || r.o.Clock.Now().Sub(r.written) >= r.o.Every {
+	now := r.o.Clock.Now()
+	l := handLine(r.p.Session, r.tp.Table, h, func(e int) string { return r.seated[e].Name })
+	l.WallMS = now.Sub(r.hand1).Milliseconds()
+	r.lines = append(r.lines, l)
+	if h.Hand == 1 || now.Sub(r.written) >= r.o.Every {
 		r.write(false)
 	}
 }

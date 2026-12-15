@@ -35,6 +35,8 @@ def test_the_boards_add_up_to_the_records():
     s, st = d.session("fixture-1"), d.stats("fixture-1")
     nets = {r["table"]: r["chal"]["net"] / 100 for r in s["tables"]}
     assert st["hands"] == 80
+    # The fixture's lines say no time: its chips are in hand order, each table's last at its own hand 40.
+    assert st["chips"]["order"] == "hand"
     for t, pts in st["chips"]["tables"].items():
         assert pts[-1] == [40, nets[int(t)]]
     assert sum(p["hands"] for p in st["positions"]) == 80
@@ -268,6 +270,46 @@ def _hand(button, seats, events, showdown=False, board=(), cards=("2c", "7d")):
     every seat holding cards."""
     return {"v": 1, "table": 0, "hand": 1, "button": button, "events": events, "showdown": showdown, "board": list(board),
             "seats": [{"chair": c, "entry": c, "name": n, "put": p, "won": w, "cards": list(cards)} for c, n, p, w in seats]}
+
+
+def _timed(table, hand, net, wall_ms):
+    """A hand of table's where the challenger (chair 0) nets net, ending wall_ms after its table's hand 1."""
+    h = _hand(0, [(0, "Me", max(-net, 0), max(net, 0)), (1, "A", max(net, 0), max(-net, 0))], [])
+    return {**h, "table": table, "hand": hand, "wall_ms": wall_ms}
+
+
+def _hand1(table, at):
+    return {"table": table, "entries": [{"challenger": True}, {}], "wall": {"times": {"hand1": at}}}
+
+
+def test_the_total_chips_line_is_in_the_order_the_hands_ended():
+    """A fast table and a slow one (dealt 2 s later): the total counts each
+    hand when it ended, and so does each table's line; a session that says
+    no time is in hand order."""
+    recs = [_hand1(0, "2026-12-15T08:00:00Z"), _hand1(1, "2026-12-15T08:00:02.5Z")]
+    slow = [_timed(0, k, 100, 1000 * k) for k in (1, 2, 3)]                                  # 1, 2, 3 s
+    fast = [_timed(1, k, -100 if k < 5 else 500, 100 * k) for k in (1, 2, 3, 4, 5)]        # 2.6 to 3.0 s
+    b = session_dir.Boards(recs)
+    for h in slow + fast:  # one table's whole log, then the other's, as the pages read them
+        b.add(h)
+    chips = b.done(100)["chips"]
+    assert chips.pop("order") == "ended"
+    # Ended: slow 1 (1 s), slow 2 (2 s), fast 1-4 (2.6-2.9 s), slow 3 (3 s), fast 5 (3.0 s, after slow 3: same time, table 0 first).
+    assert chips["total"] == [[1, 1.0], [2, 2.0], [3, 1.0], [4, 0.0], [5, -1.0], [6, -2.0], [7, -1.0], [8, 4.0]]
+    assert chips["tables"] == {"0": [[1, 1.0], [2, 2.0], [7, 3.0]], "1": [[3, -1.0], [4, -2.0], [5, -3.0], [6, -4.0], [8, 1.0]]}
+    # A mix of lines with and without a time (one without is enough) is by hand number, as boards were
+    # before they said an order: each table at its own hand k, the total at hand k of every table.
+    untimed = session_dir.Boards(recs)
+    for h in slow + [{k: v for k, v in h.items() if k != "wall_ms"} if h["hand"] == 5 else h for h in fast]:
+        untimed.add(h)
+    assert untimed.done(100)["chips"] == {"order": "hand", "tables": {"0": [[1, 1.0], [2, 2.0], [3, 3.0]],
+                                                                      "1": [[1, -1.0], [2, -2.0], [3, -3.0], [4, -4.0], [5, 1.0]]},
+                                          "total": [[1, 0.0], [2, 0.0], [3, 0.0], [4, -1.0], [5, 4.0]]}
+    # So is a session where one table's record says no hand-1 time.
+    norec = session_dir.Boards([recs[0], {**recs[1], "wall": {}}])
+    for h in slow + fast:
+        norec.add(h)
+    assert norec.done(100)["chips"] == untimed.done(100)["chips"]
 
 
 def test_the_boards_on_hands_made_by_hand():

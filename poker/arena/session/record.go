@@ -171,7 +171,8 @@ func (t *tally) sums(e Entry) Sums {
 // HandLine is one hand of a table, whole and finished, as the hand log
 // stores it: the facts a replay or a player's statistics need, every
 // seat's cards included, in the shapes the ring table's page reads. Its
-// key is (session, table, hand).
+// key is (session, table, hand). WallMS depends on the machine, as the
+// records' Wall does: a rerun of a table gives the same lines but for it.
 type HandLine struct {
 	V        int        `json:"v"`
 	Session  string     `json:"session"`
@@ -185,6 +186,10 @@ type HandLine struct {
 	Events   []Event    `json:"events"`
 	Pots     []Pot      `json:"pots"`
 	Returned *Blind     `json:"returned,omitempty"`
+	// WallMS is when the hand ended, in milliseconds from when the table's
+	// hand 1 was dealt (its records' Wall.Times.Hand1): with it a reader
+	// puts the hands of all a session's tables in the order they were played.
+	WallMS int64 `json:"wall_ms"`
 }
 
 // HandSeat is a chair in one hand: who sat there (its entry in the

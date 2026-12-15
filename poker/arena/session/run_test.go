@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -232,9 +233,9 @@ func TestRunReplacementLoadIsNotPlay(t *testing.T) {
 // (wall, seq), on the cap (hand_cap, plan_sha) and why it stopped.
 func TestRunReplaysToTheRecordedHand(t *testing.T) {
 	p := plan(t, 1)
-	run := func(p Plan) (TableRecord, []byte) {
+	run := func(p Plan, tick time.Duration) (TableRecord, []byte) {
 		c, dir := newClock(), Dir(t.TempDir())
-		recs, err := Run(context.Background(), p, Options{Seat: seatTicking(c, 200*time.Millisecond), Sink: dir, Clock: c})
+		recs, err := Run(context.Background(), p, Options{Seat: seatTicking(c, tick), Sink: dir, Clock: c})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -244,11 +245,14 @@ func TestRunReplaysToTheRecordedHand(t *testing.T) {
 		}
 		return recs[0], b
 	}
-	first, log1 := run(p)
+	first, log1 := run(p, 200*time.Millisecond)
 	p.HandCap = first.Hands
-	again, log2 := run(p)
-	if first.Stop != "clock" || again.Stop != "cap" || string(log1) != string(log2) {
-		t.Fatalf("stopped %s then %s; logs alike %v", first.Stop, again.Stop, string(log1) == string(log2))
+	again, log2 := run(p, 100*time.Millisecond) // a faster machine: every hand ends sooner
+	if first.Stop != "clock" || again.Stop != "cap" || string(log1) == string(log2) {
+		t.Fatalf("stopped %s then %s; logs alike with their wall_ms %v", first.Stop, again.Stop, string(log1) == string(log2))
+	}
+	if a, b := withoutWall(t, log1), withoutWall(t, log2); a != b {
+		t.Fatalf("hand logs differ but for wall_ms:\n%s\n%s", a, b)
 	}
 	norm := func(r TableRecord) string {
 		r.Wall, r.Seq, r.HandCap, r.PlanSHA, r.Stop = Wall{}, 0, 0, "", ""
@@ -260,6 +264,59 @@ func TestRunReplaysToTheRecordedHand(t *testing.T) {
 	}
 	if norm(first) != norm(again) {
 		t.Fatalf("records differ:\n%s\n%s", norm(first), norm(again))
+	}
+}
+
+// withoutWall is a hand log with every line's wall_ms taken out, the rest
+// of each line as it was written; it fails the test on a line without one.
+func withoutWall(t *testing.T, log []byte) string {
+	t.Helper()
+	var out []string
+	for _, l := range strings.Split(strings.TrimSuffix(string(log), "\n"), "\n") {
+		i := strings.Index(l, `,"wall_ms":`)
+		j := strings.LastIndex(l, "}")
+		if i < 0 || j < i {
+			t.Fatalf("a hand line without its wall_ms: %s", l)
+		}
+		out = append(out, l[:i]+l[j:])
+	}
+	return strings.Join(out, "\n")
+}
+
+// Each hand line says when its hand ended, from when hand 1 was dealt:
+// after the challenger's first decision in it, and before its next hand's.
+func TestRunHandLinesSayWhenEachHandEnded(t *testing.T) {
+	p, c, s := plan(t, 1), newClock(), newCalls(t)
+	started := map[int]time.Time{}
+	seat := func(_ int, e Entrant) (sdk.Bot, error) {
+		c.add(2 * time.Second) // each seat's load: before hand 1, and not in the lines' times
+		b := &ticking{Bot: Random{}, c: c, d: 300 * time.Millisecond}
+		if e.Name == p.Challenger.Name {
+			b.started = started
+		}
+		return b, nil
+	}
+	recs, err := Run(context.Background(), p, Options{Seat: seat, Sink: s, Clock: c})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, lines := recs[0], s.lines[0]
+	hand1, _ := time.Parse(time.RFC3339Nano, r.Wall.Times.Hand1)
+	ended, _ := time.Parse(time.RFC3339Nano, r.Wall.Times.Ended)
+	if r.Hands < 10 || len(lines) != r.Hands || len(started) < 10 {
+		t.Fatalf("%d hands, %d lines, the challenger decided in %d", r.Hands, len(lines), len(started))
+	}
+	for i, l := range lines {
+		end := hand1.Add(time.Duration(l.WallMS) * time.Millisecond)
+		if at, ok := started[l.Hand]; ok && !end.After(at) {
+			t.Fatalf("hand %d ended at %d ms, not after its first decision at %v", l.Hand, l.WallMS, at.Sub(hand1))
+		}
+		if at, ok := started[l.Hand+1]; ok && end.After(at) {
+			t.Fatalf("hand %d ended at %d ms, after hand %d's first decision at %v", l.Hand, l.WallMS, l.Hand+1, at.Sub(hand1))
+		}
+		if i > 0 && l.WallMS < lines[i-1].WallMS || end.After(ended) {
+			t.Fatalf("hand %d at %d ms (the one before %d ms, the table ended %v)", l.Hand, l.WallMS, lines[max(i-1, 0)].WallMS, ended.Sub(hand1))
+		}
 	}
 }
 

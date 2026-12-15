@@ -163,7 +163,16 @@
       '" stroke-width="1.5" points="' + line.join(" ") + '"/></svg>';
   }
 
-  // The challenger's net over hands: the total (hand k of every table) and a faint line a table.
+  // The challenger's net over hands: the total and a faint line a table. Boards in "ended" order put the
+  // session's hands in the order they ended; others (and boards saved before they said an order) are by
+  // hand number, the total at hand k of every table.
+  function ended(chips) { return chips.order === "ended"; }
+  var CHIPS_NOTE = { ended: "The bold line is your total as the hands ended, all tables together",
+                     hand: "The bold line is your total at each table\u2019s hand 1, 2, 3\u2026" };
+  function chipsNote(chips) {
+    return '<p class="note">' + CHIPS_NOTE[ended(chips) ? "ended" : "hand"] + "; the faint lines are the tables, which ran at different speeds.</p>";
+  }
+
   function chart(chips) {
     var W = 1000, H = 320, P = { l: 84, r: 16, t: 14, b: 30 };
     var tables = Object.keys(chips.tables).map(function (t) { return chips.tables[t]; });
@@ -186,7 +195,7 @@
     var end = chips.total.length ? chips.total[chips.total.length - 1][1] : 0;
     svg += '<path d="' + path(chips.total) + '" fill="none" stroke="' + (end >= 0 ? "var(--win)" : "var(--loss)") + '" stroke-width="2.5"/>';
     svg += '<text x="' + P.l + '" y="' + (H - 8) + '" fill="var(--dim)" font-size="11">hand 0</text><text x="' + (W - P.r) +
-      '" y="' + (H - 8) + '" fill="var(--dim)" font-size="11" text-anchor="end">hand ' + num(last) + " of each table</text></svg>";
+      '" y="' + (H - 8) + '" fill="var(--dim)" font-size="11" text-anchor="end">hand ' + num(last) + (ended(chips) ? ", all tables" : " of each table") + "</text></svg>";
     return svg;
   }
 
@@ -392,7 +401,7 @@
           : st.partial ? (s.state === "failed" ? " The boards cover the hand logs received before the session was given up."
           : " The live boards stop at the hands read so far; the whole boards come with the result.") : "") + "</p>" +
         (live ? '<div class="panel"><h2>Tables</h2><div class="tgrid">' + s.tables.map(function (r, i) { return tableCard(r, s.table_progress[i], focus); }).join("") + "</div></div>" : "") +
-        '<div class="panel"><h2>Your chips over hands</h2>' + (st.hands ? chart(st.chips) + '<p class="note">The bold line is your total at each table\u2019s hand 1, 2, 3\u2026; the faint lines are the tables, which ran at different speeds.</p>' : '<p class="empty">No hands yet.</p>') + "</div>" +
+        '<div class="panel"><h2>Your chips over hands</h2>' + (st.hands ? chart(st.chips) + chipsNote(st.chips) : '<p class="empty">No hands yet.</p>') + "</div>" +
         computePanel(s.compute, live) +
         (live ? "" : boards(s, st, focus)) +
         logPanel(one.log, live));

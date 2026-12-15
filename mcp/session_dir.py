@@ -334,8 +334,13 @@ class Boards:
     """The after-action boards, a hand at a time:
 
     chips      the challenger's net in big blinds after each hand, a line a
-               table and their total (hand k of every table counted at k),
-               each at most `points` long (the last hand always kept);
+               table and their total, each at most `points` long (the last
+               hand always kept), and the order they are in: "ended" when
+               every hand line and record says its time (each point [n, net]
+               at the session's n-th hand to end, so the total is the
+               challenger's net at that moment: _ended), else "hand" (each
+               point at its table's hand k, the total hand k of every
+               table, as boards were before they said an order);
     opponents  each defender by name: the hands it sat in at the
                challenger's table, and the most copies of it seated at once
                (a bot can fill more than one chair); per chair it sat in a
@@ -384,8 +389,10 @@ class Boards:
     def __init__(self, records: list[dict], focus: str | None = None) -> None:
         self.focus = focus
         self.chal: dict[int, set[int]] = {}
+        self.hand1: dict[int, float | None] = {}  # when each table's hand 1 was dealt: its lines' wall_ms count from it
         self.records(records)
         self.nets: dict[int, list[int]] = {}
+        self.walls: dict[int, list[int | None]] = {}  # each table's hands' wall_ms, as the nets
         self.opp: dict[str, dict[str, int]] = {}
         self.pos = {p: {"hands": 0, "net": 0} for p in POSITIONS}
         self.you = {"hands": 0, "vpip": 0, "pfr": 0, **dict.fromkeys(CBETS, 0)}
@@ -396,6 +403,7 @@ class Boards:
         for r in records:
             self.chal[r["table"]] = {i for i, e in enumerate(r.get("entries", []))
                                      if (e.get("challenger") if self.focus is None else e["name"] == self.focus)}
+            self.hand1[r["table"]] = session_open.epoch(r.get("wall", {}).get("times", {}).get("hand1"))
 
     def knows(self, table: int) -> bool:
         return bool(self.chal.get(table))
@@ -411,6 +419,7 @@ class Boards:
         net = me["won"] - me["put"]
         run = self.nets.setdefault(h["table"], [])
         run.append((run[-1] if run else 0) + net)
+        self.walls.setdefault(h["table"], []).append(h.get("wall_ms"))
         p = self.pos[POSITIONS[(me["chair"] - h["button"]) % SEATS]]
         p["hands"] += 1
         p["net"] += net
@@ -463,13 +472,27 @@ class Boards:
             o["together"] += name in together
 
     def done(self, points: int) -> dict:
-        tables = {t: _thin(run, points) for t, run in sorted(self.nets.items())}
-        longest = max((len(run) for run in self.nets.values()), default=0)
-        total = [sum(run[min(k, len(run) - 1)] for run in self.nets.values() if run) for k in range(longest)]
+        ended = _ended(self.nets, self.walls, self.hand1)
+        if ended is not None:
+            order = "ended"
+            tables: dict[int, list[tuple[int, int]]] = {t: [] for t in sorted(self.nets)}
+            total, now, sum_now = [], dict.fromkeys(self.nets, 0), 0
+            for n, (t, k) in enumerate(ended, start=1):
+                sum_now += self.nets[t][k] - now[t]
+                now[t] = self.nets[t][k]
+                tables[t].append((n, now[t]))
+                total.append((n, sum_now))
+        else:
+            order = "hand"
+            tables = {t: list(enumerate(run, start=1)) for t, run in sorted(self.nets.items())}
+            longest = max((len(run) for run in self.nets.values()), default=0)
+            total = [(k + 1, sum(run[min(k, len(run) - 1)] for run in self.nets.values() if run)) for k in range(longest)]
+        tables = {t: _thin(pts, points) for t, pts in tables.items()}
         bb = lambda pts: [[k, _bb(v)] for k, v in pts]  # noqa: E731
         opponents = [{"name": n, **{k: (_bb(v) if k.endswith("net") else v) for k, v in o.items()}}
                      for n, o in sorted(self.opp.items())]
-        return {"chips": {"tables": {str(t): bb(pts) for t, pts in tables.items()}, "total": bb(_thin(total, points))},
+        return {"chips": {"order": order, "tables": {str(t): bb(pts) for t, pts in tables.items()},
+                          "total": bb(_thin(total, points))},
                 "hands": sum(len(run) for run in self.nets.values()),
                 "opponents": opponents,
                 "positions": [{"position": p, "hands": v["hands"], "net_bb": _bb(v["net"])}
@@ -565,17 +588,28 @@ def _bb(chips: int) -> float:
     return round(chips / BIG_BLIND, 2)
 
 
-def _thin(run: list[int], points: int) -> list[tuple[int, int]]:
-    """At most `points` of run as (hand, value), hand from 1, evenly spaced,
-    the last hand always among them."""
-    n = len(run)
+def _ended(nets: dict[int, list[int]], walls: dict[int, list[int | None]],
+           hand1: dict[int, float | None]) -> list[tuple[int, int]] | None:
+    """Every table's hands, (table, index into its nets), in the order they
+    ended: by the time each line says (its table's hand 1 dealt, and its
+    wall_ms from then). None if a hand or a table says no time (lines from
+    before they had wall_ms): those boards are in hand order."""
+    hands = [(t, k) for t, run in nets.items() for k in range(len(run))]
+    if not all(hand1.get(t) is not None and walls[t][k] is not None for t, k in hands):
+        return None
+    return sorted(hands, key=lambda h: (hand1[h[0]] + walls[h[0]][h[1]] / 1000, h[1], h[0]))
+
+
+def _thin(pts: list[tuple[int, int]], points: int) -> list[tuple[int, int]]:
+    """At most `points` of pts, evenly spaced, the last always among them."""
+    n = len(pts)
     if n == 0:
         return []
     step = max(1, -(-n // points))
     keep = list(range(step - 1, n, step))
     if keep[-1] != n - 1:
         keep.append(n - 1)
-    return [(k + 1, run[k]) for k in keep]
+    return [pts[k] for k in keep]
 
 
 # How long after its last table's record a session may still be merging

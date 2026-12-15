@@ -828,6 +828,47 @@ def main():
             assert got["rows"] and all(len(r) == 7 and r[0] != "You" for r in got["rows"]), got
             assert "bb/100" not in got["note"] and not got["ends"] and not got["made"], got
 
+        @step("CHARTORDER: the chips chart says what its board's order is: hands in the order they ended (all tables), "
+              "or by hand number (each table's), for boards saved before they said an order too")
+        def _():
+            stats = "**/table/sessions/api/s/alices/stats"
+            seen = {}
+
+            def chart_with(change):
+                def edit(route):
+                    body = route.fetch().json()
+                    seen.setdefault("order", body["chips"].get("order"))
+                    change(body["chips"])
+                    route.fulfill(json=body)
+                page.route(stats, edit)
+                try:
+                    page.goto(base + "/table/sessions/alices")
+                    page.wait_for_selector("svg.chart", timeout=10000)
+                    return page.evaluate("""() => {
+  const panel = [...document.querySelectorAll('.panel')].find(p => (p.querySelector('h2') || {}).textContent === 'Your chips over hands');
+  const texts = [...panel.querySelectorAll('svg.chart text')].map(e => e.textContent);
+  return {axis: texts[texts.length - 1], note: panel.querySelector('p.note').textContent};
+}""")
+                finally:
+                    page.unroute(stats)
+
+            def legacy(chips):  # saved before boards said an order: two tables of two hands, the total at hand k
+                chips.pop("order", None)
+                chips.update(tables={"0": [[1, 1.0], [2, 2.0]], "1": [[1, -1.0], [2, 0.5]]}, total=[[1, 0.0], [2, 2.5]])
+
+            def timed(chips):  # the same four hands in the order they ended
+                chips.update(order="ended", tables={"0": [[1, 1.0], [3, 2.0]], "1": [[2, -1.0], [4, 0.5]]},
+                             total=[[1, 1.0], [2, 0.0], [3, 1.0], [4, 2.5]])
+            by_hand = ("hand 2 of each table", "The bold line is your total at each table\u2019s hand 1, 2, 3\u2026; "
+                       "the faint lines are the tables, which ran at different speeds.")
+            got = chart_with(lambda chips: None)  # the fixture's own lines say no time: hand order
+            assert seen["order"] == "hand" and got["axis"].endswith(" of each table") and got["note"] == by_hand[1], (seen, got)
+            got = chart_with(legacy)
+            assert (got["axis"], got["note"]) == by_hand, got
+            got = chart_with(timed)
+            assert (got["axis"], got["note"]) == ("hand 4, all tables", "The bold line is your total as the hands ended, all tables "
+                                                  "together; the faint lines are the tables, which ran at different speeds."), got
+
         @step("NOTOGETHER: on new boards an opponent never played together shows a dash, and every row fills the columns")
         def _():
             def none_together(body):
