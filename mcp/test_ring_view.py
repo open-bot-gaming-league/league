@@ -92,3 +92,28 @@ def test_an_uncalled_bet_is_in_neither_the_pot_nor_the_bettors_in_round():
     s["over"], s["pots"] = False, []
     v = view(s)
     assert v["pot"] == 1400 and v["seats"][3]["in_round"] == 550
+
+
+def test_a_returned_bet_leaves_the_others_in_round_alone():
+    """A preflop fold-around: Jaguar raises to 300 and the blinds fold. 200
+    of Jaguar's 300 comes back; the blinds' 50 and 100 stay theirs in the
+    round, and Jaguar's in_round is the 100 that was called."""
+    s = {"table": "t", "hand": 5, "over": True, "done": False, "you": 0, "round": 0, "toAct": -1, "step": 6,
+         "button": 4, "board": [], "showdown": False,
+         "blinds": [{"seat": 0, "amount": 50}, {"seat": 1, "amount": 100}],
+         "events": [{"seat": 2, "round": 0, "kind": "fold", "to": 100, "cost": 0, "allIn": False},
+                    {"seat": 3, "round": 0, "kind": "raise", "to": 300, "cost": 300, "allIn": False},
+                    {"seat": 4, "round": 0, "kind": "fold", "to": 300, "cost": 0, "allIn": False},
+                    {"seat": 5, "round": 0, "kind": "fold", "to": 300, "cost": 0, "allIn": False},
+                    {"seat": 0, "round": 0, "kind": "fold", "to": 300, "cost": 0, "allIn": False},
+                    {"seat": 1, "round": 0, "kind": "fold", "to": 300, "cost": 0, "allIn": False}],
+         "pots": [{"amount": 250, "eligible": [3]}], "returned": {"seat": 3, "amount": 200},
+         "seats": [seat(0, "You", put=50, inRound=50, stack=19950, folded=True, net=-50, cards=["2c", "7d"]),
+                   seat(1, "Badger", put=100, inRound=100, stack=19900, folded=True, net=-100),
+                   seat(2, "Orca", folded=True),
+                   seat(3, "Jaguar", put=300, won=450, inRound=300, stack=20150, net=150),
+                   seat(4, "Cheetah", folded=True), seat(5, "Anglerfish", folded=True)]}
+    assert sum(p["amount"] for p in s["pots"]) + s["returned"]["amount"] == sum(x["put"] for x in s["seats"])  # API.md
+    v = view(s)
+    assert v["pot"] == 250 and v["returned"] == {"seat": 3, "amount": 200}
+    assert [x["in_round"] for x in v["seats"]] == [50, 100, 0, 100, 0, 0]
