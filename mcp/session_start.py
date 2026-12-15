@@ -41,8 +41,9 @@ each file in the bots' bucket at house/<sha256>, where the job fetches it:
 peak_bytes is the most wasm memory each bot has been seen to use. A
 defender's memory is reserved from it, and the job's memory then decides
 how many tables a session plays (session.Tables). A bot without one
-reserves the whole seat limit, so a pool with no peaks fits no table in
-the job, and every session is refused.
+reserves all its seat holds beside its data (a seat holds a bot's memory
+and its data together, 1 GiB), so a pool with no peaks seats one table in
+an 8 GiB job and none in a smaller one.
 
 The env (session_starter_from_env): OBGL_SESSION_PLANS_TOPIC or
 OBGL_SESSION_RUN_BUCKET turns it on (session_queue.queue_from_env), and then the bots must be in a bucket
@@ -67,7 +68,7 @@ import anyio.to_thread
 import credits
 import division_pool
 from bot_files import bot_key, native_key
-from bots import HEADS_UP, HEADS_UP_NOTE, RING, Bots
+from bots import HEADS_UP, HEADS_UP_NOTE, RING, SEAT_BYTES, Bots
 import session_run
 from session_queue import Filing, NoTableFits, QueueError, Seat, SessionQueue, data_sha
 
@@ -204,7 +205,14 @@ class SessionStarter:
                                          native_url=f"gs://{self.bucket}/{native}" if made else "")
         coaches = await self.defenders(account, label, division_pool.pool_of(division))
         challenger, *pool = [await self._peaked(s) for s in [challenger, *coaches, *self.pool]]
+        if challenger.data_bytes >= SEAT_BYTES:  # a version filed before the cap: it can sit nowhere
+            raise QueueError(f"{label}'s data, {challenger.data_bytes:,} bytes, leaves it no memory: a seat holds a bot's "
+                             f"memory and its data together, {SEAT_BYTES >> 20} MiB; submit it with less data")
         league, left_out = pool[:len(coaches)], []
+        for s in [s for s in league if s.data_bytes >= SEAT_BYTES]:  # filed before the cap: no seat holds it
+            log.warning("%s: %s has %d bytes of data, more than a seat holds; drawn without it", label, s.name, s.data_bytes)
+            league.remove(s)
+            left_out.append(s.name)
         while True:
             try:
                 return await self.queue.prepare(account, challenger, [*league, *pool[len(coaches):]], session_id=sid,
@@ -233,8 +241,8 @@ class SessionStarter:
         """A version of the account's (Bots.version: with its files) as a
         bot for a session, named `name`. Its memory is as measured when it
         was checked (bots.Bots._memory), from which the session reserves
-        its seats' memory; a version never measured has the whole seat
-        limit (session.ChallengerReserve, session.Reserve)."""
+        its seats' memory; a version never measured has all a seat leaves
+        beside its data (session.ChallengerReserve, session.Reserve)."""
         files = entry["files"]
         url = lambda sha: f"gs://{self.bucket}/{bot_key(account, sha)}"  # noqa: E731
         module = entry["wasm"]["sha256"]

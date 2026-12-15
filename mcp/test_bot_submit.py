@@ -111,7 +111,7 @@ def test_botcheck_measures_a_ring_bot_against_the_house_bots(tools, wasm, tmp_pa
 def _league(bot_site, tools, tmp_path, per_hour):
     def bots(base, store):
         return Bots(store, LocalFiles(str(tmp_path / "store"), base), GoBotCheck(tools["botcheck"]),
-                    Limits(wasm_bytes=32 << 20, data_bytes=8 << 20, per_hour=per_hour))
+                    Limits(wasm_bytes=32 << 20, seat_bytes=8 << 20, per_hour=per_hour))
     return bot_site(bots)
 
 

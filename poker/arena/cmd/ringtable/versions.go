@@ -91,8 +91,9 @@ func (v *version) valid(files bool) error {
 // the server's from its load until it closes: twice its measured peak,
 // at least 256 MiB (session.ChallengerReserve, as a challenger's in a
 // session, whose peak was seen the same way). A version that outgrows it
-// faults, and a bot from the pool takes its chair.
-func (v *version) reserve() uint64 { return session.ChallengerReserve(v.Peak) }
+// faults, and a bot from the pool takes its chair. With data the seat is
+// limited to less (session.SeatWithin), so this bounds what it holds.
+func (v *version) reserve() uint64 { return session.ChallengerReserve(v.Peak, 0) }
 
 // toVersion gives chair c to a coach's version v from the next hand, or as
 // soon after as it has loaded: the chair's sitter plays on until then.

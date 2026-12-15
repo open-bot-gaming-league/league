@@ -81,8 +81,8 @@ async def _filed_before(store, tmp_path, abi="absent"):
     await store.update("account-bots", ME, lambda i: {**i, "versions": [old(v) for v in i["versions"]]})
 
 
-def _starter(sessionplan, store, bots, pool, publisher):
-    q = SessionQueue(store, GoPlanner(sessionplan), publisher, memory=8 << 30)
+def _starter(sessionplan, store, bots, pool, publisher, memory=8 << 30):
+    q = SessionQueue(store, GoPlanner(sessionplan), publisher, memory=memory)
     return SessionStarter(q, bots, "tmg-bots", load_pool(pool, "tmg-bots"))
 
 
@@ -124,7 +124,7 @@ async def test_a_six_seat_bot_is_queued_as_the_bots_bucket_keeps_it(sessionplan,
     bots = _bots(store, tmp_path, 2)
     await submit(bots, ME, data=DATA)
     started = await _starter(sessionplan, store, bots, pool_file(), pub).start(ME, "mybot")
-    assert started["state"] == "queued" and started["tables"] == 2  # 8 GiB holds 2 tables of this pool
+    assert started["state"] == "queued" and started["tables"] == 5  # 8 GiB holds 5 tables of this pool
     msg = json.loads(pub.messages[0][0])
     ch = msg["plan"]["challenger"]
     v = (await bots.list(ME))["bots"][0]
@@ -181,13 +181,14 @@ async def test_only_the_challenger_has_an_artifact_of_the_leagues(sessionplan, p
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("measured, tables, reserved", [(44 << 20, 8, 256 << 20), (900 << 20, 3, 1800 << 20),
-                                                        ("it stopped in the check (trap: x)", 2, 2 << 30), (None, 2, 2 << 30)])
+@pytest.mark.parametrize("measured, tables, reserved", [(44 << 20, 8, 256 << 20), (300 << 20, 7, 600 << 20), (900 << 20, 5, (1 << 30) - 1018),
+                                                        ("it stopped in the check (trap: x)", 5, (1 << 30) - 1018), (None, 5, (1 << 30) - 1018)])
 async def test_a_version_measured_at_its_check_packs_more_tables(sessionplan, pool_file, tmp_path, measured, tables, reserved):
     """A version whose memory was measured when it was checked is reserved
     from its peak (twice it, at least 256 MiB), so the 8 GiB job holds more
     of its tables; one not measured (it has no peak, or versions are not
-    measured here) keeps the whole 2 GiB seat limit, and 2 tables. The
+    measured here), or whose twice would pass it, has all a seat (1 GiB)
+    leaves beside its 1,018 bytes of data, and 5 tables. The
     measurement is given the module and its data as files in a folder."""
     seen = []
 
@@ -298,14 +299,20 @@ async def test_a_version_filed_before_versions_had_an_abi_is_checked_now(session
 
 @pytest.mark.asyncio
 async def test_a_pool_without_peaks_refuses_every_session_cleanly(sessionplan, pool_file, tmp_path):
-    """With no peak a defender reserves the whole seat limit, and 8 GiB
-    holds no table: sessionplan refuses, and nothing is filed or sent."""
+    """With no peak a defender reserves the whole seat (1 GiB), so a table
+    is six seats: 8 GiB holds one, as a seat's size is chosen to, and 6 GiB
+    none: sessionplan refuses, and nothing is filed or sent."""
     store, pub = MemoryStore(), Published()
     bots = _bots(store, tmp_path, 2)
     await submit(bots, ME)
     with pytest.raises(QueueError, match="table"):
-        await _starter(sessionplan, store, bots, pool_file(peaks=False), pub).start(ME, "mybot")
+        await _starter(sessionplan, store, bots, pool_file(peaks=False), pub, memory=6 << 30).start(ME, "mybot")
     assert not pub.messages and not await store.get("account-sessions", ME)
+    store = MemoryStore()
+    bots = _bots(store, tmp_path / "eight", 2)
+    await submit(bots, ME)
+    started = await _starter(sessionplan, store, bots, pool_file(peaks=False), pub).start(ME, "mybot")
+    assert started["state"] == "queued" and started["tables"] == 1
 
 
 def test_the_env_needs_the_bots_in_a_bucket_and_a_pool(pool_file, tmp_path):

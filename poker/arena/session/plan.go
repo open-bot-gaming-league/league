@@ -30,9 +30,12 @@ type Entrant struct {
 	Module string `json:"module_sha"`         // SHA-256 of its wasm module, hex
 	Data   string `json:"data_sha,omitempty"` // DataSHA of its data, if it has any
 	// Memory is its seats' wasm memory limit in this session, bytes (0:
-	// the plan's limits.memory_bytes): what the session reserves for it
-	// (Reserve). A seat that grows past it has a memory fault.
+	// all its seats hold): what the session reserves for it (Reserve). A
+	// seat that grows past it has a memory fault.
 	Memory uint64 `json:"memory_bytes,omitempty"`
+	// DataBytes is its data's size. A seat holds its memory and its data
+	// together, the plan's limits.memory_bytes in all (SeatMemory).
+	DataBytes uint64 `json:"data_bytes,omitempty"`
 	// Account and Version name a coach's version that defends (a
 	// pool of coaches' versions, Plan.League): the account it is of and its version
 	// number. A house bot has neither.
@@ -268,8 +271,9 @@ func (p Plan) Check() error {
 			return fmt.Errorf("session: two entrants named %q", e.Name)
 		}
 		names[e.Name] = true
-		if e.Memory > p.Limits.MemoryBytes {
-			return fmt.Errorf("session: %s's memory, %d bytes, is above the plan's seat limit, %d", e.Name, e.Memory, p.Limits.MemoryBytes)
+		if e.DataBytes >= p.Limits.MemoryBytes || e.Memory > p.Limits.MemoryBytes-e.DataBytes {
+			return fmt.Errorf("session: %s's memory and data, %d and %d bytes, are above the plan's seat limit, %d",
+				e.Name, e.Memory, e.DataBytes, p.Limits.MemoryBytes)
 		}
 	}
 	for i, tp := range p.Table {

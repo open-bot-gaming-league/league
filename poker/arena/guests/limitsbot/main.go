@@ -2,18 +2,25 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 
 	"github.com/open-bot-gaming-league/league/poker/engine/sdk"
 	"github.com/open-bot-gaming-league/league/poker/engine/sdk/wasmbot"
 )
 
 const (
-	pageStride    = 4096
-	retainedBytes = 1920 << 20
-	burstEvery    = 10
-	steadyRounds  = 3_150_000
-	burstRounds   = 31_000_000
+	pageStride = 4096
+	// seatBytes is what a seat holds, a bot's memory and its data together
+	// (session.SeatMemory); runtimeRoom is what the Go runtime needs
+	// besides the retained slice to stay under it.
+	seatBytes    = 1 << 30
+	runtimeRoom  = 16 << 20
+	burstEvery   = 10
+	steadyRounds = 3_150_000
+	burstRounds  = 31_000_000
 )
 
 // mode can be set at build time with -ldflags '-X main.mode=burst'.
@@ -36,9 +43,50 @@ func newBot() (sdk.Bot, error) {
 	if mode != "steady" && mode != "burst" {
 		return nil, fmt.Errorf("limitsbot: unknown mode %q", mode)
 	}
-	pages := make([]byte, retainedBytes)
+	data, err := dataBytes(os.DirFS("/data"))
+	if err != nil {
+		return nil, err
+	}
+	n, err := retained(data)
+	if err != nil {
+		return nil, err
+	}
+	pages := make([]byte, n)
 	touch(pages)
 	return &bot{pages: pages, state: 1, burst: mode == "burst"}, nil
+}
+
+// retained is how much the bot keeps beside data bytes of data: all its
+// seat leaves it, less the runtime's room.
+func retained(data int64) (int, error) {
+	n := seatBytes - runtimeRoom - data
+	if n < pageStride {
+		return 0, fmt.Errorf("limitsbot: %d bytes of data leave no room to retain anything in a %d MiB seat", data, seatBytes>>20)
+	}
+	return int(n), nil
+}
+
+// dataBytes is the size of every file in its data (none mounted: 0).
+func dataBytes(data fs.FS) (int64, error) {
+	var n int64
+	err := fs.WalkDir(data, ".", func(name string, d fs.DirEntry, err error) error {
+		if err != nil {
+			if name == "." && errors.Is(err, fs.ErrNotExist) {
+				return fs.SkipAll
+			}
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		info, err := fs.Stat(data, name)
+		if err != nil {
+			return err
+		}
+		n += info.Size()
+		return nil
+	})
+	return n, err
 }
 
 func (b *bot) rounds() int {

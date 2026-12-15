@@ -21,7 +21,8 @@ import (
 )
 
 // A submitted bot is one WebAssembly module and, optionally, a directory
-// of data files it reads at run time (up to 16 GB). The league keeps each
+// of data files it reads at run time (less than 1 GiB: a seat holds its
+// memory and its data together, 1 GiB). The league keeps each
 // submission as a numbered version of a named bot of your account's.
 // SubmitBot does the whole of it; go run ./sdk/cmd/bot submit is the
 // command for it.

@@ -42,7 +42,7 @@ def accept(wasm: bytes) -> str | int:
 def env(tmp_path):
     clock = Clock()
     files = LocalFiles(str(tmp_path / "bots"), "http://league.test")
-    return Bots(MemoryStore(), files, accept, Limits(wasm_bytes=1 << 20, data_bytes=1 << 20, data_files=4), clock), clock
+    return Bots(MemoryStore(), files, accept, Limits(wasm_bytes=1 << 20, seat_bytes=1 << 20, data_files=4), clock), clock
 
 
 def entry(data: bytes) -> dict:
@@ -240,6 +240,23 @@ async def test_finalize_refuses_what_is_not_a_bot_module(env):
 
 
 @pytest.mark.asyncio
+async def test_data_must_leave_its_bot_memory_in_a_seat(env):
+    """A seat holds a bot's memory and its data together (SEAT_BYTES, here
+    1 MiB): data of a whole seat leaves no memory and is refused before any
+    upload; a byte less is taken."""
+    bots, _ = env
+    body = manifest(data={"a": b"1"})
+    body["data"][0]["size"] = 1 << 20
+    with pytest.raises(Refused) as e:
+        await bots.create(ALICE, body)
+    assert e.value.status == 400 and e.value.problems == [
+        "data: 1,048,576 bytes in all leaves the bot no memory: its memory and its data together are at most "
+        "1,048,576 bytes (1 MiB)"]
+    body["data"][0]["size"] = (1 << 20) - 1
+    await bots.create(ALICE, body)
+
+
+@pytest.mark.asyncio
 async def test_the_caps_and_the_manifest_are_checked_before_any_upload(env):
     bots, _ = env
     body = manifest(data={"a": b"1"})
@@ -252,7 +269,8 @@ async def test_the_caps_and_the_manifest_are_checked_before_any_upload(env):
     assert e.value.problems == [
         "wasm: 1,048,577 bytes is over the 1,048,576-byte cap",
         "data: 6 files is over the 4-file cap",
-        "data: 1,572,865 bytes in all is over the 1,048,576-byte cap",
+        "data: 1,572,865 bytes in all leaves the bot no memory: its memory and its data together are at most "
+        "1,048,576 bytes (1 MiB)",
     ]
     bad = {"name": "My Bot", "wasm": {"size": 8, "sha256": "ABC"},
            "data": [{"path": ".hidden", "size": 1, "sha256": "0" * 64}, {"path": "x", "size": -1, "sha256": "0" * 64},

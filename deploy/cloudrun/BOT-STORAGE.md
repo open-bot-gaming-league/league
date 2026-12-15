@@ -1,7 +1,8 @@
 # BOT-STORAGE.md -- submitted bots' files in Cloud Storage
 
 A coach submits a bot as one WebAssembly module (at most 64 MB) and a
-folder of data files (at most 16 GB in all): `go run ./sdk/cmd/bot submit`
+folder of data files (less than 1 GiB in all: a seat holds a bot's memory
+and its data together, 1 GiB): `go run ./sdk/cmd/bot submit`
 (poker/engine/sdk/cmd/bot), against the submission API on the table's API
 (`mcp/bot_web.py`; the rules are `mcp/bots.py`'s, the storage interface
 `mcp/bot_files.py`'s). This is what the service and the finalize job need
@@ -117,44 +118,54 @@ queue's head under a 2-minute lease it renews every 40 s, one submission
 at a time, and exits when the queue is empty.
 
 A six-seat bot that passes is also measured (`OBGL_BOTCHECK_HOUSE`, set by
-the image): botcheck plays it 200 hands against the four animals, with its
-memory held to 512 MiB and its data staged in a temporary folder, and the
-most memory it used is filed with the version as `memory_bytes`. Its
-sessions reserve their memory from that (`session.ChallengerReserve`). A
-bot with more than 128 MiB of data is not run; one that needs more than
-512 MiB, or stops, or whose measurement fails or times out, is filed with
-`memory_unmeasured` and why, and its sessions reserve the whole 2 GiB. Each
-outcome is logged (`bot memory measured`, `bot memory unmeasured`), so a
-log filter counts the bots that fell back to the default. A bot whose
-constructor returns an error there (such as a rules bot whose rule file
-does not parse) gets no version: the submission is rejected, each line
-of the bot's error a problem (logged `refused, it would not start`). A
-fault there (out of memory, a trap) is never a refusal. A bot that
-catches a failed allocation under the check's 512 MiB and returns it as
-an error is refused, though it might start with a seat's 2 GiB; it is
-not started again with 2 GiB, which inside this job's own 2 GiB could
-end the job. A bot over the data cap is not measured, so it is not
-started at the check and this does not reach it. A heads-up bot never
-gets this far: the check refuses it before measuring, since nothing in
-the league could seat it.
+the image): botcheck plays it 200 hands against the four animals, with
+all the memory a table gives it (a seat holds a bot's memory and its data
+together, 1 GiB, so 1 GiB less its data: `session.MemoryFor`) and its
+data staged in a temporary folder, and the most memory it used is filed
+with the version as `memory_bytes`. Its sessions reserve their memory
+from that (`session.ChallengerReserve`). A bot with more than 128 MiB of
+data is not run; one that stops, or whose measurement fails or times
+out, is filed with `memory_unmeasured` and why, and its sessions reserve
+all the seat leaves it beside its data. Each outcome is logged (`bot
+memory measured`, `bot memory unmeasured`), so a log filter counts the
+bots that fell back to the default. A bot that cannot play gets no
+version: the submission is rejected (logged `refused at the check`).
+That is one whose constructor returns an error there (such as a rules
+bot whose rule file does not parse), each line of the bot's error a
+problem, or one that catches a failed allocation and returns it as an
+error; one that stops near its memory limit, given all a table gives
+it, saying it ran out of memory (Go's runtime writes "fatal error: out
+of memory" when it cannot grow; the bot's own words, not verified:
+`session.OutOfMemory`); and one whose module starts with more memory
+than its data leaves it (`session.TooLittleMemory`), which could start
+at no table. Any other fault is not a refusal, a stop near the memory
+cap that says nothing included: the arena counts that as a memory
+fault, but it is only inferred. A bot over the data cap is not
+measured, so it is not started at the check and this does not reach it;
+its sessions hold it to the same limit. A heads-up bot never gets this
+far: the check refuses it before measuring, since nothing in the league
+could seat it.
 
-In a measured stress case the measurement fit the job's 2 GiB with about
-0.4 GB to spare: a 63 MB module (the cap is 64 MB) of generated code,
-keeping 458 MiB once it plays, with 128 MiB of data. That shows the
-margin for that module, not a bound for every module the limits allow.
-botcheck peaked at 1.42 GB resident (0.92 GB for the check alone), the
-data takes 0.13 GB on the in-memory disk, and the runner's Python about
-0.1 GB: about 1.7 of the job's 2.15 GB. The data cap is 128 MiB, not
-more, to keep that margin. The neural house bot, a 5.7 MB module using
-43 MiB, measures at 0.54 GB.
+The check's memory, measured on the box: botcheck with a bot that keeps
+all of a seat (the limits bot, 1,015 MiB of wasm memory) and the four
+animals peaked at 1.49 GB resident; with a small bot (an animal, 5.5
+MiB) at 0.52 GB. An earlier stress case, a 63 MB module (the cap is 64
+MB) of generated code keeping 458 MiB with 128 MiB of data, peaked at
+1.42 GB, so compiling a module that size costs about 0.4 GB more than a
+small one. The worst case the limits allow is about that module keeping
+all of its seat: about 2.0 GB for botcheck, plus up to 0.13 GB of data
+on the in-memory disk and about 0.1 GB of the runner's Python, about 2.2
+GB, past a 2 GiB job's 2.15 GB. The job needs 4 GiB (the most 1 vCPU
+takes) for the check to hold every bot the limits allow. The neural
+house bot, a 5.7 MB module using 43 MiB, measures at 0.54 GB.
 
 The service starts an execution when it queues a submission, and again
 when a coach's program asks after a submission still waiting that no
 runner holds, if none was started in the last 2 minutes: a start that
 failed, or a runner that died, is made up by the next ask. The longest
-check (16 GB read back at the 100 MB/s or more a single stream from Cloud
-Storage should give, the module check, the copy to `bots/`) is about 5
-minutes; the task's timeout is an hour, and the runner takes no new
+check (1 GiB read back at the 100 MB/s or more a single stream from Cloud
+Storage should give, the module check, the measurement, the copy to
+`bots/`) is a minute or two; the task's timeout is an hour, and the runner takes no new
 submission after 50 minutes (`OBGL_FINALIZE_STOP_AFTER=3000`). A runner
 stopped part way loses nothing: the next one checks the submission again,
 and after 3 starts it is rejected as interrupted.

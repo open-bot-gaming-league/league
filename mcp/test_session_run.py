@@ -349,6 +349,25 @@ def test_reservations_rise_from_what_the_table_ran_with_and_stop_at_a_seat():
     assert sr.raise_for(m, [{"name": "Mine", "memory_bytes": SEAT}], {**base, "Mine": SEAT}) == ["Mine"]
 
 
+def test_a_bot_with_data_has_the_seat_less_its_data():
+    # A seat holds memory and data together: Mine's 300 MiB of data leave it
+    # SEAT - 300 MiB, the most a raise gives it, and outgrowing that is a whole seat.
+    data = 300 << 20
+    plan = {**PLAN, "challenger": {**PLAN["challenger"], "data_bytes": data}}
+    m = sr.memory_of(plan)
+    assert m["full"]["Mine"] == SEAT - data and m["full"]["F0"] == SEAT
+    base = dict(m["bots"])
+    assert sr.raise_for(m, [{"name": "Mine", "memory_bytes": SEAT - data - 1}], base) == []
+    assert m["raised"]["Mine"] == SEAT - data
+    assert sr.raise_for(m, [{"name": "Mine", "memory_bytes": SEAT - data}], {**base, "Mine": SEAT - data}) == ["Mine"]
+    # never reserved: seated with its whole seat, and counted so
+    unreserved = {**plan, "challenger": {k: v for k, v in plan["challenger"].items() if k != "memory_bytes"}}
+    assert sr.memory_of(unreserved)["bots"]["Mine"] == SEAT - data
+    # a session's progress kept before the plan said data has no full: its seat stands
+    old = {k: v for k, v in sr.memory_of(PLAN).items() if k != "full"}
+    assert sr.raise_for(old, [{"name": "Mine", "memory_bytes": SEAT}], {**base, "Mine": SEAT}) == ["Mine"]
+
+
 def test_many_tables_of_one_wave_outgrowing_raise_once():
     """Ten tables seated with the same reservation, outgrowing at it in one
     step, are one measurement: one RAISE, no stop, ten counted."""

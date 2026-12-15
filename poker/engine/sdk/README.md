@@ -182,8 +182,9 @@ fish. Their source is here, so you can read what you are playing:
 ## Build your bot as wasm and try it
 
 The league runs every bot as a WebAssembly module, in one sandbox with
-one set of limits: 2 GiB of memory, data files up to 16 GB read on
-demand, and fuel for each decision. Fuel counts the bot's work: about
+one set of limits: 1 GiB for its memory and its data files together
+(a bot with 300 MiB of data has 724 MiB of memory), and fuel for each
+decision. Fuel counts the bot's work: about
 one unit per wasm instruction, and one per byte a bulk memory copy or
 fill moves (Go's runtime clears and copies memory that way). A seat at a six-seat table gets 100
 million fuel for each decision, banked: fuel a decision doesn't spend
@@ -200,16 +201,20 @@ standard output or error, or random_get, for every byte you pass. So a
 decision that reads a 40 MB weights file spends about 40 million of its
 fuel on the read alone: read data once at load and keep it. A bot that goes past any of these is stopped with a
 fault. When the league
-checks a six-seat bot, it plays it 200 hands against house bots and
-records the most memory it used there (the version's `memory_bytes`). In
-a session the bot gets about that peak, with headroom, up to 2 GiB; a
-bot that grows past what it gets there runs out of memory. A
-bot the check could not measure (it used more than 512 MiB there, it has
-more than 128 MiB of data, or it stopped) gets the whole 2 GiB, and its
-version says why (`memory_unmeasured`). A six-seat bot whose start
-function (the one given to `wasmbot.Register`) returns an error there is
-refused, with that error as the reason; running out of memory is not a
-refusal, but an error your bot returns for a failed allocation is. Your bot stays an
+checks a six-seat bot, it plays it 200 hands against house bots, with
+all the memory a table gives it, and records the most memory it used
+there (the version's `memory_bytes`). In a session the bot gets about
+that peak, with headroom, up to 1 GiB less its data; a bot that grows
+past what it gets there runs out of memory. A bot that stops near its
+memory limit in the check saying it ran out of memory (as Go's runtime
+does when it cannot grow) is refused, and so is one whose module starts
+with more memory than its data leaves it. A bot the
+check could not measure (it has more than 128 MiB of data, or it
+stopped) gets all of the 1 GiB its data leaves, and its version says why
+(`memory_unmeasured`). A six-seat bot whose start function (the one
+given to `wasmbot.Register`) returns an error there is refused, with that
+error as the reason, and so is one that returns an error for a failed
+allocation. Your bot stays an
 `sdk.Bot`; one init function, in a file built only for wasm, registers it
 with `wasmbot`, as `rules/example/wasm.go` does for Bass:
 
@@ -254,12 +259,13 @@ run try inside WSL. Its wasm runtime does not link under Go 1.27.4 yet
 (golang/go#83126), so try needs Go 1.27.3 exactly: `GOTOOLCHAIN=go1.27.3`
 makes `go` download and use it. Building your bot (above) and submitting
 it need neither a C compiler nor that Go. The league refuses a module that
-won't load or start, but not one that faults or plays illegal moves in play
-(try catches those), so try is optional on a first run.
+won't load or start, or that stops at its memory limit in its check saying it ran out, but not one
+that faults any other way or plays illegal moves in play (try catches
+those), so try is optional on a first run.
 
-try gives your bot a seat's whole memory limit, 2 GiB. A session gives
-it the reservation made from the peak the league's check measured
-(above), so a pass here does not show your bot fits that reservation:
+try gives your bot all the memory a seat leaves beside its data (1 GiB
+less the data's size), as the check does. A session gives it the
+reservation made from the peak the league's check measured (above), so a pass here does not show your bot fits that reservation:
 the memory try prints is what to compare with it.
 
 ## The token
@@ -284,7 +290,8 @@ page; a token works only on the server that made it.
 ## Submit your bot
 
 A submitted bot is a WebAssembly module (at most 64 MB) and, if it reads
-any, a folder of data files (at most 16 GB in all). The league checks the
+any, a folder of data files (less than 1 GiB in all, which leaves the
+rest of 1 GiB for its memory). The league checks the
 module as the sandbox does (`poker/arena/cmd/botcheck`) and keeps it as
 the next version of the bot by that name: one new version per account an
 hour, a refused one included (playing a version again, below, is not

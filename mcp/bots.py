@@ -110,10 +110,15 @@ NOT_SIX_SEAT = ("the league takes six-seat bots only: build it with -tags obgl_r
 BUSY_CHECKING = "your last submission is still being checked: wait for its answer, then submit again"
 
 
+# A seat holds a bot's wasm memory and its data together, this much in all
+# (session.SeatMemory): on Cloud Run its data is on a disk that is memory.
+SEAT_BYTES = 1 << 30
+
+
 @dataclass(frozen=True)
 class Limits:
     wasm_bytes: int = 64 << 20
-    data_bytes: int = 16 << 30
+    seat_bytes: int = SEAT_BYTES  # its data must leave it memory: less than this in all
     data_files: int = 1000
     path_bytes: int = 200
     per_hour: int = 1  # finalized submissions per account in any hour (0: no limit)
@@ -379,8 +384,9 @@ class Bots:
             if any(p in seen for p in parents):
                 problems.append(f"data file {path!r}: its folder is also a file of the bot's")
         total = sum(f["size"] for f in data)
-        if total > lim.data_bytes:
-            problems.append(f"data: {total:,} bytes in all is over the {lim.data_bytes:,}-byte cap")
+        if total >= lim.seat_bytes:
+            problems.append(f"data: {total:,} bytes in all leaves the bot no memory: its memory and its data together "
+                            f"are at most {lim.seat_bytes:,} bytes ({lim.seat_bytes >> 20} MiB)")
         if problems:
             raise Refused(400, problems)
         return name, wasm, sorted(data, key=lambda f: f["path"])
@@ -785,7 +791,7 @@ class Bots:
                                 out.write(piece)
                     why = self.measure(module, folder if data else None)
             except BotRefused as refused:
-                log.info("submission %s: refused, it would not start", sid)
+                log.info("submission %s: refused at the check (it would not start, or ran out of memory)", sid)
                 return {"refused": str(refused).splitlines()}
             except subprocess.TimeoutExpired:
                 log.warning("submission %s: its memory measurement timed out", sid)

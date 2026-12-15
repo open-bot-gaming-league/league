@@ -1,6 +1,7 @@
 package session
 
 import (
+	"fmt"
 	"io/fs"
 	"time"
 
@@ -37,11 +38,56 @@ func Limits() arena.Limits {
 func Seat(p *arena.Program, data fs.FS) (*arena.Bot, error) { return SeatWithin(p, data, 0) }
 
 // SeatWithin is Seat with the bot's wasm memory limited to memory bytes
-// (0: Limits' own).
+// (0: all a seat holds). A seat holds a bot's memory and its data together
+// (SeatMemory), so the limit is never more than the seat less the size of
+// the data it is given (MemoryFor): the data as staged, whatever a plan
+// said of it. Data that fills the seat is an error (*DataTooLarge).
 func SeatWithin(p *arena.Program, data fs.FS, memory uint64) (*arena.Bot, error) {
+	size, err := DataBytes(data)
+	if err != nil {
+		return nil, err
+	}
+	most := MemoryFor(size)
+	if most == 0 {
+		return nil, &DataTooLarge{Bytes: size}
+	}
 	l := Limits()
-	l.MemoryBytes = memory
+	l.MemoryBytes = most
+	if memory != 0 {
+		l.MemoryBytes = min(memory, most)
+	}
 	return p.Start(arena.Config{Data: data, Ring: true, Limits: l})
+}
+
+// DataBytes is the size of every file in data (nil: none), in bytes.
+func DataBytes(data fs.FS) (uint64, error) {
+	if data == nil {
+		return 0, nil
+	}
+	var n uint64
+	err := fs.WalkDir(data, ".", func(name string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		info, err := fs.Stat(data, name) // a file's own size, through a link
+		if err != nil {
+			return err
+		}
+		n += uint64(info.Size())
+		return nil
+	})
+	if err != nil {
+		return 0, fmt.Errorf("session: the size of a bot's data: %w", err)
+	}
+	return n, nil
+}
+
+// DataTooLarge is a bot whose data leaves its seat no memory: Bytes of
+// data, the seat holds SeatMemory in all.
+type DataTooLarge struct{ Bytes uint64 }
+
+func (e *DataTooLarge) Error() string {
+	return fmt.Sprintf("its data, %d bytes, fills the %d MiB a seat holds for its memory and data together", e.Bytes, SeatMemory()>>20)
 }
 
 // RingTag is the build tag that makes a Go bot a ring module (package

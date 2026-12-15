@@ -99,6 +99,20 @@ type Program struct {
 // SHA256 is the module's sha256, in hex: what plays, for a record.
 func (p *Program) SHA256() string { return p.sha256 }
 
+// MemoryMinimum is the linear memory the module's exported memory starts
+// with, in bytes (0 if it exports none): a limit below it fails every
+// start.
+func (p *Program) MemoryMinimum() uint64 {
+	for _, e := range p.module.Exports() {
+		if e.Name() == "memory" {
+			if m := e.Type().MemoryType(); m != nil {
+				return m.Minimum() * 64 << 10
+			}
+		}
+	}
+	return 0
+}
+
 // Compile checks and compiles a bot module. It is rejected if it is not
 // valid wasm, imports anything but the WASI preview 1 functions, or does
 // not export what the ABI asks (package abi).

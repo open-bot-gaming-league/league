@@ -469,19 +469,22 @@ async def test_the_tables_are_what_the_job_holds(sessionplan):
     peak; the plan has as many tables as fit, each seat with its limit."""
     asked = []
     planner = GoPlanner(sessionplan)
-    q = SessionQueue(MemoryStore(), lambda r: asked.append(r) or planner(r), Published(), memory=16 << 30)
+    q = SessionQueue(MemoryStore(), lambda r: asked.append(r) or planner(r), Published(), memory=8 << 30)
     ix = await q.add(ME, MINE, POOL, session_id="s-1")
-    assert asked[0]["memory_bytes"] == 16 << 30 and asked[0]["tables"] == 8
+    assert asked[0]["memory_bytes"] == 8 << 30 and asked[0]["tables"] == 8
     assert asked[0]["pool"][0] == {"name": "Badger", "module_sha": B, "peak_bytes": 40 << 20, "data_sha": C, "data_bytes": 600}
     plan = ix["plan"]
-    # Orca's 100 MiB peak reserves 150 MiB: 2 GiB + 5 x 150 MiB a table, in 16 GiB less the job's own 1 GiB
-    assert plan["tables"] == (15 << 30) // ((2 << 30) + 5 * (150 << 20)) == 5
-    assert [e["memory_bytes"] for e in [plan["challenger"], *plan["pool"]]] == [2 << 30, 64 << 20, 150 << 20]
+    # Mine, never measured, has all a seat (1 GiB) leaves beside its 600 bytes of data; Orca's 100 MiB peak
+    # reserves 150 MiB: in 8 GiB less the job's own 1 GiB and the data (one sha), 4 tables
+    seat = 1 << 30
+    assert plan["tables"] == ((7 << 30) - 600) // ((seat - 600) + 5 * (150 << 20)) == 4
+    assert [e["memory_bytes"] for e in [plan["challenger"], *plan["pool"]]] == [seat - 600, 64 << 20, 150 << 20]
+    assert [e.get("data_bytes") for e in [plan["challenger"], *plan["pool"]]] == [600, 600, None]
     unmeasured = [POOL[0], Seat("New", B, "gs://house/ring/tgen.wasm")]
     ix = await q.add(ME, MINE, unmeasured, session_id="s-2")
-    assert ix["plan"]["tables"] == 1 and ix["plan"]["pool"][1]["memory_bytes"] == 2 << 30
+    assert ix["plan"]["tables"] == 1 and ix["plan"]["pool"][1]["memory_bytes"] == seat
     with pytest.raises(QueueError, match="one table needs"):
-        await SessionQueue(MemoryStore(), planner, Published(), memory=4 << 30).add(ME, MINE, unmeasured, session_id="s-3")
+        await SessionQueue(MemoryStore(), planner, Published(), memory=6 << 30).add(ME, MINE, unmeasured, session_id="s-3")
 
 
 def test_env_memory(sessionplan):

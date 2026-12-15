@@ -194,7 +194,7 @@ func reservesOf(peaks botFlags, on bool) (map[string]uint64, error) {
 		if !ok || name == "" || err != nil || bytes == 0 {
 			return nil, fmt.Errorf("ringtable: -peak %q is not Name=bytes", p)
 		}
-		out[name] = session.Reserve(bytes)
+		out[name] = session.Reserve(bytes, 0) // with data, the seat is limited to less (session.SeatWithin): this bounds it
 	}
 	return out, nil
 }

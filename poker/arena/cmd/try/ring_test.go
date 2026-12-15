@@ -228,3 +228,33 @@ func TestBeginnersAreTheSessionPool(t *testing.T) {
 		}
 	}
 }
+
+// A bot's memory beside its data is the seat less its data, counted
+// through links, and none when its data fills the seat.
+func TestBeside(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "w"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "w", "a"), make([]byte, 3000), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	far := filepath.Join(t.TempDir(), "b")
+	if err := os.WriteFile(far, make([]byte, 1000), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(far, filepath.Join(dir, "b")); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		dir        string
+		seat, want uint64
+	}{{"", 1 << 20, 1 << 20}, {dir, 1 << 20, 1<<20 - 4000}, {dir, 4000, 0}, {dir, 3999, 0}} {
+		if got, err := beside(c.dir, c.seat); err != nil || got != c.want {
+			t.Errorf("beside(%q, %d) = %d, %v; want %d", c.dir, c.seat, got, err, c.want)
+		}
+	}
+	if _, err := beside(filepath.Join(dir, "none"), 1<<20); err == nil {
+		t.Error("a data folder that isn't there: no error")
+	}
+}

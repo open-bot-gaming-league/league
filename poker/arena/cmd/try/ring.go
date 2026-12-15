@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -44,6 +45,36 @@ const you = "You"
 // of its decisions was played for it (an illegal move or an error).
 // tryClock is the table's clock: nil, the wall clock; a test's otherwise.
 var tryClock session.Clock
+
+// beside is the memory a seat of seat bytes leaves a bot whose data is in
+// dir ("" for none), the seat holding its memory and its data together: 0
+// if its data fills the seat. try works it out itself, not from the
+// session package, so that it builds against the session code a released
+// league runs.
+func beside(dir string, seat uint64) (uint64, error) {
+	var n uint64
+	if dir != "" {
+		data := os.DirFS(dir)
+		err := fs.WalkDir(data, ".", func(name string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return err
+			}
+			info, err := fs.Stat(data, name) // a file's own size, through a link
+			if err != nil {
+				return err
+			}
+			n += uint64(info.Size())
+			return nil
+		})
+		if err != nil {
+			return 0, fmt.Errorf("the size of %s: %w", dir, err)
+		}
+	}
+	if n >= seat {
+		return 0, nil
+	}
+	return seat - n, nil
+}
 
 func ring(w io.Writer, path, data, fishData string, hands, seconds int, seed uint64) error {
 	if hands < 1 {
@@ -94,14 +125,18 @@ func ring(w io.Writer, path, data, fishData string, hands, seconds int, seed uin
 		}
 	}
 	l := session.Limits().Filled()
+	memory, err := beside(data, l.MemoryBytes)
+	if err != nil {
+		return err
+	}
 	clock := "no clock"
 	if seconds > 0 {
 		clock = fmt.Sprintf("or %d s of play", seconds)
 	}
 	fmt.Fprintf(w, "%s (sha256 %.12s), a six-seat table of up to %d hands (%s), seed %d\n", path, mine.Module, hands, clock, seed)
 	fmt.Fprintf(w, "chairs: %s\n", strings.Join(names, ", "))
-	fmt.Fprintf(w, "limits: %d MiB memory; %.3g fuel a decision, banked, at most %.3g in one; %v a decision; load %.3g fuel, %v\n\n",
-		l.MemoryBytes>>20, float64(l.FuelPerDecision), float64(l.DecisionFuel), l.DecisionTimeout, float64(l.StartFuel), l.StartTimeout)
+	fmt.Fprintf(w, "limits: %d MiB memory and data together (%d MiB memory beside your data); %.3g fuel a decision, banked, at most %.3g in one; %v a decision; load %.3g fuel, %v\n\n",
+		l.MemoryBytes>>20, memory>>20, float64(l.FuelPerDecision), float64(l.DecisionFuel), l.DecisionTimeout, float64(l.StartFuel), l.StartTimeout)
 	seat := func(_ int, e session.Entrant) (sdk.Bot, error) { return mods[e.Name].Start() }
 	recs, err := session.Run(context.Background(), p, session.Options{Seat: seat, Sink: discard{}, Clock: tryClock})
 	if err != nil {
@@ -136,7 +171,7 @@ func ring(w io.Writer, path, data, fishData string, hands, seconds int, seed uin
 		perDecision = me.Fuel / uint64(me.Decisions)
 	}
 	fmt.Fprintf(w, "your bot: %d decisions; fuel %.3g a decision (most %.3g), load %.3g in %d ms; memory %d MiB of %d\n",
-		me.Decisions, float64(perDecision), float64(me.MaxFuel), float64(me.StartFuel), me.Wall.StartMS, me.Memory>>20, l.MemoryBytes>>20)
+		me.Decisions, float64(perDecision), float64(me.MaxFuel), float64(me.StartFuel), me.Wall.StartMS, me.Memory>>20, memory>>20)
 	if me.Output != "" {
 		fmt.Fprintf(w, "\nthe start of its output:\n%s\n", me.Output[:min(len(me.Output), outputShown)])
 	}

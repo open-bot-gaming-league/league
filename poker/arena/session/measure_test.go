@@ -23,15 +23,15 @@ func measureHouse(t *testing.T) []*Module {
 }
 
 // A bot that plays the check's table is measured, the same each time; one
-// whose memory outgrows the check's limit, or that stops, is not; one that
-// will not start is refused. A bot's data is mounted as it is in a
+// that stops is not; one that will not start, or runs out of memory, is
+// refused. A bot's data is mounted as it is in a
 // session (without it, tgen will not start).
 func TestMeasure(t *testing.T) {
 	house := measureHouse(t)
 	tgen := program(t, "tgen")
 	m, why, err := Measure(tgen, "../guests/tgen/animals/badger", house)
 	peak := m.Peak
-	if err != nil || why != "" || peak == 0 || peak >= MeasureLimit {
+	if err != nil || why != "" || peak == 0 || peak >= SeatMemory() {
 		t.Fatalf("badger: peak %d, why %q, err %v", peak, why, err)
 	}
 	if m.Decision <= 0 || m.Decision >= time.Second {
@@ -49,7 +49,10 @@ func TestMeasure(t *testing.T) {
 	if m, why, err := Measure(program(t, "recurse"), "", house); err != nil || m != (Measurement{}) || !strings.Contains(why, "stopped in the check (trap:") {
 		t.Errorf("recurse: %+v, why %q, err %v", m, why, err)
 	}
-	if m, why, err := Measure(program(t, "membomb"), "", house); err != nil || m != (Measurement{}) || !strings.Contains(why, "more than the 512 MiB") {
+	// One that stops near its memory limit saying it ran out is refused,
+	// the reason naming what a table gives it.
+	if m, why, err := Measure(program(t, "membomb"), "", house); !errors.As(err, &refused) || m != (Measurement{}) || why != "" ||
+		refused.Reason != OutOfMemory(0) || !strings.HasPrefix(refused.Reason, "it stopped near its memory limit in the check, saying it ran out of memory") {
 		t.Errorf("membomb: %+v, why %q, err %v", m, why, err)
 	}
 	if _, _, err := Measure(tgen, "", nil); err == nil {

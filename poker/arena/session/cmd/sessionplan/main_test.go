@@ -120,44 +120,59 @@ func TestSHAReadsAPlanAsTheJobDoes(t *testing.T) {
 
 // The tables are as many as the job's memory holds: the challenger at the
 // seat limit and each other chair at the pool's largest reservation, the
-// data counted once a sha; each entrant carries its reservation.
+// data counted once a sha; each entrant carries its reservation, at most
+// what the seat leaves it beside its data, and its data's size.
 func TestTablesFitTheMemory(t *testing.T) {
-	const gib = 1 << 30
-	pool := `[{"name": "B", "module_sha": "` + shaB + `", "data_sha": "` + shaA + `", "data_bytes": 1073741824, "peak_bytes": 41943040},
-		{"name": "O", "module_sha": "` + shaA + `", "data_sha": "` + shaA + `", "data_bytes": 1073741824, "peak_bytes": 104857600}]`
-	ask16 := func(want int, pool string) (session.Plan, error) {
-		got, err := ask(t, `{"session": "s", "tables": `+strconv.Itoa(want)+`, "memory_bytes": 17179869184, "seed": "3",
+	const gib, mib = 1 << 30, 1 << 20
+	seat := session.SeatMemory()
+	pool := `[{"name": "B", "module_sha": "` + shaB + `", "data_sha": "` + shaA + `", "data_bytes": 209715200, "peak_bytes": 41943040},
+		{"name": "O", "module_sha": "` + shaA + `", "data_sha": "` + shaA + `", "data_bytes": 209715200, "peak_bytes": 104857600}]`
+	ask8 := func(want int, pool string) (session.Plan, error) {
+		got, err := ask(t, `{"session": "s", "tables": `+strconv.Itoa(want)+`, "memory_bytes": 8589934592, "seed": "3",
 			"challenger": {"name": "M", "module_sha": "`+shaA+`"}, "pool": `+pool+`}`)
 		var p session.Plan
 		json.Unmarshal(got, &p)
 		return p, err
 	}
-	p, err := ask16(8, pool)
+	p, err := ask8(8, pool)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// O's 100 MiB peak reserves 150 MiB: a table is 2 GiB + 5 x 150 MiB;
-	// 16 GiB less 1 GiB of the job's own and 1 GiB of data (one sha).
-	table := uint64(2*gib + 5*150<<20)
-	if want := int((16*gib - session.Overhead - gib) / table); p.Tables != want || want != 5 {
+	// O's 100 MiB peak reserves 150 MiB: a table is the seat (1 GiB) + 5 x
+	// 150 MiB; 8 GiB less 1 GiB of the job's own and 200 MiB of data (one sha).
+	table := seat + 5*150*mib
+	if want := int((8*gib - session.Overhead - 200*mib) / table); p.Tables != want || want != 3 {
 		t.Fatalf("%d tables, want %d", p.Tables, want)
 	}
-	if p.Challenger.Memory != 2*gib || p.Pool[0].Memory != 64<<20 || p.Pool[1].Memory != 150<<20 {
+	if p.Challenger.Memory != seat || p.Pool[0].Memory != 64*mib || p.Pool[1].Memory != 150*mib ||
+		p.Challenger.DataBytes != 0 || p.Pool[0].DataBytes != 200*mib || p.Pool[1].DataBytes != 200*mib {
 		t.Fatalf("reserved %d, %d, %d", p.Challenger.Memory, p.Pool[0].Memory, p.Pool[1].Memory)
 	}
-	if p, _ := ask16(2, pool); p.Tables != 2 {
+	if p, _ := ask8(2, pool); p.Tables != 2 {
 		t.Fatalf("%d tables, want the 2 asked for", p.Tables)
 	}
-	// A defender never measured is reserved the whole seat limit.
-	unmeasured := `[{"name": "B", "module_sha": "` + shaB + `", "peak_bytes": 41943040}, {"name": "N", "module_sha": "` + shaA + `"}]`
-	if p, err := ask16(8, unmeasured); err != nil || p.Pool[1].Memory != 2*gib || p.Tables != int((16*gib-session.Overhead)/(12*gib)) {
+	// A defender never measured is reserved all the seat leaves beside its data.
+	unmeasured := `[{"name": "B", "module_sha": "` + shaB + `", "peak_bytes": 41943040}, {"name": "N", "module_sha": "` + shaA + `", "data_sha": "` + shaC + `", "data_bytes": 314572800}]`
+	if p, err := ask8(8, unmeasured); err != nil || p.Pool[1].Memory != seat-300*mib || p.Tables != int((8*gib-session.Overhead-300*mib)/(seat+5*(seat-300*mib))) {
 		t.Fatalf("%d tables, N reserved %d, %v", p.Tables, p.Pool[1].Memory, err)
+	}
+	// A challenger never measured has all the seat leaves beside its data.
+	got, err := ask(t, `{"session": "s", "tables": 1, "memory_bytes": 8589934592, "seed": "3",
+		"challenger": {"name": "M", "module_sha": "`+shaA+`", "data_sha": "`+shaC+`", "data_bytes": 314572800}, "pool": `+pool+`}`)
+	var withData session.Plan
+	if err != nil || json.Unmarshal(got, &withData) != nil || withData.Challenger.Memory != seat-300*mib || withData.Challenger.DataBytes != 300*mib {
+		t.Fatalf("a challenger with 300 MiB of data: %+v, %v", withData.Challenger, err)
+	}
+	// Data that fills the seat leaves it no memory: refused.
+	full := `[{"name": "F", "module_sha": "` + shaB + `", "data_sha": "` + shaC + `", "data_bytes": ` + strconv.FormatUint(seat, 10) + `}]`
+	if _, err := ask8(1, full); err == nil || !strings.Contains(err.Error(), "F's memory and data") {
+		t.Fatalf("data the size of a seat: %v", err)
 	}
 }
 
 // A challenger measured at its check is reserved from its peak, so a job
 // holds more of its tables; one never measured keeps the whole seat
-// limit (the day's 8 GiB job: 2 tables).
+// limit (an 8 GiB job: 5 tables).
 func TestMeasuredChallengerPacksMoreTables(t *testing.T) {
 	plan := func(peak uint64) session.Plan {
 		t.Helper()
@@ -175,7 +190,7 @@ func TestMeasuredChallengerPacksMoreTables(t *testing.T) {
 		}
 		return p
 	}
-	if p := plan(0); p.Tables != 2 || p.Challenger.Memory != session.SeatMemory() {
+	if p := plan(0); p.Tables != 5 || p.Challenger.Memory != session.SeatMemory() {
 		t.Errorf("never measured: %d tables, challenger reserved %d MiB", p.Tables, p.Challenger.Memory>>20)
 	}
 	if p := plan(44 << 20); p.Tables != session.MaxTables || p.Challenger.Memory != session.ChallengerFloor {
@@ -197,8 +212,8 @@ func TestOpenPlan(t *testing.T) {
 	if err := json.Unmarshal(got, &p); err != nil {
 		t.Fatal(err)
 	}
-	want, err := session.OpenPlan("s-2", 9, session.Entrant{Name: "Mine", Module: shaA, Memory: session.ChallengerReserve(41943040)},
-		[]session.Entrant{{Name: "Badger", Module: shaB, Memory: session.Reserve(20971520)}}, 0)
+	want, err := session.OpenPlan("s-2", 9, session.Entrant{Name: "Mine", Module: shaA, Memory: session.ChallengerReserve(41943040, 0)},
+		[]session.Entrant{{Name: "Badger", Module: shaB, Memory: session.Reserve(20971520, 0)}}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

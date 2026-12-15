@@ -38,9 +38,9 @@ func check(wasm []byte) (*arena.Program, int32, error) {
 // measure is a checked bot's memory line: "memory <bytes>", its peak at a
 // table against house (session.Measure) with its data in dataDir, or
 // "memory unmeasured: <why>" for a bot that has none (a heads-up bot,
-// which a ring table does not seat; one that outgrew the check's memory
-// or stopped). err is a *session.Refused for a bot that would not start,
-// else the measurement's own failure.
+// which a ring table does not seat; one that stopped). err is a
+// *session.Refused for a bot that cannot play (it would not start, or ran
+// out of memory), else the measurement's own failure.
 func measure(p *arena.Program, v int32, dataDir string, house []*session.Module) (string, error) {
 	if v != abi.Version {
 		return "memory unmeasured: a heads-up bot, which plays no ring table", nil

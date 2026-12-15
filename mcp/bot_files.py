@@ -21,7 +21,7 @@ as it is, so no coach may ever write one: uploads go only to upload keys,
 and are moved only to bot keys, whose last part is hex, never ".native".
 
 Uploads never pass through the server's request handling in production:
-a 16 GB data file cannot (Cloud Run caps an HTTP/1 request at 32 MiB, see
+a data file of hundreds of MiB cannot (Cloud Run caps an HTTP/1 request at 32 MiB, see
 deploy/cloudrun/BOT-STORAGE.md). The server starts an upload session for
 each file, of the file's declared size, and the client sends the bytes
 straight to it by Cloud Storage's resumable upload protocol:

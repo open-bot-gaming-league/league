@@ -44,7 +44,7 @@ func TestTheSDKReadmeStatesTheSeatLimits(t *testing.T) {
 		return s
 	}
 	for _, want := range []string{
-		"2 GiB of memory",
+		fmt.Sprintf("%d GiB for its memory and its data files together", l.MemoryBytes>>30),
 		fmt.Sprintf("gets %s fuel for each decision, banked", words(l.FuelPerDecision)),
 		fmt.Sprintf("may spend up to %s, which is also the bank at the start", words(l.DecisionFuel)),
 		fmt.Sprintf("has %d seconds of wall clock", l.DecisionTimeout/time.Second),
@@ -55,7 +55,22 @@ func TestTheSDKReadmeStatesTheSeatLimits(t *testing.T) {
 			t.Errorf("the SDK README does not say %q", want)
 		}
 	}
-	if l.MemoryBytes != 2<<30 || arena.DefaultLimits().DecisionFuel != l.DecisionFuel {
+	sdk, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "SDK.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := fmt.Sprintf("with %d GiB for its memory and its data files together", l.MemoryBytes>>30); !strings.Contains(string(sdk), want) {
+		t.Errorf("docs/SDK.md does not say %q", want)
+	}
+	// The league's submit check refuses data that leaves a bot no memory by the same number.
+	bots, err := os.ReadFile(filepath.Join("..", "..", "..", "mcp", "bots.py"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := fmt.Sprintf("\nSEAT_BYTES = %d << 30\n", l.MemoryBytes>>30); !strings.Contains(string(bots), want) {
+		t.Errorf("mcp/bots.py does not say %q", want)
+	}
+	if l.MemoryBytes != 1<<30 || arena.DefaultLimits().DecisionFuel != l.DecisionFuel {
 		t.Fatalf("limits moved: %+v", l)
 	}
 }

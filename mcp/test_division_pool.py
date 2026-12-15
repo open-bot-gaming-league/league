@@ -351,38 +351,33 @@ def test_the_session_page_names_no_other_account():
 
 
 def test_a_lightweight_session_starts_whatever_data_other_coaches_filed(sessionplan, fish_file, tmp_path):
-    """Five coaches with a 16 GiB version each: no table holds them all,
-    so the draw leaves out the largest until one fits; the session queues
-    with coaches in it, never failing for others' data."""
+    """Five coaches with a 16 GiB version each, filed before a seat held a
+    bot's memory and data together in 1 GiB: no seat holds any of them, so
+    each is left out of the draw, and the session queues all the same."""
     w = World(sessionplan, fish_file, tmp_path)
     for i in range(5):
-        a = f"github:{10 + i}"
-        w.submit(a, data={"w.bin": os.urandom(64)})
-        sid = asyncio.run(w.store.get("account-bots", a))["versions"][0]["submission"]
-        sub = asyncio.run(w.store.get("bot-submissions", sid))
-        sub["data"][0]["size"] = 16 << 30  # as filed with 16 GiB: the bound reads the declared size
-        asyncio.run(w.store.put("bot-submissions", sid, sub))
+        _big(w, f"github:{10 + i}")
     w.submit(ME)
     _, ix = w.start()
-    assert 1 <= ix["plan"]["league"] < 5 and ix["pool"] == "lightweight"
+    assert ix["plan"].get("league", 0) == 0 and ix["pool"] == "lightweight"
+    assert ix["left_out"] == [f"mybot v1 #{i}" for i in range(2, 7)]  # named apart from the challenger
 
 
-def test_the_draw_leaves_out_the_largest_data_first(sessionplan, fish_file, tmp_path):
-    """Two coaches with 16 GiB and four with little: leaving out one of the
-    16 GiB versions is enough, so five coaches sit, the small four among them."""
+def test_the_draw_leaves_out_the_data_no_seat_holds(sessionplan, fish_file, tmp_path):
+    """Two coaches with 16 GiB and four with little: the two are left out,
+    the four sit."""
     w = World(sessionplan, fish_file, tmp_path)
     for i in range(6):
         a = f"github:{10 + i}"
-        w.submit(a, data={"w.bin": os.urandom(64)})
         if i < 2:
-            sid = asyncio.run(w.store.get("account-bots", a))["versions"][0]["submission"]
-            sub = asyncio.run(w.store.get("bot-submissions", sid))
-            sub["data"][0]["size"] = 16 << 30
-            asyncio.run(w.store.put("bot-submissions", sid, sub))
+            _big(w, a, f"big{i}")
+        else:
+            w.submit(a, data={"w.bin": os.urandom(64)})
     w.submit(ME)
     _, ix = w.start()
     accounts = {e["account"] for e in ix["plan"]["pool"] if e.get("account")}
-    assert ix["plan"]["league"] == 5 and {f"github:{12 + i}" for i in range(4)} <= accounts
+    assert ix["plan"]["league"] == 4 and accounts == {f"github:{12 + i}" for i in range(4)}
+    assert sorted(ix["left_out"]) == ["big0 v1", "big1 v1"]
 
 
 def _big(w, account, name="mybot"):
@@ -394,16 +389,14 @@ def _big(w, account, name="mybot"):
     asyncio.run(w.store.put("bot-submissions", sid, sub))
 
 
-def test_only_the_challengers_own_data_refuses_a_start(sessionplan, fish_file, tmp_path):
-    """A 16 GiB challenger and one coach with a 16 GiB version: no table
-    holds both, so the coach is left out, down to none: the fish fill the
-    chairs and the index names the version left out."""
+def test_a_challenger_whose_data_no_seat_holds_is_refused(sessionplan, fish_file, tmp_path):
+    """A 16 GiB challenger, filed before a seat held a bot's memory and data
+    together in 1 GiB: it can sit at no table, so its session is refused,
+    saying why."""
     w = World(sessionplan, fish_file, tmp_path)
-    _big(w, "github:10", "big")
     _big(w, ME)
-    _, ix = w.start()
-    assert ix["pool"] == "lightweight" and ix["plan"].get("league", 0) == 0 and ix["left_out"] == ["big v1"]
-    assert all(not e.get("account") for e in ix["plan"]["pool"])
+    with pytest.raises(QueueError, match=r"mybot v1's data, 17,179,869,184 bytes, leaves it no memory: a seat holds"):
+        w.start()
 
 
 def test_a_data_file_two_coaches_share_counts_in_both():

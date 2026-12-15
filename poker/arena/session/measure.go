@@ -1,7 +1,9 @@
 package session
 
 import (
+	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/open-bot-gaming-league/league/poker/arena"
@@ -9,14 +11,14 @@ import (
 )
 
 // How a submitted bot's memory is measured when it is checked: it plays
-// MeasureHands hands at a table of its own against house bots, with its
-// memory held to MeasureLimit, and the most wasm memory it used is its
-// peak, from which its sessions reserve its memory. The limit keeps the check small
-// beside the server that runs it; a bot that needs more is not measured,
-// and a session reserves the whole seat limit for it.
+// MeasureHands hands at a table of its own against house bots, with all
+// the memory a table gives it (a seat less its data: MemoryFor), and the
+// most wasm memory it used is its peak, from which its sessions reserve
+// its memory. A bot that stops near that limit saying it ran out of
+// memory, or whose module starts with more memory than its data leaves,
+// is refused.
 const (
 	MeasureHands = 200
-	MeasureLimit = 512 << 20
 	measureSeed  = 1
 )
 
@@ -24,16 +26,16 @@ const (
 // chair 0 of a table of MeasureHands hands, with house filling the other
 // chairs in turn (each started afresh; a defender that faults or busts is
 // replaced the same way, and closed as it stands up), under a ring seat's
-// limits but for its memory, held to MeasureLimit. It returns the bot's
-// Measurement, or, as why, the reason it has none: it faulted (out of the
-// limit's memory, or anything else, which leaves its peak a lower bound).
-// A bot whose constructor returned an error (with its data there) is a
-// *Refused error: it says it cannot play. A fault (out of memory, a trap,
-// ...) is never a refusal: it is a reason the bot has no measurement. A
-// bot that catches a failed allocation under MeasureLimit and returns it
-// as an error is refused too, with that error as the reason. Any other err is
-// the measurement's own failure: no house bot, the data or a house bot
-// that would not load.
+// limits. It returns the bot's Measurement, or, as why, the reason it has
+// none: it stopped (a trap, a deadline, ...), which leaves its peak a
+// lower bound. A bot that cannot play is a *Refused error, its Reason
+// saying why: its constructor returned an error (with its data there),
+// or it caught a failed allocation and returned it as one; it stopped
+// near its memory limit saying it ran out (OutOfMemory; a stop there that
+// says nothing is not a refusal); its module starts with more memory than
+// its data leaves (TooLittleMemory); or its data leaves it none. Any other
+// err is the measurement's own failure: no house bot, the data or a house
+// bot that would not load.
 func Measure(p *arena.Program, dataDir string, house []*Module) (m Measurement, why string, err error) {
 	if len(house) == 0 {
 		return m, "", fmt.Errorf("session: no house bots to measure against")
@@ -44,13 +46,24 @@ func Measure(p *arena.Program, dataDir string, house []*Module) (m Measurement, 
 			return m, "", fmt.Errorf("session: the data to measure with: %w", err)
 		}
 	}
-	bot, err := SeatWithin(p, data, MeasureLimit)
+	size, err := DataBytes(data)
+	if err != nil {
+		return m, "", err
+	}
+	if least := p.MemoryMinimum(); least > MemoryFor(size) {
+		return m, "", &Refused{Reason: TooLittleMemory(size, least)}
+	}
+	bot, err := SeatWithin(p, data, 0)
+	var big *DataTooLarge
+	if errors.As(err, &big) {
+		return m, "", &Refused{Reason: big.Error()}
+	}
 	if err != nil {
 		return m, "", err
 	}
 	if f := bot.Report().Fault; f != nil && f.Kind == arena.FaultStart {
 		bot.Close()
-		return m, "", &Refused{Reason: f.Detail}
+		return m, "", &Refused{Reason: "it would not start: " + f.Detail}
 	}
 	players := []sdk.Bot{bot}
 	// Every bot started is closed: a defender as it stands up (Retire),
@@ -91,8 +104,8 @@ func Measure(p *arena.Program, dataDir string, house []*Module) (m Measurement, 
 	}
 	r := bot.Report()
 	switch {
-	case r.Fault != nil && r.Fault.Kind == arena.FaultMemory:
-		return m, fmt.Sprintf("it needs more than the %d MiB a check gives it", MeasureLimit>>20), nil
+	case r.Fault != nil && r.Fault.Kind == arena.FaultMemory && strings.Contains(r.Fault.Detail, saidOutOfMemory):
+		return m, "", &Refused{Reason: OutOfMemory(size)}
 	case r.Fault != nil:
 		return m, fmt.Sprintf("it stopped in the check (%s: %s)", r.Fault.Kind, r.Fault.Detail), nil
 	}
@@ -112,8 +125,37 @@ type Measurement struct {
 	Decision time.Duration
 }
 
-// Refused is Measure's answer for a bot that said it cannot play: its
-// constructor returned Reason as an error when it started.
+// Refused is Measure's answer for a bot that cannot play, Reason saying
+// why in a sentence a coach can act on.
 type Refused struct{ Reason string }
 
-func (r *Refused) Error() string { return "it would not start: " + r.Reason }
+func (r *Refused) Error() string { return r.Reason }
+
+// saidOutOfMemory is what a Go bot's runtime writes as it aborts when it
+// cannot grow its memory; the arena keeps a bot's last such line in its
+// fault's detail. A memory fault is the arena's inference from where the
+// bot stopped (within its slack of the cap); that alone refuses no bot. A
+// stop there with this line, which the bot itself wrote, does: guest-
+// reported, at a host-observed place, not verified.
+const saidOutOfMemory = "the bot said: fatal error: out of memory"
+
+// OutOfMemory is why a bot with data bytes of data is refused when it
+// stopped near its memory limit in the check, saying it ran out.
+func OutOfMemory(data uint64) string {
+	const said = "it stopped near its memory limit in the check, saying it ran out of memory"
+	if data == 0 {
+		return fmt.Sprintf("%s: it has the %d MiB a table gives a bot's memory and data together", said, SeatMemory()>>20)
+	}
+	return fmt.Sprintf("%s: its %d MiB of data leave it %d MiB of memory, of the %d MiB a table gives a bot's memory and data together",
+		said, mib(data), MemoryFor(data)>>20, SeatMemory()>>20)
+}
+
+// TooLittleMemory is why a bot with data bytes of data is refused when
+// its module starts with least bytes of memory, more than its data leaves.
+func TooLittleMemory(data, least uint64) string {
+	return fmt.Sprintf("its module starts with %d MiB of memory, and its %d MiB of data leave it %d MiB, of the %d MiB a table gives "+
+		"a bot's memory and data together: it could start at no table", mib(least), mib(data), MemoryFor(data)>>20, SeatMemory()>>20)
+}
+
+// mib is n bytes in MiB, rounded up: never "0 MiB" of something it has.
+func mib(n uint64) uint64 { return (n + 1<<20 - 1) >> 20 }

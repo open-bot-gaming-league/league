@@ -17,10 +17,15 @@
 // table against them with its data (-data, a folder; none if not given)
 // (session.Measure), and a second line says the most memory it used,
 // "memory <bytes>", or why it has no measurement, "memory unmeasured:
-// <why>". A bot whose constructor returns an error there (such as a
-// rules bot whose rule file does not parse) cannot be submitted: exit 1,
-// with "it would not start: " and the bot's own error, every line of it,
-// on standard error. A fault (out of memory, a trap) is never a refusal.
+// <why>". A bot that cannot play there cannot be submitted: exit 1, with
+// why on standard error. One whose constructor returns an error (such as a
+// rules bot whose rule file does not parse) says "it would not start: "
+// and the bot's own error, every line of it; one that stops near its
+// memory limit (all a table gives it) saying it ran out, or whose module
+// starts with more memory than its data leaves, says so
+// (session.OutOfMemory, session.TooLittleMemory). Any other fault (a
+// trap, near the memory cap or not) is not a refusal: the bot is
+// unmeasured.
 // Only a six-seat bot that is measured gets this check (not a heads-up
 // one, nor one whose data is not staged).
 //

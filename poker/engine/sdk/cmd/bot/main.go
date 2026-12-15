@@ -1,7 +1,8 @@
 // Command bot submits your bot to the league, lists the ones you have
 // submitted, and reports how their sessions went. A submitted bot is a WebAssembly module (your bot built with
 // GOOS=wasip1) and, if it reads any, a folder of data files: at most 64 MB
-// of module and 16 GB of data. The league checks the module and keeps it
+// of module, and less than 1 GiB of data (a seat holds the bot's memory
+// and its data together, 1 GiB). The league checks the module and keeps it
 // as the next version of the bot by that name; submit waits for that
 // answer. One submission an hour.
 //

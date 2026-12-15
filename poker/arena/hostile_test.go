@@ -342,7 +342,7 @@ func TestHandWrittenGuests(t *testing.T) {
 		// wasmtime charges bulk memory operations a fuel a byte, so fuel
 		// stops a loop of large copies too.
 		"bulk copy": {wasm: func(t *testing.T) []byte {
-			return watModule(t, 2, 0, `(drop (memory.grow (i32.const 16384))) (loop $l (memory.copy (i32.const 0) (i32.const 1) (i32.const 0x3ff00000)) (br $l)) `+checkReply, "")
+			return watModule(t, 2, 0, `(drop (memory.grow (i32.const 8192))) (loop $l (memory.copy (i32.const 0) (i32.const 1) (i32.const 0x1ff00000)) (br $l)) `+checkReply, "")
 		}, fault: FaultDecisionFuel},
 		"version 3":  {wasm: func(t *testing.T) []byte { return watModule(t, 3, 0, checkReply, "") }, fault: FaultABI},
 		"buffer out": {wasm: func(t *testing.T) []byte { return watModule(t, 2, 0x10001, checkReply, "") }, fault: FaultABI},

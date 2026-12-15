@@ -32,7 +32,8 @@ type Limits struct {
 // DefaultLimits are the arena's base limits: a field a caller leaves zero
 // takes its value here. A ring seat (session.Limits) sets its own load
 // fuel and timeout and its fuel a decision (100 million), and takes the
-// rest from here: 2 GiB of memory, a ceiling of a billion for any one
+// rest from here: 1 GiB of memory (which a seat shares with its data:
+// session.SeatWithin), a ceiling of a billion for any one
 // decision and 5 s of wall clock for it. The 20 million a decision here
 // applies only where a caller sets none: the arena's own tests, and the
 // ABI check, which makes no decisions.
@@ -43,7 +44,7 @@ type Limits struct {
 // 1 to 30 fuel a nanosecond.
 func DefaultLimits() Limits {
 	return Limits{
-		MemoryBytes:     2 << 30,
+		MemoryBytes:     1 << 30,
 		StartFuel:       200_000_000_000, // a house bot's load takes 73e9
 		StartTimeout:    60 * time.Second,
 		FuelPerDecision: 20_000_000,

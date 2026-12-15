@@ -120,12 +120,22 @@ RAISE = 1.1  # a bot that outgrew its reservation gets this much more than it wa
 
 def memory_of(plan: Mapping[str, Any]) -> dict:
     """The plan's reservations, as the session's progress keeps them:
-    {challenger, seat (a seat's limit), bots: {name: bytes}, raised: {}}.
-    A bot with no reservation (0 or none) is seated with a whole seat
+    {challenger, seat (what a seat holds), full: {name: bytes}, bots:
+    {name: bytes}, raised: {}}. A seat holds a bot's memory and its data
+    together, so a bot's whole seat (full) is the seat less its data. A
+    bot with no reservation (0 or none) is seated with its whole seat
     (session.Entrant), and counted so."""
     seat = int(plan["limits"][MEMORY])
-    bots = {e["name"]: int(e.get(MEMORY) or 0) or seat for e in [plan["challenger"], *plan["pool"]]}
-    return {"challenger": plan["challenger"]["name"], "seat": seat, "bots": bots, "raised": {}}
+    entrants = [plan["challenger"], *plan["pool"]]
+    full = {e["name"]: seat - int(e.get("data_bytes") or 0) for e in entrants}
+    bots = {e["name"]: int(e.get(MEMORY) or 0) or full[e["name"]] for e in entrants}
+    return {"challenger": plan["challenger"]["name"], "seat": seat, "full": full, "bots": bots, "raised": {}}
+
+
+def whole_seat(m: Mapping[str, Any], name: str) -> int:
+    """The most memory bot name can be given (memory_of's full; a session
+    kept from before it says the seat)."""
+    return int((m.get("full") or {}).get(name, m["seat"]))
 
 
 def ran_with(m: Mapping[str, Any], launches: Sequence[Mapping[str, Any]], t: int) -> dict:
@@ -190,12 +200,13 @@ def raise_for(m: dict, entries: Sequence[Mapping[str, Any]], ran: Mapping[str, i
     full = []
     for e in entries:
         name = e["name"]
-        was = ran.get(name, m["seat"])
-        if was >= m["seat"]:
+        whole = whole_seat(m, name)
+        was = ran.get(name, whole)
+        if was >= whole:
             full.append(name)
             continue
-        now = m["raised"].get(name, m["bots"].get(name, m["seat"]))
-        m["raised"][name] = max(now, min(m["seat"], math.ceil(RAISE * max(int(e.get(MEMORY) or 0), was))))
+        now = m["raised"].get(name, m["bots"].get(name, whole))
+        m["raised"][name] = max(now, min(whole, math.ceil(RAISE * max(int(e.get(MEMORY) or 0), was))))
     return full
 
 

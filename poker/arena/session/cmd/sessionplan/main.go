@@ -181,13 +181,14 @@ func plan(r request) (session.Plan, error) {
 		staged += b
 	}
 	challenger := session.Entrant{Name: r.Challenger.Name, Module: r.Challenger.Module, Data: r.Challenger.Data,
-		Memory: session.ChallengerReserve(r.Challenger.Peak)}
+		Memory: session.ChallengerReserve(r.Challenger.Peak, r.Challenger.DataBytes), DataBytes: r.Challenger.DataBytes}
 	var pool []session.Entrant
 	var reserved []uint64
 	for _, e := range r.Pool {
-		pool = append(pool, session.Entrant{Name: e.Name, Module: e.Module, Data: e.Data, Memory: session.Reserve(e.Peak),
+		memory := session.Reserve(e.Peak, e.DataBytes)
+		pool = append(pool, session.Entrant{Name: e.Name, Module: e.Module, Data: e.Data, Memory: memory, DataBytes: e.DataBytes,
 			Account: e.Account, Version: e.Version})
-		reserved = append(reserved, session.Reserve(e.Peak))
+		reserved = append(reserved, memory)
 	}
 	tables := 0
 	if !r.Open {
