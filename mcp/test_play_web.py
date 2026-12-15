@@ -88,6 +88,12 @@ def test_the_page_shows_only_the_callers_cards_and_its_moves():
     assert "Waiting for Dove" in waiting and "/4/9/" not in waiting
 
 
+def test_a_finished_hand_with_an_uncalled_bet_shows_the_pot_won():
+    from test_ring_view import uncalled
+    page = render(uncalled(), BASE, PUBLIC)
+    assert "Pot: 850." in page and "Jaguar 20450, 0 in" in page and "Jaguar +450" in page, page
+
+
 def test_every_table_page_tells_the_agent_the_faster_ways_near_the_top():
     """The connector, or the API from a coding agent: fewer page loads than
     one fetch per move. On the join page and on every table page, before

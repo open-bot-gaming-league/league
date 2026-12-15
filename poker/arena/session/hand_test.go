@@ -64,6 +64,42 @@ func TestPots(t *testing.T) {
 	}
 }
 
+// A bet no one called stays in the hand's put and inRound, as chips put in,
+// and comes back to its seat in won and as Pots' returned: the state's
+// accounting (API.md), which a view of the pot must take the returned
+// bet out of. Dealt out to the river after its all-ins, a hand's last
+// inRound is a new round's, 0, whatever was returned.
+func TestAnUncalledBetIsPutAndReturned(t *testing.T) {
+	f, c, ch, b := int(engine.ActFold), int(engine.ActCall), int(engine.ActCheck), int(engine.ActBet)
+	six := "2c 3d 4h 5s 6c 7d 8h 9s Tc Jd Qh Ks Ac 2d 3h 4s 5c"
+	// Button 0; 1 posts 50, 2 posts 100. 3 raises to 400, 2 calls; on the
+	// flop 2 checks, 3 bets 550 and 2 folds.
+	h := ring(t, []int{20000, 20000, 20000, 20000, 20000, 20000}, six,
+		[3]int{3, b, 400}, [3]int{4, f, 0}, [3]int{5, f, 0}, [3]int{0, f, 0}, [3]int{1, f, 0}, [3]int{2, c, 400},
+		[3]int{2, ch, 0}, [3]int{3, b, 550}, [3]int{2, f, 0})
+	if !h.Over() {
+		t.Fatal("the hand is not over")
+	}
+	ps, ret := Pots(h)
+	put := 0
+	for _, s := range h.Seats {
+		put += s.Put
+	}
+	if len(ps) != 1 || ps[0].Amount != 850 || ret == nil || *ret != (Blind{Seat: 3, Amount: 550}) || put != 1400 {
+		t.Fatalf("pots %+v, returned %+v, put %d", ps, ret, put)
+	}
+	if s := h.Seats[3]; s.Put != 950 || s.InRound != 550 || h.Won()[3] != 1400 || s.Stack != 20450 {
+		t.Fatalf("the bettor: put %d, inRound %d, won %d, stack %d", s.Put, s.InRound, h.Won()[3], s.Stack)
+	}
+	// All-in on the flop for more than the caller has, then the board.
+	h = ring(t, []int{20000, 20000, 5000, 20000}, deal,
+		[3]int{3, f, 0}, [3]int{0, f, 0}, [3]int{1, c, 100}, [3]int{2, ch, 0},
+		[3]int{1, b, 19900}, [3]int{2, c, 4900})
+	if _, ret := Pots(h); !h.Over() || ret == nil || *ret != (Blind{Seat: 1, Amount: 15000}) || h.Seats[1].InRound != 0 {
+		t.Fatalf("over %v, returned %+v, inRound %d", h.Over(), ret, h.Seats[1].InRound)
+	}
+}
+
 // The first wager of a round after the flop is a bet; before the flop the
 // big blind has opened, so every wager is a raise.
 func TestEventKinds(t *testing.T) {

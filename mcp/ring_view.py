@@ -22,9 +22,15 @@ def _words(e: dict, name: str) -> str:
 def view(s: dict) -> dict:
     """The state as the agent reads it. Amounts are chips (100 a big blind),
     as act's amount is; a seat's "in_round" is its chips in this betting
-    round, which a raise's "to" amount counts from."""
+    round, which a raise's "to" amount counts from. Once a hand is over, a
+    bet no one called ("returned") is back with its seat: in neither the
+    pot nor that seat's "in_round". (The state's put and inRound count it,
+    as chips put in: API.md. A hand dealt out to the river after its
+    all-ins has a new round's inRound, 0, so only what is still in the
+    round comes off it.)"""
     seats = s["seats"]
     you = s.get("you")
+    ret = s.get("returned") or {"seat": -1, "amount": 0}  # only ever there once a hand is over (API.md)
     out = {
         "table": s["table"],
         "hand": s["hand"],
@@ -40,10 +46,11 @@ def view(s: dict) -> dict:
         out["your_cards"] = seats[you]["cards"]
     out["board"] = s["board"]
     out["round"] = ROUNDS[s["round"]] if s["hand"] else None
-    out["pot"] = sum(x["put"] for x in seats)
+    out["pot"] = sum(x["put"] for x in seats) - ret["amount"]
     out["button"] = s["button"]
     out["seats"] = [
-        {"seat": x["chair"], "name": x["name"], "stack": x["stack"], "in_round": x["inRound"], "folded": x["folded"],
+        {"seat": x["chair"], "name": x["name"], "stack": x["stack"], "in_round": x["inRound"] - (min(ret["amount"], x["inRound"]) if x["chair"] == ret["seat"] else 0),
+         "folded": x["folded"],
          "all_in": x["allIn"], **({"cards": x["cards"]} if x["cards"] and x["chair"] != you else {}),
          **({"ai": True} if (x.get("ai") or {}).get("status") == "seated" else {})}
         for x in seats
@@ -60,7 +67,6 @@ def view(s: dict) -> dict:
         actions.append(_words(e, seats[e["seat"]]["name"]))
     out["actions"] = actions
     if s["over"] and s["hand"]:
-        ret = s.get("returned") or {"seat": -1, "amount": 0}
         out["result"] = [
             {"seat": x["chair"], "name": x["name"], "net": x["won"] - x["put"],
              **({"holds": x["holds"]} if x.get("holds") else {})}
