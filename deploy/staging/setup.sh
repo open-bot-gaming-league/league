@@ -151,8 +151,10 @@ missing() {
 # ALLOWED, or the script stops with exit 4. Read as JSON: a policy with
 # no bindings is {"etag": ...}, which a flattened value format prints as
 # ";", not as nothing. Anything but a policy's shape stops it too: an
-# object with an etag and no keys but a policy's, bindings absent or a
-# list, each binding a role and a non-empty list of members, all strings.
+# object with a string etag, no keys but a policy's and none twice (an
+# integer version and a list of auditConfigs when there), bindings absent
+# or a list, each binding a role and a non-empty list of members, all
+# strings.
 # A binding with a condition key, whatever its value, is marked
 # ";condition", so it is never the allowed grant.
 private() {
@@ -165,13 +167,20 @@ private() {
   rc=0
   got=$(printf '%s' "$policy" | python3 -c '
 import json, sys
+def pairs(kv):
+    keys = [k for k, _ in kv]
+    if len(set(keys)) != len(keys):
+        sys.exit(5)
+    return dict(kv)
 try:
-    policy = json.load(sys.stdin)
+    policy = json.load(sys.stdin, object_pairs_hook=pairs)
 except ValueError:
     sys.exit(3)
 def text(x):
     return type(x) is str and x != "" and "\n" not in x and ";" not in x
 if type(policy) is not dict or "etag" not in policy or not set(policy) <= {"etag", "version", "bindings", "auditConfigs"}:
+    sys.exit(5)
+if type(policy["etag"]) is not str or type(policy.get("version", 1)) is not int or type(policy.get("auditConfigs", [])) is not list:
     sys.exit(5)
 bindings = policy.get("bindings", [])
 if type(bindings) is not list:
@@ -188,7 +197,8 @@ for b in bindings:
   case "$rc" in
     0) ;;
     3) echo "setup.sh: S$(printf %02d "$N") printed no IAM policy; stopped" >&2; exit 4 ;;
-    *) echo "setup.sh: S$(printf %02d "$N") policy has an unexpected shape; nothing changed; stopped" >&2; exit 4 ;;
+    5) echo "setup.sh: S$(printf %02d "$N") policy has an unexpected shape; nothing changed; stopped" >&2; exit 4 ;;
+    *) echo "setup.sh: S$(printf %02d "$N") python3 could not read the policy (exit $rc); nothing changed; stopped" >&2; exit 4 ;;
   esac
   if [ -n "$got" ] && [ "$got" != "$allowed" ]; then
     echo "setup.sh: S$(printf %02d "$N") exists with other settings: $(printf %s "$got" | tr '\n' ' '); nothing changed; stopped" >&2

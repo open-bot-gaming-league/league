@@ -161,6 +161,13 @@ for bad in \
   '{"bindings": []}' \
   '{"error": {"code": 503}}' \
   '{"etag": "ACAB", "error": {"code": 503}}' \
+  '{"etag": 7}' \
+  '{"etag": "ACAB", "version": "1"}' \
+  '{"etag": "ACAB", "version": true}' \
+  '{"etag": "ACAB", "auditConfigs": {}}' \
+  '{"etag": "ACAB", "etag": "ACAB"}' \
+  "{\"etag\": \"ACAB\", \"bindings\": [{$INV, $M}], \"bindings\": []}" \
+  "{\"etag\": \"ACAB\", \"bindings\": [{$INV, $M, \"members\": []}]}" \
   '{"etag": "ACAB", "bindings": {}}' \
   '{"etag": "ACAB", "bindings": null}' \
   '{"etag": "ACAB", "bindings": [null]}' \
@@ -188,7 +195,7 @@ done
 # 5a. A ring table service with no grant (its policy has no bindings, or
 # an empty list), or whose one grant is the site's run.invoker (from an
 # earlier run), passes its check, and the site's grant follows.
-for ok in '{"etag": "ACAB"}' '{"bindings": [], "etag": "ACAB", "version": 1}' "$(policy roles/run.invoker "$SITE")"; do
+for ok in '{"etag": "ACAB"}' '{"bindings": [], "etag": "ACAB", "version": 1}' '{"etag": "ACAB", "version": 3, "auditConfigs": []}' "$(policy roles/run.invoker "$SITE")"; do
   : > "$STUB_CALLS"
   STUB_EXISTS=1 STUB_RING_POLICY="$ok" "$HERE/setup.sh" "${ARGS[@]}" > /dev/null || fail "the ring table service's policy $ok stopped the run"
   grep -q -E ' run services add-iam-policy-binding obgl-ring ' "$STUB_CALLS" || fail "no invoker grant after the policy $ok"
@@ -220,6 +227,14 @@ grep -q 'python3 is needed' "$T/nopy.err" || fail "a run without python3 does no
 PATH="$T/nopy" "$T/nopy/bash" "$HERE/setup.sh" --dry-run "${ARGS[@]}" > /dev/null || fail "a dry run without python3 stopped"
 STUB_EXISTS=1 PATH="$T/nopy" "$T/nopy/bash" "$HERE/setup.sh" --project=example-staging --region=us-west1 > /dev/null ||
   fail "a run without --image or python3 stopped"
+# A python3 that fails while reading the policy (here, one that cannot
+# run at all) stops the run at the check with its own message.
+printf '#!/bin/sh\nexit 1\n' > "$T/nopy/python3"
+chmod +x "$T/nopy/python3"
+rc=0
+STUB_EXISTS=1 PATH="$T/nopy" "$T/nopy/bash" "$HERE/setup.sh" "${ARGS[@]}" > /dev/null 2> "$T/nopy.err" || rc=$?
+[ "$rc" = 4 ] || fail "a python3 that fails: expected exit 4, got $rc"
+grep -q -E 'S[0-9]+ python3 could not read the policy \(exit 1\)' "$T/nopy.err" || fail "a python3 that fails: the message does not say so"
 
 # 6. Refuses other projects and missing arguments, calling nothing.
 : > "$STUB_CALLS"
