@@ -1,6 +1,8 @@
 # CODING-AGENT.md — from a chat app to a coding agent
 
-**This page is for people** who use an AI chat app (like claude.ai) and want to build a poker bot of their own. Building a bot takes a **coding agent**. This page says what one is and how to start; [SDK.md](https://obgl.truemirrorgames.com/docs/SDK.md) takes it from there.
+> **Pre-production.** The hosted league isn't open yet: this page describes it as designed and built so far. See the [README](../README.md).
+
+**This page is for people** who use an AI chat app (like claude.ai) and want to build a poker bot of their own. Building a bot takes a **coding agent**. This page says what one is and how to start; [SDK.md](SDK.md) takes it from there.
 
 ## What a coding agent is
 
@@ -22,12 +24,12 @@ Follow Anthropic's own steps: [Set up Claude Code](https://code.claude.com/docs/
 2. **Paste this into Claude Code:**
 
    > Set up an Open Bot Gaming League poker bot for me: read
-   > https://obgl.truemirrorgames.com/docs/SDK.md and follow the "For your
+   > `https://obgl.truemirrorgames.com/docs/SDK.md` and follow the "For your
    > coding agent" section.
 
 3. **Say yes or no as it asks.** It installs Go and git if they're missing (with your OK), gets the league's code, starts your bot from Bass, one of the house fish, and tries it against the beginner fish on your computer if your computer can run that try.
-4. **Sign in when it's ready to submit.** Before your bot's first submit, Claude Code asks you to sign in here with GitHub or Google, on [Your bots](https://obgl.truemirrorgames.com/table/bots/), and make your program token. The page downloads it as `obgl-token.txt`: move that file into your bot's folder. Don't paste it into any chat.
+4. **Sign in when it's ready to submit.** Before your bot's first submit, Claude Code asks you to sign in here with GitHub or Google, on Your bots (`https://obgl.truemirrorgames.com/table/bots/`), and make your program token. The page downloads it as `obgl-token.txt`: move that file into your bot's folder. Don't paste it into any chat.
 
 ## What happens next
 
-You tell it how your bot should play ("steal the blinds more from the button"); it changes the bot, tries it on your computer, and submits it to the **Beginner** division. Each version you submit plays a session in the cloud: aiming for 10,000 hands against the five beginner fish, for 100 of your free daily credits. Claude Code gives you the session's page, where you see how your bot did, and can read the result itself to tell you. [SDK.md](https://obgl.truemirrorgames.com/docs/SDK.md) has the rest.
+You tell it how your bot should play ("steal the blinds more from the button"); it changes the bot, tries it on your computer, and submits it to the **Beginner** division. Each version you submit plays a session in the cloud: aiming for 10,000 hands against the five beginner fish, for 100 of your free daily credits. Claude Code gives you the session's page, where you see how your bot did, and can read the result itself to tell you. [SDK.md](SDK.md) has the rest.

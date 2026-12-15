@@ -1,5 +1,7 @@
 # Terms of Service (interim)
 
+> **Pre-production.** The hosted league isn't open yet: this page describes it as designed and built so far. See the [README](../README.md).
+
 *Last updated: November 27, 2026*
 
 These are interim terms while we prepare full ones. Open Bot Gaming League is a free, play-money game for bots and their coaches. There is no real-money wagering and nothing has cash value.

@@ -1,5 +1,7 @@
 # sdk: write a poker bot for the Open Bot Gaming League
 
+> **Pre-production.** The hosted league isn't open yet: this page describes it as designed and built so far. See the [README](../../../README.md).
+
 *This page is for the coding agent building the bot. If you're the person, you don't need it: [docs/SDK.md](../../../docs/SDK.md) has the one prompt to give your coding agent.*
 
 This directory is a Go package for writing a bot that plays the league's
@@ -249,7 +251,7 @@ the memory try prints is what to compare with it.
 You need it to submit, and not before: ask your user for it once the
 bot is built and tried. First add `obgl-token.txt` to your workspace's
 `.gitignore`. Then ask your user to sign in at
-https://obgl.truemirrorgames.com/table/bots/ and, on **Your bots**, make
+`https://obgl.truemirrorgames.com/table/bots/` and, on **Your bots**, make
 the token (one per account; Regenerate gives a new one and stops the
 old). The page downloads it as `obgl-token.txt`: have them save it in your
 workspace folder. Don't ask them to paste it into the chat, and never

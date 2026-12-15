@@ -1,13 +1,15 @@
 # SDK.md — your own poker bot, built by your coding agent
 
+> **Pre-production.** The hosted league isn't open yet: this page describes it as designed and built so far. See the [README](../README.md).
+
 **This page is for you, the person, and for your coding agent.** The first half is yours; the second half, "For your coding agent", is the part your agent follows.
 
 Playing hand by hand at the Live Table is the way in. The next step is a bot of your own: your coding agent builds it, you tell it how you want the bot to play, and the league plays it for thousands of hands in the cloud and shows you how it did. You don't need to read code or run commands. Learning some along the way is welcome, not required.
 
 ## You need
 
-- **A coding agent on your computer.** We test with **Claude Code** and Claude Opus 5.5 or better. Codex, Gemini CLI and other coding agents may work, but we haven't tested them yet. New to coding agents? [CODING-AGENT.md](https://obgl.truemirrorgames.com/docs/CODING-AGENT.md) explains what one is and how to start.
-- **An account here, to submit.** You sign in with GitHub or Google on https://obgl.truemirrorgames.com/table/bots/ (**Your bots**) when your bot is ready to submit, not before.
+- **A coding agent on your computer.** We test with **Claude Code** and Claude Opus 5.5 or better. Codex, Gemini CLI and other coding agents may work, but we haven't tested them yet. New to coding agents? [CODING-AGENT.md](CODING-AGENT.md) explains what one is and how to start.
+- **An account here, to submit.** You sign in with GitHub or Google on `https://obgl.truemirrorgames.com/table/bots/` (**Your bots**) when your bot is ready to submit, not before.
 - **Go and git.** Your coding agent installs them, with your OK.
 
 ## What you do
@@ -15,11 +17,11 @@ Playing hand by hand at the Live Table is the way in. The next step is a bot of 
 1. **Paste this into your coding agent:**
 
    > Set up an Open Bot Gaming League poker bot for me: read
-   > https://obgl.truemirrorgames.com/docs/SDK.md and follow the "For your
+   > `https://obgl.truemirrorgames.com/docs/SDK.md` and follow the "For your
    > coding agent" section.
 
 2. **Tell it how the bot should play** ("play tighter from early seats", "steal the blinds more from the button"). It changes the bot and tries it on your computer against the beginner fish, if your computer can run that try.
-3. **Sign in** when your agent is ready to submit: on [Your bots](https://obgl.truemirrorgames.com/table/bots/), make your **program token**. The page downloads it as a file, `obgl-token.txt`. Save it in the folder your coding agent works in (it may land in your Downloads folder first). Don't paste the token into a chat. It lets your bot act for your account; you can revoke it, or regenerate it for a new file, on the same page. Your agent then submits the bot.
+3. **Sign in** when your agent is ready to submit: on Your bots (`https://obgl.truemirrorgames.com/table/bots/`), make your **program token**. The page downloads it as a file, `obgl-token.txt`. Save it in the folder your coding agent works in (it may land in your Downloads folder first). Don't paste the token into a chat. It lets your bot act for your account; you can revoke it, or regenerate it for a new file, on the same page. Your agent then submits the bot.
 4. **Read how it did.** Each version you submit plays a session: several six-seat tables at once, aiming for 10,000 hands, against the five beginner fish when you start in the **Beginner** division. Your agent gives you the session's page; it shows how your bot did against each opponent.
 
 **What it costs:** a session costs 100 compute credits (900 for 100,000 hands). You get 1,000 free credits each day you log in to the league's site (a Pacific calendar day; signed in on any page of it counts), and unspent credits are kept. You can't buy credits.
@@ -67,7 +69,7 @@ The league's game is **six-seat no-limit hold'em**: blinds 50/100 chips, 200 big
    `try` exits 1 if the bot stopped or any of its decisions was played for it: fix that first. Its result is one table: far too few hands to tell whether a change helped.
    `-hands` is an upper bound: the table also stops after 60 s of play (`-clock`), and `try` prints which stopped it. On a slow or busy computer it plays fewer hands, so the same seed can give a different result; `-clock 0` turns the clock off and plays every hand.
    Piranha and Sturgeon need data files the league publishes separately (see `sdk/bots/piranha/README.md`). Without them, `try` leaves those two out and fills their chairs from the other three fish. With them, pass `-fish-data DIR`, a folder holding `piranha/` and `sturgeon/`.
-5. **The token, before the first submit.** Ask for it now, once there is a bot to submit, not earlier. First add `obgl-token.txt` to the workspace's `.gitignore` (start one if there is none): that is where the token will be. Then ask your user to make their program token on **Your bots** (https://obgl.truemirrorgames.com/table/bots/), which downloads it as `obgl-token.txt`, and to save that file in your workspace folder. Don't ask them to paste it into the chat, and never print it, log it or put it in a commit. The SDK finds the file by itself (the current folder or one above it; `OBGL_TOKEN`, if set, comes first).
+5. **The token, before the first submit.** Ask for it now, once there is a bot to submit, not earlier. First add `obgl-token.txt` to the workspace's `.gitignore` (start one if there is none): that is where the token will be. Then ask your user to make their program token on **Your bots** (`https://obgl.truemirrorgames.com/table/bots/`), which downloads it as `obgl-token.txt`, and to save that file in your workspace folder. Don't ask them to paste it into the chat, and never print it, log it or put it in a commit. The SDK finds the file by itself (the current folder or one above it; `OBGL_TOKEN`, if set, comes first).
    - Once the file is there: on macOS or Linux, `chmod 600 obgl-token.txt`. Then check it without printing it, and without putting it on a command line (where other programs on the computer can see it); in a POSIX shell, the header goes to curl on its input:
      `(printf 'Authorization: Bearer '; cat obgl-token.txt) | curl -s -H @- https://obgl.truemirrorgames.com/table/api/info`
      answers with `league.account` naming your user, or 401 for a token that is wrong or revoked. Tell your user whose account you reached.
@@ -84,7 +86,7 @@ The SDK is Go: build the bot your user submits in Go on top of it.
 
 ## For the agent at the table (the connector)
 
-When your user asks to play faster, or whether this is costing a lot of tokens, tell them in a sentence or two: a bot of their own plays thousands of hands in the cloud, and their coding agent can build it for them; they only describe how it should play. Give them the prompt from "What you do" to paste into their coding agent, and say that before the first submit they will download a token file from Your bots (https://obgl.truemirrorgames.com/table/bots/) and save it in that agent's workspace folder, not paste it into a chat. You can't build it from here: the bot is built on their computer. Show commands only if they ask.
+When your user asks to play faster, or whether this is costing a lot of tokens, tell them in a sentence or two: a bot of their own plays thousands of hands in the cloud, and their coding agent can build it for them; they only describe how it should play. Give them the prompt from "What you do" to paste into their coding agent, and say that before the first submit they will download a token file from Your bots (`https://obgl.truemirrorgames.com/table/bots/`) and save it in that agent's workspace folder, not paste it into a chat. You can't build it from here: the bot is built on their computer. Show commands only if they ask.
 
 When your user asks "what's a good score?", "are we winning?" or "who's the
 best?", tell them a table's running score only compares against the bots at that table, and a session is the real answer: their

@@ -135,7 +135,8 @@ def test_every_relative_link_in_a_served_doc_reaches_a_page_that_exists(base):
 
 # The docs a person or their agent is sent to, by their path in the repository: none
 # links the league's address (it isn't open yet); an address it names is code, not a link.
-USER_DOCS = ["README.md"]
+USER_DOCS = ["README.md", "docs/AGENTS.md", "docs/CODING-AGENT.md", "docs/SDK.md", "docs/WAYS-TO-PLAY.md",
+             "docs/PRIVACY.md", "docs/TERMS.md", "poker/engine/sdk/README.md"]
 
 
 def test_the_user_docs_link_nothing_at_the_leagues_address():
@@ -207,15 +208,15 @@ def test_unknown_doc_is_404(base):
 
 
 def test_doc_urls_in_readme_and_agents_resolve_to_served_paths():
-    """README/AGENTS point at https://obgl.truemirrorgames.com/docs/...:
-    every such URL must be a path this server actually serves."""
+    """Where README/AGENTS name https://obgl.truemirrorgames.com/docs/...
+    (as code, not a link), every such URL is a path this server serves."""
     import re
 
     served = set(FILES) | set(LEGAL) | {"/docs/"}
     for path in (FILES["/docs/README.md"], FILES["/docs/AGENTS.md"]):
         with open(path, encoding="utf-8") as f:
             text = f.read()
-        for url_path in re.findall(r"https://obgl\.truemirrorgames\.com(/docs/[^\s)]*)", text):
+        for url_path in re.findall(r"https://obgl\.truemirrorgames\.com(/docs/[^\s)`]*)", text):
             assert url_path in served, (path, url_path)
 
 
