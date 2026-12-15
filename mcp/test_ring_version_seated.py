@@ -8,7 +8,6 @@ and the ring table brings its files down from the web's own signed URLs
 import hashlib
 import os
 import shutil
-import socket
 import subprocess
 import sys
 import time
@@ -21,7 +20,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from bot_files import LocalFiles  # noqa: E402
 from bots import Bots, GoBotCheck, Limits  # noqa: E402
-from conftest import USER_A, _site  # noqa: E402
+from conftest import USER_A, _site, served_url  # noqa: E402
 from oauth.store import MemoryStore  # noqa: E402
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -48,14 +47,13 @@ def parts(tmp_path):
 
 @pytest.fixture
 def ring(parts, tmp_path):
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
     log = open(tmp_path / "ring.log", "w+")
-    proc = subprocess.Popen([str(parts["ring"]), "-addr", f"127.0.0.1:{port}", "-snapshots", "-local-files",
+    # Port 0: the ring table binds a port of its own and says which (served_url), so no other process can take it
+    # between a pick and the bind.
+    proc = subprocess.Popen([str(parts["ring"]), "-addr", "127.0.0.1:0", "-snapshots", "-local-files",
                              "-bot", f"Example={parts['six']}"], stdout=log, stderr=log)
-    url = f"http://127.0.0.1:{port}/"
     try:
+        url = served_url(tmp_path / "ring.log", proc, 60)
         deadline = time.monotonic() + 60
         while True:
             assert proc.poll() is None, (tmp_path / "ring.log").read_text()

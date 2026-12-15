@@ -6,7 +6,6 @@ its bot."""
 
 import os
 import shutil
-import socket
 import subprocess
 import sys
 import threading
@@ -17,7 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from conftest import USER_A, _site  # noqa: E402
+from conftest import USER_A, _site, served_url  # noqa: E402
 from oauth.store import MemoryStore  # noqa: E402
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -51,16 +50,15 @@ def real_ring(tmp_path):
                            cwd=ENGINE, env={**os.environ, "GOOS": "wasip1", "GOARCH": "wasm"}, capture_output=True,
                            text=True, timeout=600)
     assert built.returncode == 0, built.stderr
-    with socket.socket() as s:  # a free port for the ring table
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-    proc = subprocess.Popen([str(ring), "-addr", f"127.0.0.1:{port}", "-bot", f"Example={bot}"],
-                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-    url = f"http://127.0.0.1:{port}/"
+    log = open(tmp_path / "ring.log", "w+")
+    # Port 0: the ring table binds a port of its own and says which (served_url), so no other process can take it
+    # between a pick and the bind.
+    proc = subprocess.Popen([str(ring), "-addr", "127.0.0.1:0", "-bot", f"Example={bot}"], stdout=log, stderr=log)
     try:
+        url = served_url(tmp_path / "ring.log", proc, 60)
         deadline = time.monotonic() + 60
         while True:
-            assert proc.poll() is None, proc.stderr.read().decode()
+            assert proc.poll() is None, (tmp_path / "ring.log").read_text()
             try:
                 urllib.request.urlopen(url + "health", timeout=1)
                 break
@@ -71,6 +69,7 @@ def real_ring(tmp_path):
     finally:
         proc.kill()
         proc.wait()
+        log.close()
 
 
 @pytest.fixture
