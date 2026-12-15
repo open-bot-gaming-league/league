@@ -39,10 +39,12 @@ spec:
               command: ["python", "./mcp/finalize.py", "run"]
               resources:
                 limits:
-                  # botcheck peaks near 1 GB on a 64 MB module; the runner
-                  # holds the module twice while it reads it.
+                  # The check's peak for the largest bot the limits allow is
+                  # about 2.2 GB, estimated from measured parts
+                  # (BOT-STORAGE.md); 4Gi, the most 1 vCPU takes, gives
+                  # headroom over it.
                   cpu: "1"
-                  memory: 2Gi
+                  memory: 4Gi
               env:
                 - name: GOOGLE_CLOUD_PROJECT
                   value: PROJECT

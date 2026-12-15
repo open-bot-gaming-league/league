@@ -113,7 +113,7 @@ Finalize answers at once: the submission is queued to be checked
 version, and its session queued and paid for) or `rejected` (why), for at most 15
 minutes; then it says to look later with `bot status <id>`. The check is
 the finalize job's (`finalize-job.yaml`, `python ./mcp/finalize.py run`):
-1 vCPU and 2 GiB, scaled to zero between submissions. It checks the
+1 vCPU and 4 GiB, scaled to zero between submissions. It checks the
 queue's head under a 2-minute lease it renews every 40 s, one submission
 at a time, and exits when the queue is empty.
 
@@ -155,8 +155,9 @@ MB) of generated code keeping 458 MiB with 128 MiB of data, peaked at
 small one. The worst case the limits allow is about that module keeping
 all of its seat: about 2.0 GB for botcheck, plus up to 0.13 GB of data
 on the in-memory disk and about 0.1 GB of the runner's Python, about 2.2
-GB, past a 2 GiB job's 2.15 GB. The job needs 4 GiB (the most 1 vCPU
-takes) for the check to hold every bot the limits allow. The neural
+GB, past a 2 GiB job's 2.15 GB. That 2.2 GB is an estimate added up from
+the measurements above, not a measured peak; the job has 4 GiB (the most
+1 vCPU takes), headroom over it. The neural
 house bot, a 5.7 MB module using 43 MiB, measures at 0.54 GB.
 
 The service starts an execution when it queues a submission, and again
