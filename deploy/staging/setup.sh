@@ -2,7 +2,7 @@
 # One-time setup of a staging project for the league's Cloud Run deploy:
 # everything the service and its finalize job need that can exist before
 # the first image. What each piece is for: ../cloudrun/CLOUDRUN.md and
-# BOT-STORAGE.md.
+# BOT-STORAGE.md. A real run with --image also needs python3.
 #
 #   deploy/staging/setup.sh [--dry-run] --project=PROJECT --region=REGION [--image=IMAGE]
 #
@@ -64,6 +64,13 @@ case "$PROJECT" in
   *-staging) ;;
   *) echo "setup.sh: refusing project '$PROJECT': its id does not end in -staging" >&2; exit 3 ;;
 esac
+
+# A real run with --image reads obgl-ring's IAM policy with python3:
+# without it, stop before anything is called.
+if [ "$DRY" = 0 ] && [ -n "$IMAGE" ] && ! command -v python3 > /dev/null; then
+  echo "setup.sh: python3 is needed to check obgl-ring's IAM policy and is not on PATH; nothing called" >&2
+  exit 2
+fi
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 
@@ -139,15 +146,50 @@ missing() {
   return 0
 }
 
-# private ALLOWED CHECK...: the check's output (one line per grant) is
-# empty or exactly ALLOWED, or the script stops with exit 4.
+# private ALLOWED CHECK...: the check prints an IAM policy as JSON; its
+# grants (python3 reads them: one "ROLE;MEMBER" each) are none or exactly
+# ALLOWED, or the script stops with exit 4. Read as JSON: a policy with
+# no bindings is {"etag": ...}, which a flattened value format prints as
+# ";", not as nothing. Anything but a policy's shape stops it too: an
+# object with an etag and no keys but a policy's, bindings absent or a
+# list, each binding a role and a non-empty list of members, all strings.
+# A binding with a condition key, whatever its value, is marked
+# ";condition", so it is never the allowed grant.
 private() {
-  local allowed=$1 got
+  local allowed=$1 policy got rc
   shift
   line check "$@"
   printf '    expect nothing, or %s\n' "$allowed"
   [ "$DRY" = 1 ] && return 0
-  got=$("$@") || stop $?
+  policy=$("$@") || stop $?
+  rc=0
+  got=$(printf '%s' "$policy" | python3 -c '
+import json, sys
+try:
+    policy = json.load(sys.stdin)
+except ValueError:
+    sys.exit(3)
+def text(x):
+    return type(x) is str and x != "" and "\n" not in x and ";" not in x
+if type(policy) is not dict or "etag" not in policy or not set(policy) <= {"etag", "version", "bindings", "auditConfigs"}:
+    sys.exit(5)
+bindings = policy.get("bindings", [])
+if type(bindings) is not list:
+    sys.exit(5)
+for b in bindings:
+    if type(b) is not dict or not set(b) <= {"role", "members", "condition"} or not text(b.get("role")):
+        sys.exit(5)
+    members = b.get("members")
+    if type(members) is not list or not members or not all(text(m) for m in members):
+        sys.exit(5)
+    for m in members:
+        print(b["role"] + ";" + m + (";condition" if "condition" in b else ""))
+' 2> /dev/null) || rc=$?
+  case "$rc" in
+    0) ;;
+    3) echo "setup.sh: S$(printf %02d "$N") printed no IAM policy; stopped" >&2; exit 4 ;;
+    *) echo "setup.sh: S$(printf %02d "$N") policy has an unexpected shape; nothing changed; stopped" >&2; exit 4 ;;
+  esac
   if [ -n "$got" ] && [ "$got" != "$allowed" ]; then
     echo "setup.sh: S$(printf %02d "$N") exists with other settings: $(printf %s "$got" | tr '\n' ' '); nothing changed; stopped" >&2
     exit 4
@@ -228,8 +270,7 @@ if [ -n "$IMAGE" ]; then
       --service-account="$(sa "$RING_ACCOUNT")" --no-allow-unauthenticated --ingress=all --timeout="$RING_TIMEOUT" \
       --min-instances=0 --max-instances=2 --memory=4Gi --cpu=2 --session-affinity --set-env-vars=OBGL_SERVICE=ring,MALLOC_ARENA_MAX=1
   private "roles/run.invoker;serviceAccount:$(sa "$SERVICE_ACCOUNT")" \
-    "${G[@]}" run services get-iam-policy "$RING_SERVICE" --project="$PROJECT" --region="$REGION" \
-    --flatten='bindings[].members' --format='value[separator=";"](bindings.role,bindings.members)'
+    "${G[@]}" run services get-iam-policy "$RING_SERVICE" --project="$PROJECT" --region="$REGION" --format=json
 fi
 
 project_role() {  # project_role ACCOUNT ROLE

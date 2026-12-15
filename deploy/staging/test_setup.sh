@@ -7,7 +7,8 @@
 # exactly the dry run's lines, in order; on a complete project it runs
 # no create; a registry, bucket or database that exists with other
 # settings, or a ring table service with any grant but the site's
-# invoker, stops it before anything is granted; it stops at the first
+# invoker (its policy read as JSON: one with no bindings has none), stops
+# it before anything is granted; it stops at the first
 # failure of any kind of line; it refuses a project whose id does not
 # end in -staging.
 set -euo pipefail
@@ -22,14 +23,23 @@ cat > "$T/bin/gcloud" <<'STUB'
 # number 123456. Any other "describe" fails unless STUB_EXISTS=1, and
 # then prints what a correctly made thing prints, or the STUB_BOTS,
 # STUB_DATABASE or STUB_REGISTRY given instead. "get-iam-policy" prints
-# STUB_RING_POLICY (nothing by default). A command matching STUB_FAIL_ON
-# exits 7.
+# the policy STUB_RING_POLICY (JSON; by default one with no bindings, as
+# gcloud prints it) as gcloud does in the format asked: as JSON, or
+# flattened into "ROLE;MEMBER" lines, where a policy with no bindings
+# prints ";". A command matching STUB_FAIL_ON exits 7.
 { printf 'gcloud'; printf ' %q' "$@"; printf '\n'; } >> "$STUB_CALLS"
 all=" $* "
+empty='{"etag": "ACAB"}'  # a policy with no bindings, as gcloud prints it
 if [ -n "${STUB_FAIL_ON:-}" ] && [[ "$all" == *"$STUB_FAIL_ON"* ]]; then exit 7; fi
 case "$all" in
   *" projects describe "*) echo 123456 ;;
-  *" get-iam-policy "*) [ -z "${STUB_RING_POLICY:-}" ] || printf '%s\n' "$STUB_RING_POLICY" ;;
+  *" get-iam-policy "*" --format=json "*) printf '%s\n' "${STUB_RING_POLICY-$empty}" ;;
+  *" get-iam-policy "*" --flatten="*)
+    printf '%s' "${STUB_RING_POLICY-$empty}" | python3 -c '
+import json, sys
+grants = [(b["role"], m) for b in json.load(sys.stdin).get("bindings") or [] for m in b.get("members") or []]
+print("\n".join(r + ";" + m for r, m in grants) if grants else ";")' ;;
+  *" get-iam-policy "*) exit 9 ;;
   *" describe "*)
     [ "${STUB_EXISTS:-0}" = 1 ] || exit 1
     case "$all" in
@@ -109,15 +119,80 @@ wrong "database without delete protection" " databases describe " STUB_DATABASE=
 wrong "database in Datastore mode" " databases describe " STUB_DATABASE=DATASTORE_MODE,us-west1,DELETE_PROTECTION_ENABLED
 wrong "ring table service as another account" " run services describe " STUB_RING=obgl-run@example-staging.iam.gserviceaccount.com,90
 wrong "ring table service with another timeout" " run services describe " STUB_RING=obgl-ring@example-staging.iam.gserviceaccount.com,300
-SITE_INVOKER="roles/run.invoker;serviceAccount:obgl-run@example-staging.iam.gserviceaccount.com"
-wrong "ring table service open to anyone" " get-iam-policy " "STUB_RING_POLICY=roles/run.invoker;allUsers"
-wrong "ring table service open to any Google account" " get-iam-policy " "STUB_RING_POLICY=roles/run.invoker;allAuthenticatedUsers"
-wrong "ring table service with another invoker beside the site" " get-iam-policy " "STUB_RING_POLICY=$SITE_INVOKER"$'\n'"roles/run.invoker;user:someone@example.com"
-wrong "ring table service with another role for the site" " get-iam-policy " "STUB_RING_POLICY=roles/run.developer;serviceAccount:obgl-run@example-staging.iam.gserviceaccount.com"
+SITE="serviceAccount:obgl-run@example-staging.iam.gserviceaccount.com"
+policy() {  # policy ROLE MEMBER... [-- ROLE MEMBER...]...: an IAM policy as JSON, one binding per group
+  python3 -c '
+import json, sys
+groups, now = [], []
+for a in sys.argv[1:] + ["--"]:
+    if a == "--":
+        groups.append(now); now = []
+    else:
+        now.append(a)
+print(json.dumps({"bindings": [{"role": g[0], "members": g[1:]} for g in groups if g], "etag": "BwX1"}))' "$@"
+}
+wrong "ring table service open to anyone" " get-iam-policy " "STUB_RING_POLICY=$(policy roles/run.invoker allUsers)"
+wrong "ring table service open to any Google account" " get-iam-policy " "STUB_RING_POLICY=$(policy roles/run.invoker allAuthenticatedUsers)"
+wrong "ring table service with another invoker beside the site" " get-iam-policy " "STUB_RING_POLICY=$(policy roles/run.invoker "$SITE" user:someone@example.com)"
+wrong "ring table service with another role for the site" " get-iam-policy " "STUB_RING_POLICY=$(policy roles/run.developer "$SITE")"
+wrong "ring table service with the site's invoker and another binding" " get-iam-policy " \
+  "STUB_RING_POLICY=$(policy roles/run.invoker "$SITE" -- roles/run.developer user:someone@example.com)"
+wrong "ring table service whose site invoker grant has a condition" " get-iam-policy " \
+  "STUB_RING_POLICY={\"bindings\": [{\"role\": \"roles/run.invoker\", \"members\": [\"$SITE\"], \"condition\": {\"title\": \"t\", \"expression\": \"true\"}}], \"etag\": \"BwX1\"}"
+# Output that is not a policy stops the run at its check with exit 4,
+# granting nothing: what the flattened format printed for a policy with
+# no bindings (";"), and JSON of any other shape.
+refused() {  # refused WHAT MESSAGE POLICY
+  : > "$STUB_CALLS"
+  rc=0
+  STUB_EXISTS=1 STUB_RING_POLICY="$3" "$HERE/setup.sh" "${ARGS[@]}" > /dev/null 2> "$T/wrong.err" || rc=$?
+  [ "$rc" = 4 ] || fail "$1: expected exit 4, got $rc"
+  tail -n 1 "$STUB_CALLS" | grep -q -- " get-iam-policy " || fail "$1: commands ran after its check"
+  ! grep -q -E ' create | add-iam-policy-binding | ttls update ' "$STUB_CALLS" || fail "$1: a create or a grant ran"
+  grep -q -E "S[0-9]+ $2" "$T/wrong.err" || fail "$1: the message is not: $2"
+}
+refused "a policy that is not JSON" "printed no IAM policy" ";"
+INV='"role": "roles/run.invoker"'
+M="\"members\": [\"$SITE\"]"
+for bad in \
+  '[]' \
+  '"ACAB"' \
+  '{}' \
+  '{"bindings": []}' \
+  '{"error": {"code": 503}}' \
+  '{"etag": "ACAB", "error": {"code": 503}}' \
+  '{"etag": "ACAB", "bindings": {}}' \
+  '{"etag": "ACAB", "bindings": null}' \
+  '{"etag": "ACAB", "bindings": [null]}' \
+  '{"etag": "ACAB", "bindings": ["roles/run.invoker"]}' \
+  "{\"etag\": \"ACAB\", \"bindings\": [{$M}]}" \
+  "{\"etag\": \"ACAB\", \"bindings\": [{\"role\": 1, $M}]}" \
+  "{\"etag\": \"ACAB\", \"bindings\": [{\"role\": \"\", $M}]}" \
+  "{\"etag\": \"ACAB\", \"bindings\": [{$INV}]}" \
+  "{\"etag\": \"ACAB\", \"bindings\": [{$INV, \"members\": null}]}" \
+  "{\"etag\": \"ACAB\", \"bindings\": [{$INV, \"members\": []}]}" \
+  "{\"etag\": \"ACAB\", \"bindings\": [{$INV, \"members\": \"$SITE\"}]}" \
+  "{\"etag\": \"ACAB\", \"bindings\": [{$INV, \"members\": [\"$SITE\", 7]}]}" \
+  "{\"etag\": \"ACAB\", \"bindings\": [{$INV, \"members\": [\"$SITE;x\"]}]}" \
+  "{\"etag\": \"ACAB\", \"bindings\": [{$INV, \"members\": [\"$SITE\\n\"]}]}" \
+  "{\"etag\": \"ACAB\", \"bindings\": [{$INV, $M, \"members2\": []}]}"; do
+  refused "the policy $bad" "policy has an unexpected shape" "$bad"
+done
+# A condition key on the site's own grant, whatever its value, is not the
+# site's grant.
+for cond in '{}' 'null' '""'; do
+  refused "the site's grant with condition $cond" "exists with other settings: roles/run.invoker;$SITE;condition" \
+    "{\"etag\": \"ACAB\", \"bindings\": [{$INV, $M, \"condition\": $cond}]}"
+done
 
-# 5a. A ring table service whose one grant is the site's run.invoker
-# (from an earlier run) passes its check.
-STUB_EXISTS=1 STUB_RING_POLICY="$SITE_INVOKER" "$HERE/setup.sh" "${ARGS[@]}" > /dev/null || fail "the site's own invoker grant stopped the run"
+# 5a. A ring table service with no grant (its policy has no bindings, or
+# an empty list), or whose one grant is the site's run.invoker (from an
+# earlier run), passes its check, and the site's grant follows.
+for ok in '{"etag": "ACAB"}' '{"bindings": [], "etag": "ACAB", "version": 1}' "$(policy roles/run.invoker "$SITE")"; do
+  : > "$STUB_CALLS"
+  STUB_EXISTS=1 STUB_RING_POLICY="$ok" "$HERE/setup.sh" "${ARGS[@]}" > /dev/null || fail "the ring table service's policy $ok stopped the run"
+  grep -q -E ' run services add-iam-policy-binding obgl-ring ' "$STUB_CALLS" || fail "no invoker grant after the policy $ok"
+done
 
 # 5b. Without --image: none of the ring table service's lines, and it says so.
 "$HERE/setup.sh" --dry-run --project=example-staging --region=us-west1 > "$T/noimage"
@@ -129,6 +204,22 @@ grep -q 'no --image: obgl-ring not made or checked' "$T/noimage" || fail "a run 
 # comma as \,).
 grep -E ' run deploy obgl-ring ' "$T/dry" | grep -q -F -- '--set-env-vars=OBGL_SERVICE=ring\,MALLOC_ARENA_MAX=1' ||
   fail "the ring table service is not made with OBGL_SERVICE=ring and MALLOC_ARENA_MAX=1"
+
+# 5d. A real run with --image needs python3 (it reads obgl-ring's
+# policy): without it, the run stops before calling anything; a dry run
+# and a run without --image do not need it.
+mkdir "$T/nopy"
+for c in bash env sed tr dirname cat; do ln -s "$(command -v "$c")" "$T/nopy/$c"; done
+ln -s "$T/bin/gcloud" "$T/nopy/gcloud"
+: > "$STUB_CALLS"
+rc=0
+PATH="$T/nopy" "$T/nopy/bash" "$HERE/setup.sh" "${ARGS[@]}" > /dev/null 2> "$T/nopy.err" || rc=$?
+[ "$rc" = 2 ] || fail "a run without python3: expected exit 2, got $rc"
+grep -q 'python3 is needed' "$T/nopy.err" || fail "a run without python3 does not say why"
+[ ! -s "$STUB_CALLS" ] || fail "a run without python3 called gcloud"
+PATH="$T/nopy" "$T/nopy/bash" "$HERE/setup.sh" --dry-run "${ARGS[@]}" > /dev/null || fail "a dry run without python3 stopped"
+STUB_EXISTS=1 PATH="$T/nopy" "$T/nopy/bash" "$HERE/setup.sh" --project=example-staging --region=us-west1 > /dev/null ||
+  fail "a run without --image or python3 stopped"
 
 # 6. Refuses other projects and missing arguments, calling nothing.
 : > "$STUB_CALLS"
