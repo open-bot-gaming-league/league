@@ -22,7 +22,10 @@ first read is.
 
     store "session-sweep" "open"   {session id: {"restarts": n, "at": unix s}}
                                    the sessions not yet done or failed:
-                                   added by SessionQueue.add, dropped here
+                                   added by SessionQueue.add, dropped by
+                                   whatever finishes one (drop()), and here
+                                   (a sweep's close: one whose drop failed,
+                                   or that is gone)
 
 An open session (session_open.py) is not restarted: its waves are the
 scheduler's (session_run.py). The sweep takes a step for it each time
@@ -65,6 +68,23 @@ def opened(record: dict | None, sid: str, now: float) -> dict:
     """The open record with session `sid` added: what SessionQueue.add
     files with the session."""
     return {**(record or {}), sid: {"restarts": 0, "at": now}}
+
+
+def _without(sid: str) -> Callable[[dict | None], dict | None]:
+    return lambda r: {k: v for k, v in r.items() if k != sid} if r and sid in r else None
+
+
+async def drop(store: AuthStore, sid: str) -> None:
+    """Session `sid` is done or failed: it leaves the open record. Called by
+    whatever finishes a session, once its finish is committed, so that the
+    record (one document) does not wait for a sweep to shrink: sweeps are
+    run by hand, and a record past the store's document limit would refuse
+    every SessionQueue.add. Best-effort: a failure is logged, never
+    raised, so the finish stands, and the next sweep's close drops it."""
+    try:
+        await store.update(KIND, OPEN, _without(sid))
+    except Exception:
+        log.exception("session %s finished, but it was not dropped from the open sessions (a sweep will)", sid)
 
 
 class Sweep:
@@ -158,7 +178,7 @@ class Sweep:
         return bool(claimed)
 
     async def _drop(self, sid: str) -> None:
-        await self.store.update(KIND, OPEN, lambda r: {k: v for k, v in r.items() if k != sid} if r and sid in r else None)
+        await self.store.update(KIND, OPEN, _without(sid))
 
 
 def sweep_from_env(env: Mapping[str, str], store: AuthStore, give_up: Callable[[str, float], Awaitable[Any]],

@@ -61,6 +61,7 @@ from session_blobs import Blobs, Differs, chunk_name
 import credits
 import session_open
 import session_run
+import session_sweep
 from session_dir import Boards
 from session_wire import KINDS, VERSION, verify
 
@@ -272,6 +273,8 @@ class Validator:
             return {key: index}
 
         await self.store.transact([key], change)
+        if kind == "result":  # filed: the session is done
+            await session_sweep.drop(self.store, sid)
         return Outcome("filed")
 
     async def _handle_open(self, a: dict[str, str], kind: str, sid: str, run: tuple[int, int], table: int | None,
@@ -394,6 +397,7 @@ class Validator:
 
         filed = await self.store.transact(keys, change)
         if filed:
+            await session_sweep.drop(self.store, sid)  # first: it never raises, and needs nothing below
             _log_run(sid, filed[ix_key], filed[p_key], docs, now)  # as committed, not as read before
             await self.store.delete(SECRETS, sid)  # nothing more of it is taken
 
@@ -425,6 +429,7 @@ class Validator:
 
         filed = await self.store.transact([ix_key, p_key, c_key] + t_keys, change)
         if filed:
+            await session_sweep.drop(self.store, sid)  # first: it never raises, and needs nothing below
             log.warning("session %s stopped with no table played (%s); its price given back", sid, filed[p_key].get("stop"))
             _log_run(sid, filed[ix_key], filed[p_key], docs, now)
             await self.store.delete(SECRETS, sid)
@@ -471,11 +476,13 @@ class Validator:
 
                 await self.store.transact([key], mark)
                 if filed:
+                    await session_sweep.drop(self.store, sid)
                     return True
                 continue
             complete = all(_complete(index, t) for t in range(int(index["plan"]["tables"])))
             if await self._file_boards(sid, index, partial=not complete,
                                        also={"state": "failed", "updated": self.clock()}, guard=quiet):
+                await session_sweep.drop(self.store, sid)
                 return True
         return None
 
@@ -516,6 +523,7 @@ class Validator:
 
         filed = await self.store.transact(keys, change)
         if outcome == [True]:
+            await session_sweep.drop(self.store, sid)  # first: it never raises, and needs nothing below
             if filed.get(p_key) is not None:
                 _log_run(sid, filed[ix_key], filed[p_key], docs, now)
             await self.store.delete(SECRETS, sid)

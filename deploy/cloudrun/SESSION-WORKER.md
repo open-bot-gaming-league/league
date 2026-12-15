@@ -40,7 +40,7 @@ restarts.
 
 4. **The sweep** is run by hand only, not on a schedule. Call `POST https://<worker url>/sweep` with no body and an OIDC token for an account holding `roles/run.invoker` on this service. It answers 200 with `{"restarted": n, "given_up": n, "closed": n, "finished": n}`; a 500 may leave partial progress (sessions handled before the failure stay handled), and the next call sweeps the current state.
 
-   Look first: `POST https://<worker url>/sweep?dry_run=1` does nothing and answers what a sweep would do now, `{"dry_run": true, "sessions": [{"session", "action", "quiet_s", "restarts"}, ...]}`, action `close` (done, failed or gone), `restart` (nothing filed for 10 minutes) or `give_up` (still nothing after 3 restarts). For example:
+   Look first: `POST https://<worker url>/sweep?dry_run=1` does nothing and answers what a sweep would do now, `{"dry_run": true, "sessions": [{"session", "action", "quiet_s", "restarts"}, ...]}`, action `close` (done, failed or gone: a session that finishes drops itself from the sweep's list, so these are the ones whose drop failed, ones finished before sessions dropped themselves, or ones gone), `restart` (nothing filed for 10 minutes) or `give_up` (still nothing after 3 restarts). For example:
 
        curl -X POST -H "Authorization: Bearer $(gcloud auth print-identity-token)" "https://<worker url>/sweep?dry_run=1"
 

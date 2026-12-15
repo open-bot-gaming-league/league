@@ -509,7 +509,8 @@ class SessionQueue:
             return {(SESSIONS, sid): {**ix, "state": "failed", "updated": at, "refunded": credits.paid(ix)},
                     (credits.KIND, owner): back}
 
-        await self.store.transact([(SESSIONS, sid), (credits.KIND, owner)], unqueue)
+        if await self.store.transact([(SESSIONS, sid), (credits.KIND, owner)], unqueue):
+            await session_sweep.drop(self.store, sid)
 
     async def _begin(self, sid: str, owner: str, plan: dict, plan_sha: str, secret: str, modules: dict, data: dict,
                      native: dict, progress: dict) -> None:

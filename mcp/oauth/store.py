@@ -39,7 +39,7 @@ with a durable backend, across restarts) is a JSON object filed under a
     account-sessions  an account's session ids, newest first, by account id
     (the last three: made by SessionQueue; filed into by session_worker.py, read by session_store.py)
     session-sweep     the sessions not yet done or failed (one record, key "open"): added by
-                      SessionQueue, swept by session_sweep.py
+                      SessionQueue, dropped by what finishes one, swept by session_sweep.py
     session-tables    an open session's table: its latest record and hand-log chunks filed,
                       by "<session id>.<table>"
     session-progress  an open session's tables started and the scheduler's decisions, by

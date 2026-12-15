@@ -528,6 +528,63 @@ def test_a_dead_lettered_plan_files_what_played_as_partial():
     assert ix["stats"]["hands"] < full["hands"]
 
 
+OTHER = {"restarts": 1, "at": 900.0}  # another session, still the sweep's
+
+
+def finish(w, way):
+    """Session SID finished one way (or, "playing", not at all)."""
+    if way == "result":
+        for m in everything():
+            w.send(m)
+    elif way == "dead letter, no run begun":
+        assert run(w.v.fail(SID)) is True
+    elif way == "dead letter, partial boards":
+        for m in [m for m in everything() if m[0]["kind"] != "result"][:-4]:
+            w.send(m)
+        assert run(w.v.fail(SID)) is True and w.index()["stats"]["partial"]
+    else:
+        for m in everything()[:-1]:
+            w.send(m)
+
+
+@pytest.mark.parametrize("way", ["result", "dead letter, no run begun", "dead letter, partial boards", "playing"])
+def test_a_finished_session_leaves_the_open_record_and_only_it(way):
+    """The sweep is run by hand: a finished session is dropped from its
+    open record (one document) by what finishes it, not left for a sweep."""
+    import session_sweep
+
+    w = World()
+    run(w.open().put(session_sweep.KIND, session_sweep.OPEN, {SID: {"restarts": 0, "at": 0.0}, "s-other": OTHER}))
+    finish(w, way)
+    left = run(w.open().get(session_sweep.KIND, session_sweep.OPEN))
+    if way == "playing":
+        assert w.index()["state"] == "playing" and set(left) == {SID, "s-other"}
+    else:
+        assert w.index()["state"] in ("done", "failed") and left == {"s-other": OTHER}
+
+
+def test_a_drop_that_fails_leaves_the_finish_standing_and_a_sweep_drops_it(monkeypatch, caplog):
+    import session_sweep
+
+    w = World()
+    run(w.open().put(session_sweep.KIND, session_sweep.OPEN, {SID: {"restarts": 0, "at": 0.0}}))
+    store_type = type(w.open())
+    real = store_type.update
+
+    async def update(self, kind, key, change):
+        if kind == session_sweep.KIND:
+            raise RuntimeError("the store went away")
+        return await real(self, kind, key, change)
+
+    monkeypatch.setattr(store_type, "update", update)
+    assert [w.send(m).status for m in everything()] == ["filed"] * len(everything())
+    assert w.index()["state"] == "done" and SID in run(w.open().get(session_sweep.KIND, session_sweep.OPEN))
+    assert f"session {SID} finished, but it was not dropped" in caplog.text
+    monkeypatch.setattr(store_type, "update", real)
+    counts = run(session_sweep.Sweep(w.open(), object(), w.v.fail, clock=lambda: 5000.0).run())
+    assert counts["closed"] == 1 and run(w.open().get(session_sweep.KIND, session_sweep.OPEN)) == {}
+
+
 def test_a_dead_letter_after_a_complete_run_keeps_its_whole_boards():
     w = World()
     for m in everything()[:-1]:

@@ -455,6 +455,71 @@ def test_a_session_stopped_with_no_table_played_is_failed_and_its_price_given_ba
     assert any(f"session {SID} run " in r.getMessage() and '"stop":"start_failed"' in r.getMessage() for r in caplog.records)
 
 
+OPEN_WAYS = ["closed with its result", "stopped with no table played", "given up"]
+
+
+def open_beside_another(way):
+    """An open session SID made to finish `way`, with another session's
+    entry beside its own in the sweep's open record: (world, its store)."""
+    import session_sweep
+    w = Open(stop={"closed with its result": "target", "stopped with no table played": "start_failed"}.get(way))
+    store = w.open()
+    run(store.put(session_sweep.KIND, session_sweep.OPEN, {SID: {"restarts": 0, "at": 0.0}, "s-other": {"restarts": 0, "at": 1.0}}))
+    if way == "stopped with no table played":
+        run(store.put("credits", "github:1001", {"balance": 900, "day": "2026-12-08"}))
+        run(store.transact([(so.PROGRESS, SID)], lambda got: {(so.PROGRESS, SID): {
+            **got[(so.PROGRESS, SID)], "launches": [{"first": 0, "tables": TABLES, "ended": 1000.0 - so.DELIVERY_GRACE}]}}))
+    elif way == "given up":
+        for m in tables_messages()[:4]:
+            w.send(m)
+    return w, store
+
+
+def finish(w, way):
+    if way == "closed with its result":
+        for m in tables_messages():
+            w.send(m)
+    elif way == "stopped with no table played":
+        run(w.v.close(SID))
+    else:
+        assert run(w.v.fail(SID)) is True
+
+
+def assert_finished_and_dropped(w, store, way):
+    import session_sweep
+    assert w.index()["state"] == {"closed with its result": "done"}.get(way, "failed")
+    assert run(store.get(session_sweep.KIND, session_sweep.OPEN)) == {"s-other": {"restarts": 0, "at": 1.0}}
+
+
+@pytest.mark.parametrize("way", OPEN_WAYS)
+def test_a_finished_open_session_leaves_the_open_record_and_only_it(way):
+    """As a fixed one (test_session_worker): what finishes it drops it, not a sweep."""
+    w, store = open_beside_another(way)
+    finish(w, way)
+    assert_finished_and_dropped(w, store, way)
+
+
+@pytest.mark.parametrize("way", OPEN_WAYS)
+def test_a_cleanup_that_fails_after_the_finish_still_drops_it(way, monkeypatch):
+    """The finish is committed, then its secret's delete raises: the drop
+    does not wait on that cleanup. The session is finished and dropped,
+    and the error still reaches the caller."""
+    w, store = open_beside_another(way)
+    store_type = type(store)
+    real = store_type.delete
+
+    async def delete(self, kind, key):
+        if kind == "session-secrets":
+            raise RuntimeError("the store went away")
+        return await real(self, kind, key)
+
+    monkeypatch.setattr(store_type, "delete", delete)
+    with pytest.raises(RuntimeError, match="went away"):
+        finish(w, way)
+    monkeypatch.setattr(store_type, "delete", real)
+    assert_finished_and_dropped(w, store, way)
+
+
 def test_a_100k_session_stopped_with_no_table_played_gets_its_900_back():
     w = Open(stop="start_failed")
     store = w.open()

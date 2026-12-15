@@ -271,6 +271,7 @@ async def test_refused_is_failed(sessionplan):
     assert ix["state"] == "failed" and ix["updated"] == 1.0e9 and job.n == 0
     # It never ran: its price is back, filed with the failed mark.
     assert ix["refunded"] == 100 and await store.get("credits", ME) == {"balance": 1000, "day": "2001-09-08"}
+    assert await store.get("session-sweep", "open") == {}  # failed: no longer the sweep's
 
 
 @pytest.mark.asyncio
@@ -440,6 +441,29 @@ async def test_on_the_emulators(sessionplan):
 
 
 @pytest.mark.asyncio
+async def test_an_open_record_past_firestores_document_limit_refuses_every_start(sessionplan):
+    """Why the open record has to stay small (session_sweep.drop): it is one
+    document, and a record Firestore will not hold refuses add's whole
+    transaction, so no session starts and nothing is charged."""
+    if not os.environ.get("FIRESTORE_EMULATOR_HOST"):
+        pytest.skip("FIRESTORE_EMULATOR_HOST not set (no Firestore emulator)")
+    from google.api_core.exceptions import InvalidArgument
+
+    limit = 1048487  # bytes in a string value, the record's encoding (oauth/store.py)
+    store = FirestoreStore(f"demo-obgl-{uuid.uuid4().hex[:12]}")
+    entry = len(json.dumps({"s-0000000000000000": {"restarts": 0, "at": 1.0e9}}, separators=(",", ":"))) - 1
+    full = {f"s-{i:016x}": {"restarts": 0, "at": 1.0e9} for i in range((limit - 2) // entry)}  # as many as it holds
+    await store.put("session-sweep", "open", full)
+    await store.put("credits", ME, {"balance": 1000, "day": credits.day(1.0e9)})
+    with pytest.raises(InvalidArgument, match="longer than 1048487 bytes"):
+        await queue(sessionplan, store).add(ME, MINE, POOL, tables=1, session_id="s-new")
+    assert await store.get("sessions", "s-new") is None and (await store.get("credits", ME))["balance"] == 1000
+    await store.put("session-sweep", "open", dict(list(full.items())[1:]))  # one finished and dropped: room again
+    await queue(sessionplan, store).add(ME, MINE, POOL, tables=1, session_id="s-new")
+    assert (await store.get("credits", ME))["balance"] == 900
+
+
+@pytest.mark.asyncio
 async def test_the_tables_are_what_the_job_holds(sessionplan):
     """The planner is asked for the job's memory and each seat's data and
     peak; the plan has as many tables as fit, each seat with its limit."""
@@ -528,6 +552,7 @@ async def test_an_open_session_whose_files_are_not_filed_is_failed_and_refunded(
     ix = await store.get("sessions", "s-o")
     assert ix["state"] == "failed" and ix["refunded"] == credits.PRICE and waves.runs == []
     assert (await store.get("credits", ME))["balance"] == 1000
+    assert await store.get("session-sweep", "open") == {}  # failed: no longer the sweep's
 
 
 @pytest.mark.asyncio
