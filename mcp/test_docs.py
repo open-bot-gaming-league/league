@@ -561,6 +561,24 @@ NEWS_HEADING = re.compile(r"^## ((?:January|February|March|April|May|June|July|A
 NEWS_INTERNAL = re.compile(r"\bG-\d+|\bM\d\b|[Ss]print|[Ss]tep \d|[Mm]ilestone|\b[0-9a-f]{7,40}\b|staging|TODO|TBD")
 
 
+def test_the_news_page_sends_its_links_where_the_server_has_them(tmp_path, monkeypatch):
+    """/news renders NEWS.md as served (served_doc): a link to another
+    file in the repository goes to this server's copy, not to a path
+    relative to /news. NEWS.md has no such link today, so a fixture does."""
+    from starlette.testclient import TestClient
+
+    app = server_module.build_server().streamable_http_app()
+    fixture = tmp_path / "NEWS.md"
+    fixture.write_text("# News\n\n## December 1, 2026: A test entry\n\n- See [SDK.md](SDK.md) and [the licence](../LICENSING.md).\n")
+    monkeypatch.setitem(server_module.DOC_FILES, "news", ("NEWS.md", str(fixture)))
+    with TestClient(app, base_url="http://testserver") as client:
+        page = client.get(server_module.NEWS_PATH).text
+    assert "A test entry" in page  # the fixture, not the repo's file
+    assert 'href="http://testserver/docs/SDK.md"' in page, page
+    assert 'href="https://github.com/open-bot-gaming-league/league/blob/main/LICENSING.md"' in page
+    assert 'href="SDK.md"' not in page and 'href="../LICENSING.md"' not in page
+
+
 def test_news_entries_are_dated_newest_first_and_in_plain_words():
     """docs/NEWS.md: a "# News" title, then one "## <Month D, YYYY>: <what>"
     section per release, newest first, each with at least one "- " line;
