@@ -18,7 +18,7 @@ import pytest
 
 import live_tables as lt
 from account_web import ApiError
-from oauth.store import MemoryStore
+from oauth.store import Contended, MemoryStore
 from ring_web import RingWeb
 from session_queue import data_sha
 from table_client import Answer, TableError
@@ -229,6 +229,40 @@ def test_a_snapshot_not_kept_is_never_answered_as_done_and_its_copy_is_dropped()
         asyncio.run(rw.play(A, "POST", "chair", {"chair": 2, "to": "bot"}, table="feedfacefeedface"))
     assert e.value.status == 503 and [x[1] for x in c.calls] == ["api/chair", "api/drop"]
     assert asyncio.run(rw.live.get(A))["seq"] == 5
+
+
+class Contending(lt.LiveTables):
+    """A store whose snapshot saves stay contended past TRANSACT_DEADLINE:
+    Contended, and nothing committed."""
+
+    async def save(self, *args, **kwargs):
+        raise Contended("a transaction over 2 records still contended after 30 s (3 runs): nothing written")
+
+
+def test_a_snapshot_save_still_contended_is_never_answered_as_done_and_its_copy_is_dropped():
+    """Contended, as Refused: the save did not commit, so the change would
+    last only as long as the ring's copy. The copy goes, and the caller
+    hears the change didn't happen (503), not a server error."""
+    c = Script(Answer(state(snapshot=snap(1)), ["GAESA=here"]), Answer({"dropped": True}, []))
+    rw = RingWeb(None, c, Contending(MemoryStore()), lt.RingVersions(None))
+    with pytest.raises(ApiError) as e:
+        asyncio.run(rw.play(A, "POST", "new", {"play": True}))
+    assert e.value.status == 503 and [x[1] for x in c.calls] == ["api/new", "api/drop"]
+
+
+def test_a_visitors_table_whose_save_stays_contended_is_given_back():
+    """hand_over: the given table's save stays contended (not committed),
+    so the table goes back to the visitor rather than staying with an
+    account that doesn't keep it."""
+    from visitors import Visitor
+    given = snap(1, "fedcba9876543210", table="0123456789abcdef")
+    c = Script(Answer(state(table="0123456789abcdef", snapshot=given), []), Answer(state(), []))
+    rw = RingWeb(None, c, Contending(MemoryStore()), lt.RingVersions(None))
+    v = Visitor("ab" * 16, "GAESA=v")
+    asyncio.run(rw.hand_over(A, v))
+    assert [(x[1], x[3]) for x in c.calls] == [
+        ("api/give", {"owner": v.owner, "to": A, "replace": False}),
+        ("api/give", {"table": "0123456789abcdef", "owner": A, "to": v.owner})]
 
 
 def test_a_404_for_a_table_not_the_kept_one_is_not_restored():

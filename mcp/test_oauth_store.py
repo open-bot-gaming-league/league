@@ -19,9 +19,10 @@ import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import anyio
 import pytest
 
-from oauth.store import KINDS, FileStore, FirestoreStore, MemoryStore
+from oauth.store import KINDS, Contended, FileStore, FirestoreStore, MemoryStore
 
 EMULATOR = os.environ.get("FIRESTORE_EMULATOR_HOST")
 FAR = 4_000_000_000  # an expires_at well in the future (2096)
@@ -158,6 +159,7 @@ async def test_twenty_concurrent_updates_none_lost(open_store):
 
 
 A, B, C = ("ranked-queue", "queue"), ("account-ranked", "github:1"), ("ranked-tables", "t1")
+CONCURRENT_LIMIT = 90  # s: four_concurrent at most (each transact gives up after TRANSACT_DEADLINE, 30 s, and the run in progress)
 
 
 @pytest.mark.asyncio
@@ -236,14 +238,14 @@ async def test_file_store_transact_is_all_or_nothing_when_the_file_cannot_be_wri
 
 
 @pytest.mark.asyncio
-async def test_eight_concurrent_transactions_none_lost(open_store):
-    """Eight transactions at once, each appending to two records, over
+async def test_four_concurrent_transactions_none_lost(open_store):
+    """Four transactions at once, each appending to two records, over
     four store instances where the backend is shared: every append lands
     in both, in the same order (Firestore runs a refused commit again, and
-    transact() starts over one that gave up). Eight, not more: Firestore
-    holds a transaction's reads under a lock, and at twenty at once on two
-    documents the emulator's lock timeouts make it slow (our writers are
-    the server and two jobs)."""
+    transact() starts over one that gave up). Four, not more: Firestore
+    holds a transaction's reads under a lock, and at eight at once on two
+    documents, with the emulator loaded, a transaction can stay contended
+    past TRANSACT_DEADLINE (our writers are the server and two jobs)."""
     first = open_store()
     if isinstance(first, FileStore):
         pytest.skip("a file store is one process's")
@@ -252,9 +254,13 @@ async def test_eight_concurrent_transactions_none_lost(open_store):
     def append(i):
         return lambda r: {k: {"items": [*(r[k] or {"items": []})["items"], i]} for k in (A, B)}
 
-    await asyncio.gather(*(stores[i % 4].transact([A, B], append(i)) for i in range(8)))
+    with anyio.move_on_after(CONCURRENT_LIMIT) as waited:
+        await asyncio.gather(*(stores[i % 4].transact([A, B], append(i)) for i in range(4)))
+    if waited.cancelled_caught:
+        pytest.fail(f"four concurrent transactions had not all committed after {CONCURRENT_LIMIT} s "
+                    f"(each gives up after TRANSACT_DEADLINE: a run that never ends)")
     a, b = await stores[1].get(*A), await stores[2].get(*B)
-    assert sorted(a["items"]) == list(range(8)) and a == b, (a, b)
+    assert sorted(a["items"]) == list(range(4)) and a == b, (a, b)
 
 
 @pytest.mark.asyncio
@@ -374,11 +380,12 @@ async def test_firestore_transact_starts_over_when_it_gives_up(fs, monkeypatch, 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("shape", ["gave-up", "aborted"])
-async def test_firestore_transact_starts_over_without_limit_and_its_pause_doubles_to_a_second(monkeypatch, shape):
+async def test_firestore_transact_starts_over_and_its_pause_doubles_to_a_second(monkeypatch, shape):
     """No emulator: the Firestore client stubbed to give up 1,100 times
-    running, in either shape. transact() starts over every time and files
-    the records the once; the bound on each pause is 20 ms, doubling, then
-    one second for good."""
+    running, in either shape, inside TRANSACT_DEADLINE (the pauses are not
+    slept). transact() starts over every time and files the records the
+    once; the bound on each pause is 20 ms, doubling, then one second for
+    good."""
     pytest.importorskip("google.api_core")
     from types import SimpleNamespace
 
@@ -418,6 +425,57 @@ async def test_firestore_transact_starts_over_without_limit_and_its_pause_double
     assert len(bounds) == gave_up and {low for low, _ in bounds} == {0}
     assert highs[:7] == pytest.approx([0.02, 0.04, 0.08, 0.16, 0.32, 0.64, 1.0])
     assert set(highs[6:]) == {1.0}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("overrun", [0, 0.5, 40])
+@pytest.mark.parametrize("shape", ["gave-up", "aborted"])
+async def test_firestore_transact_gives_up_after_its_deadline(monkeypatch, shape, overrun):
+    """No emulator: the Firestore client stubbed to give up every time, on a
+    clock the pauses move (each pause running over by `overrun` s, as a
+    loaded loop's do; 40: a loop stalled past the deadline). transact() starts over until TRANSACT_DEADLINE,
+    then raises Contended (from the last give-up) rather than start over
+    again: no run starts past the deadline, however a pause ran."""
+    pytest.importorskip("google.api_core")
+    from types import SimpleNamespace
+
+    from google.api_core import exceptions
+    import oauth.store
+
+    now, runs = [1000.0], []
+
+    def transactional(body):
+        async def run(transaction):
+            runs.append(now[0])
+            if len(runs) > 10_000:
+                raise AssertionError("transact() still starting over: no deadline")
+            if shape == "aborted":
+                raise exceptions.Aborted("Transaction lock timeout")
+            raise ValueError("Failed to commit transaction in 20 attempts.") from exceptions.Aborted("contention")
+        return run
+
+    async def sleep(seconds):
+        now[0] += seconds + overrun
+
+    store = object.__new__(FirestoreStore)
+    store._firestore = SimpleNamespace(async_transactional=transactional)
+    store._db = lambda: SimpleNamespace(transaction=lambda **_: SimpleNamespace())
+    monkeypatch.setattr(oauth.store.asyncio, "sleep", sleep)
+    monkeypatch.setattr(oauth.store, "_monotonic", lambda: now[0])
+    monkeypatch.setattr(oauth.store.random, "uniform", lambda low, high: high)
+    store._doc = lambda kind, key: SimpleNamespace()
+
+    start = now[0]
+    with pytest.raises(Contended) as raised:
+        await store.transact([A], lambda r: {A: {"ok": True}})
+    assert isinstance(raised.value, TimeoutError) and isinstance(raised.value.__cause__, (exceptions.Aborted, ValueError))
+    deadline = oauth.store.TRANSACT_DEADLINE
+    assert all(run - start <= deadline for run in runs)  # no run started past it
+    assert now[0] - start <= deadline + overrun  # and no pause begun that would end past it
+    if overrun == 0:
+        assert 20 < len(runs) < 60 and deadline < runs[-1] - start + 1.0
+    if overrun == 40:  # one stalled pause: given up after it, not run again
+        assert len(runs) == 1
 
 
 @firestore_only

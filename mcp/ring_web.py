@@ -18,6 +18,7 @@ from starlette.responses import JSONResponse, Response
 import programs
 from bot_files import NoSignedURLs
 from live_tables import SAVE, Conflict, LiveTables, Refused, RingVersions, check, ring_cookie
+from oauth.store import Contended
 from account_web import _PAGE_HEADERS, BOTS_PATH, BROWSER, PROGRAM, TABLE_PATH, AccountWeb, ApiError
 from league_header import with_league_header
 from table_client import TableClient, TableError
@@ -169,7 +170,7 @@ class RingWeb:
             if await self.live.save(account, snap, new=True, cookie=cookie, only_new=not over_one) == SAVE:
                 return
             log.info("a visitor's table given to %s, who opened one meanwhile: given back", account)
-        except (Refused, Conflict) as e:
+        except (Refused, Conflict, Contended) as e:  # Contended: the save did not commit
             log.error("a visitor's table given to %s, not kept: %s", account, e)
         back = {"table": got.body.get("table"), "owner": account, "to": visitor.owner}
         try:
@@ -293,7 +294,7 @@ class RingWeb:
                     kept = await self.live.get(keeper)
                     cookie, restored = (kept or {}).get("cookie"), False
                     continue
-                except Refused as e:
+                except (Refused, Contended) as e:  # Contended: the save did not commit
                     # Never answered as done: the change would hold only as long as that copy does. The copy
                     # goes, so the next call restores the kept table, and the caller hears it wasn't made.
                     log.error("table of %s: a snapshot not kept, so its copy is dropped: %s", keeper, e)

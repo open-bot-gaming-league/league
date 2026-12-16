@@ -399,9 +399,12 @@ class FirestoreStore:
         the commit is refused and it runs again (up to TRANSACT_ATTEMPTS).
         A transaction that gives up under contention (Aborted, or the
         client's ValueError wrapping one after TRANSACT_ATTEMPTS) starts
-        over after a short random pause, without limit, as update() does:
-        contention ends, and a give-up raised to a caller is a 500 or a
-        poll that fails."""
+        over after a short random pause, as update() does: contention
+        ends. Not past TRANSACT_DEADLINE, though: a run is never started
+        after it, and one that gives up then raises Contended (a TimeoutError, as a read past its time is),
+        which a caller answers as any store failure (a 500, or a step tried
+        again). The deadline is checked between runs, never inside one: a
+        run is not cut off part way, where its commit may have landed."""
         from google.api_core import exceptions
 
         refs = {k: self._doc(*k) for k in keys}
@@ -416,18 +419,27 @@ class FirestoreStore:
             filed.clear()
             filed.update(writes)
 
-        pause = TRANSACT_PAUSE
+        def contended(runs: int) -> Contended:
+            return Contended(f"a transaction over {len(keys)} records still contended after "
+                             f"{_monotonic() - began:.0f} s ({runs} runs): nothing written")
+
+        pause, began, runs = TRANSACT_PAUSE, _monotonic(), 0
         while True:
+            runs += 1
             try:
                 await run(self._db().transaction(max_attempts=TRANSACT_ATTEMPTS))
             except (exceptions.Aborted, ValueError) as e:
                 if not isinstance(e, exceptions.Aborted) and not isinstance(e.__cause__, exceptions.Aborted):
                     raise  # not contention: change() refused, or a write it didn't read
-                await asyncio.sleep(random.uniform(0, pause))
+                wait = random.uniform(0, pause)
+                if _monotonic() - began + wait > TRANSACT_DEADLINE:
+                    raise contended(runs) from e
+                await asyncio.sleep(wait)
+                if _monotonic() - began > TRANSACT_DEADLINE:  # the pause ran over
+                    raise contended(runs) from e
                 pause = min(TRANSACT_PAUSE_MAX, pause * 2)
                 continue
             return filed
-
     @staticmethod
     def _write(transaction, ref, body: dict[str, Any]) -> None:
         """One record of a transaction: set, so a field not in the body
@@ -465,9 +477,15 @@ class FirestoreStore:
 READ_TRIES = 3  # a read's tries when Firestore answers UNAVAILABLE (_read)
 READ_PAUSE = 0.2  # s: the pause before a read's second try; then twice that
 READ_TIMEOUT = 5.0  # s: one try of a read, its answer included (a read takes milliseconds)
-TRANSACT_ATTEMPTS = 20  # a Firestore transaction's tries under contention before it gives up (then transact() starts it over)
+TRANSACT_ATTEMPTS = 5  # a Firestore transaction's tries under contention before it gives up (then transact() starts it over). Each refused commit can wait out a 2 s lock timeout: 5 keeps one run near 10 s, under TRANSACT_DEADLINE, so the paced start-over gets its turns
 TRANSACT_PAUSE = 0.02  # s: transact()'s first pause before starting over is at random up to this; the bound doubles
 TRANSACT_PAUSE_MAX = 1.0  # s: and its longest
+TRANSACT_DEADLINE = 30.0  # s: after this long under contention transact() gives up (Contended) rather than start over
+_monotonic = time.monotonic  # transact()'s clock (a seam for the tests)
+
+
+class Contended(TimeoutError):
+    """A transaction that could not commit for contention within TRANSACT_DEADLINE: nothing of it was written."""
 
 
 def _adc_project() -> str | None:
