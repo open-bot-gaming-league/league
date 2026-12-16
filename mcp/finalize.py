@@ -76,7 +76,9 @@ class Finalizer:
             await self.bots.queue.remove(sid)  # done, or its account deleted
             return True
         if held(sub, now):
-            if sub.get("retry_at") == sub["lease_until"]:  # a cooldown, not a runner at work
+            # A cooldown, not a runner at work. claim() clears retry_at; the
+            # equality also covers a record claimed by a revision that did not.
+            if sub.get("retry_at") == sub["lease_until"]:
                 self._cooling = sub["retry_at"] - now
             return False
         if sub.get("attempts", 0) >= MAX_STARTS:
@@ -89,7 +91,11 @@ class Finalizer:
             # Only the record as read: another runner that claimed it first wins.
             if s is None or (s.get("lease_until"), s.get("attempts", 0)) != seen:
                 return None
-            return {**s, "lease_until": now + self.lease, "attempts": seen[1] + 1}
+            # A cooldown ends with this claim: a retry_at left behind would
+            # read as one under this runner's lease (step).
+            out = {**s, "lease_until": now + self.lease, "attempts": seen[1] + 1}
+            out.pop("retry_at", None)
+            return out
 
         if await self.store.update("bot-submissions", sid, claim) is None:
             return True  # it changed under us: look again

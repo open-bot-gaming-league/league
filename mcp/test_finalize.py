@@ -354,6 +354,65 @@ async def test_a_check_that_cannot_finish_is_rejected_after_max_starts_each_afte
     assert sleeps.waits == [60] * (MAX_STARTS - 1) and done["state"] == "rejected" and done["problems"] == [FIT_UNCHECKED]
 
 
+class NoWaits:
+    """A drain that must not wait: any wait fails the test (rather than spin)."""
+
+    async def __call__(self, seconds):
+        raise AssertionError(f"drain waited {seconds} s")
+
+
+@pytest.mark.asyncio
+async def test_the_runner_that_claims_a_cooled_down_head_clears_its_cooldown(tmp_path):
+    """After a cooldown the next runner claims the head; under its lease
+    the head is that runner's at work, not cooling, so another drain
+    leaves it at once."""
+    calls = []
+
+    def flaky(wasm, data_bytes):
+        calls.append(data_bytes)
+        if len(calls) == 1:
+            raise RuntimeError("botcheck -data-bytes failed (exit 2): a test")
+
+    bots, clock = _league(tmp_path)
+    bots.fits = flaky
+    sid = await _asked(bots, ALICE)
+    await Finalizer(bots, sleep=Sleeps(clock)).drain(stop_after=30)  # one start, then it cools down
+    assert "retry_at" in await bots.store.get("bot-submissions", sid)
+    clock.t += Finalizer(bots).retry_after
+    checking, real = anyio.Event(), bots.check
+
+    async def stuck(s):
+        checking.set()
+        await anyio.sleep_forever()
+
+    bots.check = stuck
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(Finalizer(bots).drain)
+        await checking.wait()
+        sub = await bots.store.get("bot-submissions", sid)
+        assert sub["attempts"] == 2 and "retry_at" not in sub
+        with anyio.fail_after(5):
+            await Finalizer(bots, sleep=NoWaits()).drain()
+        tg.cancel_scope.cancel()
+    bots.check = real
+
+
+@pytest.mark.asyncio
+async def test_a_retry_at_left_under_another_runners_lease_is_not_a_cooldown(tmp_path):
+    """A record claimed by a runner that kept the old retry_at (a revision
+    before claim cleared it): held by that runner, so a drain leaves it
+    at once rather than waiting on a cooldown that is over."""
+    bots, clock = _league(tmp_path)
+    sid = await _asked(bots, ALICE)
+    now = clock()
+    await bots.store.update("bot-submissions", sid,
+                            lambda s: {**s, "lease_until": now + 120, "attempts": 2, "retry_at": now - 5})
+    with anyio.fail_after(5):
+        await Finalizer(bots, sleep=NoWaits()).drain()
+    sub = await bots.store.get("bot-submissions", sid)
+    assert sub["state"] == "checking" and sub["attempts"] == 2
+
+
 @pytest.mark.asyncio
 async def test_a_runner_stopped_mid_check_leaves_it_for_the_next_start(tmp_path):
     bots, _ = _league(tmp_path)
