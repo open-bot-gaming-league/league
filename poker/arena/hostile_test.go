@@ -425,7 +425,8 @@ func TestBadModulesAreRejected(t *testing.T) {
 // Every bot has a /data folder, as the package comment says: a bot
 // given no data finds an empty one, so a stat or a listing of it works
 // there as it does beside data (it used to have no mount, and a stat of
-// /data failed with EBADF).
+// /data failed with EBADF), and a name in it it was not given does not
+// exist.
 func TestEveryBotHasADataFolder(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "w.bin")
 	if err := os.WriteFile(file, []byte("w"), 0o444); err != nil {
