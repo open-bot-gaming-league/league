@@ -93,6 +93,8 @@ log = logging.getLogger("obgl.sessions")
 
 STEP_EVERY = 5.0  # seconds between a session's steps
 DEADLINE_MARGIN = 60.0  # a task's timeout past its deadline: a hand in play, a late task's fetch
+WAVE_TRIES = 3  # a wave's filing after its Run API call, at most (_wave)
+WAVE_PAUSE = 1.0  # s: the pause before its second try; twice that before the third
 RESERVE = 2.0  # budgets the waves' deadlines may hold together, if the worker stops stepping
 # Hands a second a table is predicted to play before one is measured:
 # the beginner five and Perch played 44.7 a table, pooled over 11 tables
@@ -398,6 +400,25 @@ class Runner:
             await self._wave(sid, d["step"], execution=name)
 
     async def _wave(self, sid: str, step: int, **fields: Any) -> None:
+        """File fields on the wave launched at step, each only if not yet
+        set. It follows a call to the Run API that has been made (its
+        execution's name, or that it was refused), which is never made
+        again: so a write that fails is tried again (it repeats safely),
+        WAVE_TRIES in all, and then logged with what it would have filed,
+        not raised. A wave whose name is lost ends at its latest_end."""
+        for attempt in range(1, WAVE_TRIES + 1):
+            try:
+                return await self._file_wave(sid, step, fields)
+            except Exception:
+                if attempt == WAVE_TRIES:
+                    log.exception("session %s: wave of step %d: %s not filed after %d tries; it ends at its latest end",
+                                  sid, step, json.dumps(fields, sort_keys=True), WAVE_TRIES)
+                    return
+                log.warning("session %s: wave of step %d: filing %s failed (try %d of %d)",
+                            sid, step, sorted(fields), attempt, WAVE_TRIES, exc_info=True)
+                await anyio.sleep(WAVE_PAUSE * attempt)
+
+    async def _file_wave(self, sid: str, step: int, fields: Mapping[str, Any]) -> None:
         key = (session_open.PROGRESS, sid)
 
         def change(got):

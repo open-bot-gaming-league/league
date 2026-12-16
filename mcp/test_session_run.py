@@ -196,6 +196,46 @@ def test_a_definite_refusal_ends_the_wave_at_once(status):
     assert progress(store)["launches"][0]["ended"] == clock()
 
 
+class Failing(MemoryStore):
+    """A store whose next `fail` transactions raise before writing."""
+
+    def __init__(self, fail):
+        super().__init__()
+        self.fail, self.tries = fail, 0
+
+    async def transact(self, keys, change):
+        self.tries += 1
+        if self.fail:
+            self.fail -= 1
+            raise RuntimeError("the store failed (a test)")
+        return await super().transact(keys, change)
+
+
+def failing_world(fail, monkeypatch):
+    monkeypatch.setattr(sr, "WAVE_PAUSE", 0)
+    r, store, bucket, waves, clock = world()
+    w = progress(store)["launches"][0]
+    r.store = Failing(fail)
+    r.store._data = store._data  # the same records, behind a failing transact
+    return r, w, waves
+
+
+def test_a_started_waves_name_is_filed_on_a_later_try_when_the_store_fails(monkeypatch):
+    r, w, waves = failing_world(sr.WAVE_TRIES - 1, monkeypatch)
+    asyncio.run(r.launch(SID, w))
+    got = asyncio.run(r.store.get(so.PROGRESS, SID))["launches"][0]
+    assert got["execution"] == waves.runs[0]["name"] and r.store.tries == sr.WAVE_TRIES
+
+
+def test_a_started_waves_name_never_filed_is_logged_and_not_raised(monkeypatch, caplog):
+    r, w, waves = failing_world(sr.WAVE_TRIES, monkeypatch)
+    asyncio.run(r.launch(SID, w))  # no raise: the wave has started, and is never started again
+    got = asyncio.run(r.store.get(so.PROGRESS, SID))["launches"][0]
+    assert got["execution"] is None and r.store.tries == sr.WAVE_TRIES and len(waves.runs) == 1
+    errors = [x for x in caplog.records if x.levelname == "ERROR"]
+    assert len(errors) == 1 and waves.runs[0]["name"] in errors[0].getMessage()
+
+
 def test_a_known_wave_ends_on_its_completion_not_its_deadline():
     # Its task timeout counts from each task's start: a task that started
     # late can outlive deadline + DEADLINE_MARGIN. Its completion says when.
