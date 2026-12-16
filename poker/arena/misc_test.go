@@ -1,6 +1,8 @@
 package arena
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"sync"
 	"testing"
@@ -105,6 +107,19 @@ func TestFilesMount(t *testing.T) {
 	}
 	if info, err := nested.Stat("t/u"); err != nil || !info.IsDir() || info.Name() != "u" {
 		t.Errorf("Stat(t/u): %v %v", info, err)
+	}
+	// A name that begins another's but stops short of its "/" (or of its
+	// end) is neither a file nor a folder: /data/a beside a.bin does not exist.
+	for _, bad := range []string{"a", "a.b", "t/c", "t/u/d", "t/u/"} {
+		if _, err := nested.Open(bad); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("Open(%q): %v, want not-exist", bad, err)
+		}
+		if _, err := nested.Stat(bad); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("Stat(%q): %v, want not-exist", bad, err)
+		}
+		if _, err := nested.ReadDir(bad); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("ReadDir(%q): %v, want not-exist", bad, err)
+		}
 	}
 }
 
