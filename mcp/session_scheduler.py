@@ -82,7 +82,7 @@ class SizeClass:
 
 
 # The size classes deployed (one job each). Cloud Run ties memory to vCPU:
-# 2 GiB at 1 vCPU, 8 GiB at 2 at most; 12-16 GiB needs 4, 32 GiB needs 8.
+# up to 4 GiB at 1 vCPU, 8 GiB at 2, 16 GiB at 4, 32 GiB at 8.
 CLASSES = (
     SizeClass("c1m2", 1, 2 * GIB),
     SizeClass("c2m4", 2, 4 * GIB),
