@@ -265,6 +265,193 @@ def test_a_visitors_table_whose_save_stays_contended_is_given_back():
         ("api/give", {"table": "0123456789abcdef", "owner": A, "to": v.owner})]
 
 
+class Unsure(MemoryStore):
+    """A store whose next `fail` transactions raise an error that leaves
+    it unknown whether they committed: `after` the commit, or before it."""
+
+    def __init__(self, fail=1, after=True):
+        super().__init__()
+        self.fail, self.after, self.commits = fail, after, 0
+
+    async def transact(self, keys, change):
+        if self.fail and not self.after:
+            self.fail -= 1
+            raise RuntimeError("the store's answer was lost (a test)")
+        got = await super().transact(keys, change)
+        self.commits += bool(got)  # transactions that wrote
+        if self.fail:
+            self.fail -= 1
+            raise RuntimeError("the store's answer was lost after the commit (a test)")
+        return got
+
+
+def test_a_save_that_committed_before_its_error_is_answered_as_done_and_not_saved_again():
+    store = Unsure(after=True)
+    c = Script(Answer(state(snapshot=snap(1)), ["GAESA=a"]))
+    rw, _ = ring(c, store=store)
+    s = asyncio.run(rw.play(A, "POST", "new", {"play": True}))
+    assert s["table"] == "feedfacefeedface" and [x[1] for x in c.calls] == ["api/new"]  # no drop
+    assert store.commits == 1 and asyncio.run(rw.live.get(A))["seq"] == 1
+
+
+def test_a_save_that_failed_before_committing_is_saved_once_more():
+    store = Unsure(after=False)
+    c = Script(Answer(state(snapshot=snap(1)), ["GAESA=a"]))
+    rw, _ = ring(c, store=store)
+    s = asyncio.run(rw.play(A, "POST", "new", {"play": True}))
+    assert s["table"] == "feedfacefeedface" and [x[1] for x in c.calls] == ["api/new"]
+    assert store.commits == 1 and asyncio.run(rw.live.get(A))["seq"] == 1
+
+
+def test_a_save_unknown_twice_is_answered_as_not_confirmed_and_nothing_is_undone():
+    """Both tries fail with no word whether they committed: the caller
+    hears it isn't known (503), and the ring's copy stays (it may be the
+    kept table's); the next change on that copy saves past either."""
+    store = Unsure(fail=2, after=False)
+    c = Script(Answer(state(snapshot=snap(1)), ["GAESA=here"]), Answer(state(snapshot=snap(2)), ["GAESA=here"]))
+    rw, _ = ring(c, store=store)
+    with pytest.raises(ApiError) as e:
+        asyncio.run(rw.play(A, "POST", "new", {"play": True}))
+    assert e.value.status == 503 and "confirm" in str(e.value) and [x[1] for x in c.calls] == ["api/new"]
+    asyncio.run(rw.play(A, "POST", "act", {"kind": 1}, table="feedfacefeedface"))
+    assert asyncio.run(rw.live.get(A))["seq"] == 2
+
+
+def test_a_save_again_never_replaces_a_newer_state_of_its_copy():
+    """The save commits seq 1 of a new table, its answer is lost, and seq 2
+    of the same copy is kept before it is saved again: seq 2 stays (the
+    save again is conditional; it is not a save of a new table twice)."""
+    class Racing(Unsure):
+        async def transact(self, keys, change):
+            got = await MemoryStore.transact(self, keys, change)
+            self.commits += bool(got)
+            if self.fail:
+                self.fail = 0
+                self._data[lt.KIND][A] = {**self._data[lt.KIND][A], "seq": 2}
+                raise RuntimeError("the answer was lost after the commit (a test)")
+            return got
+
+    store = Racing(fail=1)
+    live = lt.LiveTables(store)
+    rw = RingWeb(None, Script(), live, lt.RingVersions(None))
+    assert asyncio.run(rw._keep(A, snap(1), new=True, cookie=None)) == lt.SAVE
+    assert asyncio.run(live.get(A))["seq"] == 2 and store.commits == 1  # the save again wrote nothing
+
+
+def test_a_save_that_failed_before_reading_never_replaces_a_newer_state_of_its_copy():
+    """The first save fails before its transaction reads anything (so it
+    wrote nothing), and meanwhile seq 2 of the same copy is kept: the save
+    again finds it and keeps it, rather than saving seq 1 of a new table
+    over it."""
+    class Before(Unsure):
+        async def transact(self, keys, change):
+            if self.fail:
+                self.fail = 0
+                await MemoryStore.transact(self, keys, lambda got: {(lt.KIND, A): {
+                    **snap(2), "snapshot": snap(2), "table": snap(2)["table"], "copy": snap(2)["copy"], "seq": 2}})
+                raise RuntimeError("no answer, before the transaction read (a test)")
+            return await super().transact(keys, change)
+
+    store = Before(fail=1)
+    live = lt.LiveTables(store)
+    rw = RingWeb(None, Script(), live, lt.RingVersions(None))
+    assert asyncio.run(rw._keep(A, snap(1), new=True, cookie=None)) == lt.SAVE
+    assert asyncio.run(live.get(A))["seq"] == 2
+
+
+def test_a_save_that_failed_before_reading_where_another_table_was_kept_is_saved_as_new():
+    """Failed before it read, so it wrote nothing: the save again is its
+    first, and a new table is kept over another, as any new table is."""
+    class Before(Unsure):
+        async def transact(self, keys, change):
+            if self.fail:
+                self.fail = 0
+                self._data[lt.KIND][A] = {"table": "0123456789abcdef", "copy": "1111111111111111", "seq": 7}
+                raise RuntimeError("no answer, before the transaction read (a test)")
+            return await super().transact(keys, change)
+
+    live = lt.LiveTables(Before(fail=1))
+    rw = RingWeb(None, Script(), live, lt.RingVersions(None))
+    assert asyncio.run(rw._keep(A, snap(1), new=True, cookie=None)) == lt.SAVE
+    assert asyncio.run(live.get(A))["table"] == "feedfacefeedface"
+
+
+def test_a_save_again_where_another_table_was_kept_meanwhile_is_a_conflict():
+    """The first save's answer is lost before it commits, having read no
+    table; meanwhile another table is kept for the account. Saved again,
+    it is a Conflict, never a replacement of that table."""
+    class Meanwhile(Unsure):
+        async def transact(self, keys, change):
+            if self.fail:
+                self.fail = 0
+                change({k: copy.deepcopy(self._data.get(k[0], {}).get(k[1])) for k in keys})  # read, then lost
+                self._data[lt.KIND][A] = {"table": "0123456789abcdef", "copy": "1111111111111111", "seq": 7}
+                raise RuntimeError("the answer was lost (a test)")
+            return await MemoryStore.transact(self, keys, change)
+
+    live = lt.LiveTables(Meanwhile(fail=1))
+    rw = RingWeb(None, Script(), live, lt.RingVersions(None))
+    with pytest.raises(lt.Conflict):
+        asyncio.run(rw._keep(A, snap(1), new=True, cookie=None))
+    assert asyncio.run(live.get(A))["table"] == "0123456789abcdef"
+
+
+def test_a_save_unsure_where_another_copy_moved_on_is_not_taken_as_kept():
+    """Read back after an unsure save: the kept record is another copy of
+    the table, past snap's seq. That is not snap kept: it is saved once
+    more, and that save's Conflict is the caller's, as any."""
+    store = Unsure(fail=0)
+    live = lt.LiveTables(store)
+    asyncio.run(live.save(A, snap(5, "1111111111111111", 0), new=False, cookie=None))
+    store.fail, store.after = 1, False
+    rw = RingWeb(None, Script(), live, lt.RingVersions(None))
+    mine = snap(3, "fedcba9876543210", 2)  # another copy, moved on from seq 2
+    with pytest.raises(lt.Conflict):
+        asyncio.run(rw._keep(A, mine, new=False, cookie=None))
+    assert asyncio.run(live.get(A))["copy"] == "1111111111111111"
+
+
+def test_a_save_again_that_stays_contended_leaves_it_unconfirmed_not_undone():
+    """The save again can't commit for contention: that says nothing of the
+    first, so it is not taken as not kept (no drop), but as not confirmed."""
+    class ThenContended(Unsure):
+        async def transact(self, keys, change):
+            if self.fail == 1:
+                self.fail = 0
+                raise Contended("still contended (a test)")
+            return await super().transact(keys, change)
+
+    store = ThenContended(fail=2, after=True)
+    store.fail = 2
+    c = Script(Answer(state(snapshot=snap(1)), ["GAESA=here"]))
+    rw, _ = ring(c, store=store)
+    with pytest.raises(ApiError) as e:
+        asyncio.run(rw.play(A, "POST", "new", {"play": True}))
+    assert e.value.status == 503 and "confirm" in str(e.value) and [x[1] for x in c.calls] == ["api/new"]
+
+
+def test_a_visitors_table_whose_save_is_unknown_twice_is_not_given_back():
+    """It may be the account's kept table now: giving it back would split
+    it. It stays with the account; its next change settles it."""
+    from visitors import Visitor
+    given = snap(1, "fedcba9876543210", table="0123456789abcdef")
+    c = Script(Answer(state(table="0123456789abcdef", snapshot=given), []))
+    rw, _ = ring(c, store=Unsure(fail=2, after=False))
+    asyncio.run(rw.hand_over(A, Visitor("ab" * 16, "GAESA=v")))
+    assert [x[1] for x in c.calls] == ["api/give"]
+
+
+def test_a_visitors_table_whose_save_committed_before_its_error_is_kept():
+    from visitors import Visitor
+    given = snap(1, "fedcba9876543210", table="0123456789abcdef")
+    store = Unsure(after=True)
+    c = Script(Answer(state(table="0123456789abcdef", snapshot=given), []))
+    rw, _ = ring(c, store=store)
+    asyncio.run(rw.hand_over(A, Visitor("ab" * 16, "GAESA=v")))
+    assert [x[1] for x in c.calls] == ["api/give"] and store.commits == 1
+    assert asyncio.run(rw.live.get(A))["table"] == "0123456789abcdef"
+
+
 def test_a_404_for_a_table_not_the_kept_one_is_not_restored():
     """Only the kept table is restored: a call naming another table (one the
     account had before, or anyone's) gets its 404, and nothing is sent to

@@ -36,6 +36,11 @@ _GONE = object()  # a kept table that can't be restored (RingWeb._restore)
 log = logging.getLogger("obgl.ring")
 
 
+class Unconfirmed(Exception):
+    """A table's save whose outcome is still unknown after it was tried
+    again (RingWeb._keep): neither answered as done nor undone."""
+
+
 def _seat_code(request: Request) -> str | None:
     """The seat code a request's bearer token is, if it is one."""
     scheme, _, token = (request.headers.get("authorization") or "").partition(" ")
@@ -167,9 +172,13 @@ class RingWeb:
         cookie = ring_cookie(got.cookies) or visitor.cookie
         try:
             check(snap, account)
-            if await self.live.save(account, snap, new=True, cookie=cookie, only_new=not over_one) == SAVE:
+            if await self._keep(account, snap, new=True, cookie=cookie, only_new=not over_one) == SAVE:
                 return
             log.info("a visitor's table given to %s, who opened one meanwhile: given back", account)
+        except Unconfirmed as e:
+            # Not given back: it may be the account's kept table. The next change saves it, or settles it.
+            log.error("a visitor's table given to %s, its save not confirmed: %s", account, e)
+            return
         except (Refused, Conflict, Contended) as e:  # Contended: the save did not commit
             log.error("a visitor's table given to %s, not kept: %s", account, e)
         back = {"table": got.body.get("table"), "owner": account, "to": visitor.owner}
@@ -283,7 +292,7 @@ class RingWeb:
             if snap is not None and keeper is not None:
                 try:
                     check(snap, keeper)
-                    await self.live.save(keeper, snap, new=name == "new", cookie=now)
+                    await self._keep(keeper, snap, new=name == "new", cookie=now)
                 except Conflict as e:
                     log.warning("table of %s: a change not kept (%s); dropping that copy", keeper, e)
                     if dropped:
@@ -294,6 +303,12 @@ class RingWeb:
                     kept = await self.live.get(keeper)
                     cookie, restored = (kept or {}).get("cookie"), False
                     continue
+                except Unconfirmed as e:
+                    # The change may or may not be kept: nothing is undone (the next change saves its copy past
+                    # either; a restore deals from what was kept), and the caller is told it isn't known.
+                    log.error("table of %s: a change made, its save not confirmed: %s", keeper, e)
+                    raise ApiError(503, "your table's change was made but its save couldn't be confirmed: "
+                                        "refresh it to see where it stands") from None
                 except (Refused, Contended) as e:  # Contended: the save did not commit
                     # Never answered as done: the change would hold only as long as that copy does. The copy
                     # goes, so the next call restores the kept table, and the caller hears it wasn't made.
@@ -377,6 +392,30 @@ class RingWeb:
                 await self.live.keep_cookie(account, kept["table"], now)
             return now
         return _GONE
+
+    async def _keep(self, account: str, snap: dict, **save) -> str:
+        """live.save, after the ring table has made the change snap holds.
+        Refused, Conflict and Contended are known not to have committed. Any
+        other failure leaves it unknown, and snap is saved once more,
+        conditionally, in its own transaction (live.save over=): already
+        kept is SAVE; the record the failed save read, still there, is
+        replaced; any other is Conflict. If that leaves it unknown too:
+        Unconfirmed, and the caller undoes nothing (the next change, or a
+        restore, settles it)."""
+        seen: list = []
+        try:
+            return await self.live.save(account, snap, seen=seen, **save)
+        except (Refused, Conflict, Contended):
+            raise
+        except Exception as first:
+            log.warning("table of %s: its save may not have committed (%r); saving it again", account, first)
+            again = {"again": True, **({"over": seen[0]} if seen else {})}  # nothing read: it wrote nothing
+            try:
+                return await self.live.save(account, snap, **again, **save)
+            except (Refused, Conflict):
+                raise
+            except Exception as e:
+                raise Unconfirmed(f"its save failed twice, unknown whether kept ({first!r}, then {e!r})") from e
 
     async def _drop(self, account: str, snap: dict, cookie: str | None) -> None:
         """Drop the ring table's copy of the account's table that a change

@@ -130,6 +130,31 @@ def test_only_new_keeps_a_table_only_for_an_account_with_none_in_the_same_transa
     kept = asyncio.run(live.get(A))
     assert (kept["table"], kept["cookie"]) == ("feedfacefeedface", "c1")
 
+def test_a_seat_code_record_left_behind_by_a_failed_delete_is_ignored():
+    """The save that takes a code off the table commits, then its delete of
+    the code's record fails: the save still answers SAVE (it was kept), and
+    account_of ignores the record, whose code the kept table no longer has."""
+    class NoDeletes(MemoryStore):
+        async def delete(self, kind, key):
+            raise RuntimeError("delete failed (a test)")
+
+    store = NoDeletes()
+    live = lt.LiveTables(store)
+
+    async def go():
+        assert await live.save(A, snap(1, codes=["seat_aaaaaaaa11111111", "seat_bbbbbbbb22222222"]),
+                               new=True, cookie=None) == lt.SAVE
+        assert await live.save(A, snap(2, codes=["seat_bbbbbbbb22222222"]), new=False, cookie=None) == lt.SAVE
+        assert len(store._data[lt.SEATS]) == 2  # the left code's record is still there
+        assert await live.account_of("seat_aaaaaaaa11111111") is None
+        assert await live.account_of("seat_bbbbbbbb22222222") == A
+        # A new table for the account: the old table's codes are not its.
+        await live.save(A, snap(1, "fedcba9876543210", table="0123456789abcdef"), new=True, cookie=None)
+        assert await live.account_of("seat_bbbbbbbb22222222") is None
+
+    asyncio.run(go())
+
+
 def test_saves_keep_the_seat_codes_records_and_drop_those_that_left():
     store = MemoryStore()
     live = lt.LiveTables(store, clock=lambda: 7.0)

@@ -224,6 +224,14 @@ def decide(stored: Record | None, snap: Mapping, new: bool) -> str:
                    f"copy {stored['copy']} at {stored['seq']} is kept")
 
 
+_ANY = object()  # save(over=): no record read by the failed save
+
+
+def kept_already(kept: Record | None, snap: Mapping) -> bool:
+    """Whether the kept record holds snap, or a later state of its copy."""
+    return kept is not None and kept.get("copy") == snap.get("copy") and kept.get("seq", -1) >= snap.get("seq", 0)
+
+
 def codes(snap: Mapping | None) -> set[str]:
     return {a["code"] for a in (snap or {}).get("ais", [])}
 
@@ -240,22 +248,48 @@ class LiveTables:
     async def account_of(self, code: str) -> str | None:
         """The account whose table seat code `code` is at, if one was kept."""
         rec = await self.store.get(SEATS, seat_key(code))
-        return rec["account"] if rec else None
+        if rec is None:
+            return None
+        # A record the save that took the code off the table failed to
+        # delete (save()): the kept table no longer has the code.
+        kept = await self.store.get(KIND, rec["account"])
+        if kept is None or code not in codes(kept.get("snapshot")):
+            return None
+        return rec["account"]
 
-    async def save(self, account: str, snap: Mapping, *, new: bool, cookie: str | None, only_new: bool = False) -> str:
+    async def save(self, account: str, snap: Mapping, *, new: bool, cookie: str | None, only_new: bool = False,
+                   seen: list | None = None, again: bool = False, over: Any = _ANY) -> str:
         """Keep snap (checked) as the account's table, with the service's
         affinity cookie, and a record for each of its seat codes, in one
         transaction: SAVE, SUPERSEDED or HELD (nothing written; HELD: only_new,
         and the account has a table, decided in the same transaction);
         Conflict, or Refused for a seat code another account's table holds. A
-        seat code the table no longer has loses its record after."""
+        seat code the table no longer has loses its record after.
+
+        seen, if given, is set to [the account's record as the transaction
+        read it]. again makes it the save of snap again after one whose
+        outcome is unknown: snap, or a later state of its copy, already kept
+        is SAVE with nothing written, whatever else is known. over is the
+        record the failed save read, if it read one: a record other than
+        that is Conflict, never replaced. With no over the failed save wrote
+        nothing (it never read), so this is its first save, decided as above."""
         mine = sorted(codes(snap))
         keys = [(KIND, account), *((SEATS, seat_key(c)) for c in mine)]
         before: list[Record | None] = [None]
         verdict: list[str] = [SAVE]
+        settled = [False]
 
         def change(got):
             stored = got[(KIND, account)]
+            if seen is not None:
+                seen[:] = [stored]
+            if again and kept_already(stored, snap):
+                verdict[0], settled[0] = SAVE, True
+                return None
+            if over is not _ANY:
+                if stored != over:
+                    raise Conflict(f"the account's table changed since a save of table {snap['table']} whose "
+                                   f"outcome is unknown")
             verdict[0], before[0] = HELD if only_new and stored is not None else decide(stored, snap, new), stored
             if verdict[0] != SAVE:
                 return None
@@ -270,9 +304,14 @@ class LiveTables:
             return writes
 
         await self.store.transact(keys, change)
-        if verdict[0] == SAVE:
+        if verdict[0] == SAVE and not settled[0]:
+            # After the commit, so best-effort: a record left behind names a
+            # code the kept table no longer has, which account_of ignores.
             for c in codes((before[0] or {}).get("snapshot")) - set(mine):
-                await self.store.delete(SEATS, seat_key(c))
+                try:
+                    await self.store.delete(SEATS, seat_key(c))
+                except Exception:
+                    log.warning("seat code record of %s's table not deleted; account_of ignores it", account, exc_info=True)
         return verdict[0]
 
     async def keep_cookie(self, account: str, table: str, cookie: str | None) -> None:
