@@ -16,9 +16,9 @@ import (
 
 // Config is how a bot is started.
 type Config struct {
-	// Data is the bot's data, mounted read-only at /data; nil mounts
-	// nothing. Its files must implement io.ReaderAt (those of os.DirFS,
-	// os.Root.FS and Files do).
+	// Data is the bot's data, mounted read-only at /data; nil mounts an
+	// empty folder there. Its files must implement io.ReaderAt (those of
+	// os.DirFS, os.Root.FS and Files do).
 	Data fs.FS
 	// Limits; zero fields take DefaultLimits.
 	Limits Limits

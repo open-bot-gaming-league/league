@@ -421,3 +421,32 @@ func TestBadModulesAreRejected(t *testing.T) {
 		t.Error("not wasm: compiled")
 	}
 }
+
+// Every bot has a /data folder, as the package comment says: a bot
+// given no data finds an empty one, so a stat or a listing of it works
+// there as it does beside data (it used to have no mount, and a stat of
+// /data failed with EBADF).
+func TestEveryBotHasADataFolder(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "w.bin")
+	if err := os.WriteFile(file, []byte("w"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	p := guest(t, "statdata", "-tags", "obgl_ring")
+	for _, c := range []struct {
+		name    string
+		data    func(t *testing.T) Config
+		entries int
+	}{
+		{"no data", nil, 0},
+		{"an empty folder", func(*testing.T) Config { return Config{Data: Files{}} }, 0},
+		{"a file", func(*testing.T) Config { return Config{Data: Files{"w.bin": file}} }, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			hostile{hands: 5, data: c.data, same: checkCaller{}, check: func(t *testing.T, r Report) {
+				if want := fmt.Sprintf("data: %d entries\n", c.entries); string(r.Output) != want {
+					t.Fatalf("output %q, want %q", r.Output, want)
+				}
+			}}.play(t, p)
+		})
+	}
+}

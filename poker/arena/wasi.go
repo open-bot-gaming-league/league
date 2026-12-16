@@ -141,12 +141,16 @@ type sandbox struct {
 }
 
 func newSandbox(data fs.FS, lim Limits) *sandbox {
+	// A bot given no data still has its /data, empty: a stat or listing
+	// of it works as it would beside data, rather than failing with EBADF
+	// for want of a preopen.
+	if data == nil {
+		data = Files(nil)
+	}
 	s := &sandbox{lim: lim, data: data, fds: map[int32]*fdEntry{
 		0: {kind: kindStdin}, 1: {kind: kindStdout}, 2: {kind: kindStdout},
+		3: {kind: kindDir, path: "."},
 	}}
-	if data != nil {
-		s.fds[3] = &fdEntry{kind: kindDir, path: "."}
-	}
 	// random_get is the same stream in every run: a bot's play draws on
 	// State.Rand, and its runtime's hash seeds and the like stay replayable.
 	var key [32]byte
@@ -552,7 +556,7 @@ func (s *sandbox) fdFilestat(c *wasmtime.Caller, fd, at int32) (int32, trap) {
 
 func (s *sandbox) prestat(c *wasmtime.Caller, fd, at int32) (int32, trap) {
 	return s.call(c, func(m []byte) int32 {
-		if fd != 3 || s.data == nil {
+		if fd != 3 {
 			return errnoBadf
 		}
 		b, fits := span(m, uint32(at), 8)
@@ -567,7 +571,7 @@ func (s *sandbox) prestat(c *wasmtime.Caller, fd, at int32) (int32, trap) {
 
 func (s *sandbox) prestatName(c *wasmtime.Caller, fd, at, n int32) (int32, trap) {
 	return s.call(c, func(m []byte) int32 {
-		if fd != 3 || s.data == nil {
+		if fd != 3 {
 			return errnoBadf
 		}
 		if uint32(n) < uint32(len(mount)) {
