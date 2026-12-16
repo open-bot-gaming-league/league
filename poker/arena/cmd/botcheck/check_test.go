@@ -141,17 +141,53 @@ func TestRulesBot(t *testing.T) {
 // runs abi and whose buffer is at buffer.
 func guest(t *testing.T, abi string, buffer int) []byte {
 	t.Helper()
-	wasm, err := wasmtime.Wat2Wasm(fmt.Sprintf(`(module
+	wasm, err := wasmtime.Wat2Wasm(guestWat(abi, buffer))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return wasm
+}
+
+// guestWat is guest's module as text.
+func guestWat(abi string, buffer int) string {
+	return fmt.Sprintf(`(module
 		(memory (export "memory") 2)
 		(func (export "_initialize"))
 		(func (export "obgl_abi") (result i32) %s)
 		(func (export "obgl_buffer") (result i32) (i32.const %d))
 		(func (export "obgl_start") (result i64) (i64.const 0))
-		(func (export "obgl_act") (param i32) (result i64) (i64.const 0x100000000)))`, abi, buffer))
-	if err != nil {
-		t.Fatal(err)
+		(func (export "obgl_act") (param i32) (result i64) (i64.const 0x100000000)))`, abi, buffer)
+}
+
+// -data-bytes: a module that starts with more memory than the data leaves
+// is refused, saying so (TooLittleMemory); one page less data and it fits.
+// None of the module runs: one whose obgl_abi traps, or never returns,
+// still gets its answer at once. Bytes that are not wasm are botcheck's
+// failure, not a refusal.
+func TestFitsBeside(t *testing.T) {
+	const page = 64 << 10
+	for _, c := range []struct {
+		abi     string
+		data    uint64
+		refused bool
+	}{
+		{"(i32.const 2)", session.SeatMemory() - 59*page, true},
+		{"(i32.const 2)", session.SeatMemory() - 60*page, false},
+		{"unreachable", session.SeatMemory() - 60*page, false},
+		{"(loop (br 0)) (i32.const 2)", session.SeatMemory() - 59*page, true},
+	} {
+		wasm, err := wasmtime.Wat2Wasm(strings.Replace(guestWat(c.abi, 0), `(memory (export "memory") 2)`, `(memory (export "memory") 60)`, 1))
+		if err != nil {
+			t.Fatal(err)
+		}
+		refused, err := fitsBeside(wasm, c.data)
+		if err != nil || c.refused != (refused != "") || c.refused && refused != session.TooLittleMemory(c.data, 60*page) {
+			t.Errorf("abi %s, %d bytes of data: %q, %v", c.abi, c.data, refused, err)
+		}
 	}
-	return wasm
+	if refused, err := fitsBeside([]byte("MZ"), 0); err == nil || refused != "" {
+		t.Errorf("not wasm: %q, %v", refused, err)
+	}
 }
 
 // -precompile writes the bot's artifact whole, one LoadNative loads

@@ -152,12 +152,35 @@ Measure = Callable[[bytes, "str | None"], "int | str"]
 # A bot whose data is larger than this is not measured: its data is staged
 # on the checker's disk, which on Cloud Run is memory.
 MEASURE_DATA_MAX = 128 << 20
+# Whether a module can start beside its data, by its size (GoBotCheck.fits):
+# BotRefused if its module starts with more memory than the data leaves.
+# Every six-seat bot is asked, before (and apart from) its measurement.
+# botcheck compiles the module and runs none of it: no data staged, no
+# ABI preflight (the ordinary check has done that), no table.
+Fits = Callable[[bytes, int], None]
+# botcheck -data-bytes's exit when the module does not fit (its own code,
+# so no other failure is taken for that refusal).
+FITS_NOT = 3
 
 
 class BotRefused(Exception):
     """A module that passed the load-time check but cannot be seated: it
     would not start (botcheck's measurement, exit 1). args[0] is botcheck's
     reason, every line of it."""
+
+
+# Why a submission is rejected when the league could not check, MAX_STARTS
+# times (finalize.py), whether its module fits beside its data: the league's
+# failure, not the bot's (not TooLittleMemory, which says it does not fit).
+FIT_UNCHECKED = "the league could not check whether its module fits beside its data: submit it again"
+
+
+class CheckUnfinished(Exception):
+    """The check could not finish for a reason of the league's (its checker
+    failed or timed out), not the submission's, and nothing may be filed
+    without it. The runner counts the start (finalize.py), so the check is
+    tried again, and after MAX_STARTS starts the submission is rejected
+    with args[0]: no version, no charge."""
 
 
 class GoBotCheck:
@@ -190,6 +213,22 @@ class GoBotCheck:
             reason = done.stderr.decode(errors="replace").strip()
             raise RuntimeError(f"botcheck could not measure (exit {done.returncode}): {reason[-500:]}")
         return int(said.group(1)) if said.group(1) else said.group(2)
+
+    def fits(self, wasm: bytes, data_bytes: int) -> None:
+        """BotRefused if the module, a six-seat bot the ordinary check has
+        passed, starts with more memory than data_bytes of data leave it
+        (botcheck -data-bytes, exit 3: it compiles the module and runs none
+        of it); None if it fits (exit 0). Anything else, a timeout included,
+        is botcheck's failure, not the bot's: RuntimeError (or
+        subprocess.TimeoutExpired), which the caller does not take for a
+        refusal."""
+        done = subprocess.run([self.command, "-data-bytes", str(data_bytes), "-"], input=wasm,
+                              capture_output=True, timeout=self.timeout)
+        if done.returncode == FITS_NOT and done.stderr.strip():
+            raise BotRefused(done.stderr.decode(errors="replace").strip())
+        if done.returncode != 0:
+            reason = done.stderr.decode(errors="replace").strip()
+            raise RuntimeError(f"botcheck -data-bytes failed (exit {done.returncode}): {reason[-500:]}")
 
     def precompile(self, wasm: bytes) -> bytes:
         """The module's native artifact (botcheck -precompile), for a module
@@ -301,16 +340,19 @@ class Bots:
     def __init__(self, store: AuthStore, files: BotFiles, check: WasmCheck,
                  limits: Limits = Limits(), clock: Callable[[], float] = time.time,
                  queue: FinalizeQueue | None = None, measure: Measure | None = None,
-                 precompile: Callable[[bytes], bytes] | None = None) -> None:
+                 precompile: Callable[[bytes], bytes] | None = None, fits: Fits | None = None) -> None:
         """queue: where submissions wait to be checked (default: one in the
         store that starts no job: a runner in this process checks them).
         measure: how a checked module's memory is measured (GoBotCheck.measure);
         None: versions are not measured.
+        fits: how every checked six-seat module, measured or not, is checked
+        against the memory its data leaves, before its measurement
+        (GoBotCheck.fits); None: it is not.
         precompile: how a checked six-seat module is compiled to its native
         artifact (GoBotCheck.precompile), kept at native_key for session
         jobs; None: none is made, and sessions compile the coach's module."""
         self.store, self.files, self.wasm_check, self.limits, self.clock = store, files, check, limits, clock
-        self.measure, self.precompile = measure, precompile
+        self.measure, self.precompile, self.fits = measure, precompile, fits
         self.queue = queue if queue is not None else FinalizeQueue(store, clock)
         # Where each six-seat version's session is drawn (session_start.SessionStarter, which reads
         # versions here, so it is set after both are made); None: versions file with no session and
@@ -522,6 +564,10 @@ class Bots:
             return
         if abi != RING:  # a heads-up bot, or one the check would not say: nothing in the league could seat it
             await self.reject(sid, sub, [NOT_SIX_SEAT])
+            return
+        unfit = await anyio.to_thread.run_sync(lambda: self._fit(account, sid, sub))
+        if unfit:
+            await self.reject(sid, sub, unfit)
             return
         memory = await anyio.to_thread.run_sync(lambda: self._memory(account, sid, sub))
         if "refused" in memory:
@@ -765,13 +811,33 @@ class Bots:
             self.files.promote(key, bot_key(account, sha), generation)
         return [], abi
 
+    def _fit(self, account: str, sid: str, sub: dict) -> list[str]:
+        """Whether a checked six-seat submission's module can start beside its
+        data (fits), every bot, measured or not: [] if it can (or fits is not
+        wired), its problems if not. CheckUnfinished if the league could not
+        say (the checker failed or timed out): nothing is filed without it."""
+        if self.fits is None:
+            return []
+        module = b"".join(self.files.read(bot_key(account, sub["wasm"]["sha256"])))
+        try:
+            self.fits(module, sum(f["size"] for f in sub["data"]))
+        except BotRefused as refused:
+            log.info("submission %s: refused at the check (its module starts with more memory than its data leaves)", sid)
+            return str(refused).splitlines()
+        except Exception as e:
+            log.warning("submission %s: whether its module fits beside its data could not be checked: %r", sid, e)
+            raise CheckUnfinished(FIT_UNCHECKED) from e
+        return []
+
     def _memory(self, account: str, sid: str, sub: dict) -> dict:
         """A checked submission's memory, for its version: {"memory_bytes":
         its peak at the check's table}, or {"memory_unmeasured": why not}
         (each logged, so how often bots go unmeasured can be counted); {}
         where versions are not measured; {"refused": problems} for a bot
         that would not start, which gets no version. Its files are the account's by now:
-        the module is read from there, and its data staged in a folder."""
+        the module is read from there, and its data staged in a folder. A bot
+        whose data is too big to stage is not measured (_fit has checked it
+        fits beside its data, as it has every bot)."""
         if self.measure is None:
             return {}
         data = sub["data"]

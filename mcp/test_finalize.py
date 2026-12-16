@@ -21,7 +21,7 @@ import anyio.to_thread
 import pytest
 
 from bot_files import LocalFiles, bot_key
-from bots import FINALIZE_QUEUE, HEADS_UP, HEADS_UP_NOTE, NOT_SIX_SEAT, RING, Bots, FinalizeQueue, Limits
+from bots import FIT_UNCHECKED, FINALIZE_QUEUE, HEADS_UP, HEADS_UP_NOTE, NOT_SIX_SEAT, RING, Bots, FinalizeQueue, Limits
 from finalize import MAX_STARTS, Finalizer
 from jobs import START_GRACE
 from oauth.store import FileStore, MemoryStore
@@ -293,6 +293,65 @@ async def test_a_stopped_runners_submission_is_checked_again_and_failed_after_ma
     done = await bots.status(BOB, other)
     assert done["state"] == "rejected" and "interrupted 3 times" in done["problems"][0]
     assert (await bots.list(BOB))["bots"] == []
+
+
+class Sleeps:
+    """Finalizer.sleep on a test's clock: each wait recorded, and the clock moved on by it."""
+
+    def __init__(self, clock):
+        self.clock, self.waits = clock, []
+
+    async def __call__(self, seconds):
+        self.waits.append(seconds)
+        self.clock.t += seconds
+
+
+@pytest.mark.asyncio
+async def test_one_drain_waits_out_a_cooldown_and_files_the_head_and_the_one_behind_it(tmp_path):
+    """The hosted job: one drain, nothing else (no coach's poll, no second
+    runner). The head's fit check fails once: the start counts, the head
+    cools down retry_after seconds (kick starts no runner meanwhile), the
+    drain waits that out rather than exiting, then files it, and the
+    submission behind it."""
+    calls = []
+
+    def flaky(wasm, data_bytes):
+        calls.append(data_bytes)
+        if len(calls) == 1:
+            raise RuntimeError("botcheck -data-bytes failed (exit 2): a test")
+
+    starter = Starter()
+    bots, clock = _league(tmp_path, starter=starter)
+    bots.fits = flaky
+    head, tail = await _asked(bots, ALICE), await _asked(bots, BOB)
+    sleeps = Sleeps(clock)
+    assert Finalizer(bots).retry_after == 60
+    await Finalizer(bots, sleep=sleeps).drain()
+    assert sleeps.waits == [60] and len(calls) == 3
+    assert [(await bots.status(a, s))["state"] for a, s in ((ALICE, head), (BOB, tail))] == ["finalized"] * 2
+
+
+@pytest.mark.asyncio
+async def test_a_check_that_cannot_finish_is_rejected_after_max_starts_each_after_a_cooldown(tmp_path):
+    """A fit check that always fails: one drain tries it MAX_STARTS times,
+    waiting retry_after before each again, then rejects it as not checked.
+    While it cools down a coach's poll starts no other runner; a drain
+    that would run past its stop_after leaves it cooling (the lease runs
+    out, and a poll starts the next)."""
+    def failing(wasm, data_bytes):
+        raise RuntimeError("botcheck -data-bytes failed (exit 2): a test")
+
+    starter = Starter()
+    bots, clock = _league(tmp_path, starter=starter)
+    bots.fits = failing
+    sid = await _asked(bots, ALICE)
+    starter.starts = 0
+    await Finalizer(bots, sleep=Sleeps(clock)).drain(stop_after=30)  # one start, then the cooldown outlasts the budget
+    assert (await bots.status(ALICE, sid))["state"] == "checking" and starter.starts == 0  # polled: held, no start
+    sleeps = Sleeps(clock)
+    await Finalizer(bots, sleep=sleeps).drain()
+    done = await bots.status(ALICE, sid)
+    assert sleeps.waits == [60] * (MAX_STARTS - 1) and done["state"] == "rejected" and done["problems"] == [FIT_UNCHECKED]
 
 
 @pytest.mark.asyncio

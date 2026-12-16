@@ -4,6 +4,7 @@
 //
 //	botcheck [-house Name=path@datadir ... [-native dir] [-data dir]] bot.wasm     (or - for standard input)
 //	botcheck -precompile out.native bot.wasm
+//	botcheck -data-bytes N bot.wasm
 //
 // Exit 0: it can, and standard output says its ABI version in one line,
 // "abi 1" (a heads-up bot) or "abi 2" (one that plays at a ring table
@@ -28,6 +29,16 @@
 // unmeasured.
 // Only a six-seat bot that is measured gets this check (not a heads-up
 // one, nor one whose data is not staged).
+//
+// With -data-bytes N (N >= 0, the size of a six-seat bot's data),
+// botcheck only says whether the module fits beside that much data
+// (session.Fits), for a module the ordinary check has already passed: it
+// compiles the module and compares the memory it starts with against what
+// N bytes of data leave, running none of it (no ABI preflight, no table).
+// Exit 0: it fits. Exit 3: it does not, and why on standard error
+// (session.TooLittleMemory). Exit 2: botcheck could not say (a module it
+// cannot compile, bad arguments). These outcomes are this mode's own, so
+// a caller never takes a failure for a refusal.
 //
 // With -precompile, a bot that can be submitted is also compiled to
 // machine code, and its native artifact (arena.Precompile) written to the
@@ -60,11 +71,13 @@ func main() {
 	native := flag.String("native", "", "the house bots' precompiled artifacts (the image's)")
 	data := flag.String("data", "", "the bot's data folder, to measure it with")
 	precompile := flag.String("precompile", "", "write the bot's native artifact to this file")
+	dataBytes := flag.Int64("data-bytes", -1, "only say whether the module fits beside this many bytes of data: exit 0 it does, 3 it does not")
 	flag.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: botcheck [-house Name=path@datadir ... [-native dir] [-data dir] | -precompile out.native] bot.wasm | -")
+		fmt.Fprintln(os.Stderr, "usage: botcheck [-house Name=path@datadir ... [-native dir] [-data dir] | -precompile out.native | -data-bytes N] bot.wasm | -")
 	}
 	flag.Parse()
-	if flag.NArg() != 1 || (len(house) == 0 && (*native != "" || *data != "")) || (*precompile != "" && len(house) > 0) {
+	if flag.NArg() != 1 || (len(house) == 0 && (*native != "" || *data != "")) || (*precompile != "" && len(house) > 0) ||
+		(*dataBytes >= 0 && (len(house) > 0 || *precompile != "")) {
 		flag.Usage()
 		os.Exit(2)
 	}
@@ -78,6 +91,19 @@ func main() {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
+	}
+	if *dataBytes >= 0 {
+		refused, err := fitsBeside(wasm, uint64(*dataBytes))
+		switch {
+		case err != nil:
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		case refused != "":
+			fmt.Fprintln(os.Stderr, refused)
+			os.Exit(3)
+		}
+		fmt.Println("fits")
+		return
 	}
 	p, v, err := check(wasm)
 	if err != nil {

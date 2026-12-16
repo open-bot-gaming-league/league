@@ -54,3 +54,22 @@ func measure(p *arena.Program, v int32, dataDir string, house []*session.Module)
 	}
 	return fmt.Sprintf("memory %d", m.Peak), nil
 }
+
+// fitsBeside says whether the module wasm, a six-seat bot the ordinary
+// check has passed, fits beside data bytes of data (session.Fits): ""
+// if it does, else why not (session.TooLittleMemory). It compiles the
+// module and runs none of it, so nothing it does can time out or fault
+// here; err is only botcheck's own failure (a module it cannot compile).
+func fitsBeside(wasm []byte, data uint64) (refused string, err error) {
+	p, err := arena.Compile(wasm)
+	if err != nil {
+		return "", err
+	}
+	var r *session.Refused
+	if err := session.Fits(p, data); errors.As(err, &r) {
+		return r.Reason, nil
+	} else if err != nil {
+		return "", err
+	}
+	return "", nil
+}

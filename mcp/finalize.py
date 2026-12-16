@@ -17,7 +17,11 @@ submission's record, renewed while it works, and files the version or
 rejects the submission in one transaction that also takes it off the
 queue (bots.py). A runner stopped part way loses nothing: the next one
 finds the lease run out and checks it again, up to MAX_STARTS starts, after
-which the submission is rejected as interrupted.
+which the submission is rejected as interrupted. A check the league's own
+checker could not finish (bots.CheckUnfinished: it failed or timed out on
+whether the module fits beside its data) counts as a start too, the next
+not before retry_after, and its last start rejects the submission,
+saying so.
 """
 
 from __future__ import annotations
@@ -26,11 +30,12 @@ import argparse
 import logging
 import os
 import time
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
 
 import anyio
 
-from bots import Bots
+from bots import Bots, CheckUnfinished
 from jobs import held
 
 log = logging.getLogger("obgl.finalize")
@@ -42,6 +47,15 @@ MAX_STARTS = 3
 class Finalizer:
     bots: Bots
     lease: float = 120  # how long the head is this runner's without a renewal
+    # How long a submission whose check the league could not finish
+    # (CheckUnfinished) waits before its next start: a transient failure
+    # does not use up its MAX_STARTS back to back. The head is held (its
+    # lease, marked as a cooldown: retry_at) for that long, so kick() starts
+    # no other runner; a runner draining waits it out (drain) rather than
+    # exiting, so the hosted job, which nothing wakes, files it itself.
+    retry_after: float = 60
+    sleep: Callable[[float], Awaitable[None]] | None = None  # how drain waits (None: anyio.sleep)
+    _cooling: float = field(default=0, repr=False)  # seconds the head's cooldown has left (step)
 
     @property
     def store(self):
@@ -50,7 +64,8 @@ class Finalizer:
     async def step(self) -> bool:
         """Check the queue's head, or settle it: False when there is nothing
         this runner can do (the queue is empty, or another runner holds its
-        head)."""
+        head, or it is cooling down: _cooling says how long)."""
+        self._cooling = 0
         queue = await self.bots.queue.submissions()
         if not queue:
             return False
@@ -61,6 +76,8 @@ class Finalizer:
             await self.bots.queue.remove(sid)  # done, or its account deleted
             return True
         if held(sub, now):
+            if sub.get("retry_at") == sub["lease_until"]:  # a cooldown, not a runner at work
+                self._cooling = sub["retry_at"] - now
             return False
         if sub.get("attempts", 0) >= MAX_STARTS:
             await self.bots.reject(sid, sub, [f"the check was interrupted {sub['attempts']} times without "
@@ -78,6 +95,7 @@ class Finalizer:
             return True  # it changed under us: look again
         await self.bots.queue.taken()
         log.info("finalize: submission %s (%s of %s): start %d", sid, sub["name"], sub["account"], seen[1] + 1)
+        unfinished: CheckUnfinished | None = None
         try:
             async with anyio.create_task_group() as tg:
                 async def renew():
@@ -85,7 +103,10 @@ class Finalizer:
                         await anyio.sleep(self.lease / 3)
                         await self._renew(sid, self.bots.clock() + self.lease)
                 tg.start_soon(renew)
-                await self.bots.check(sid)
+                try:
+                    await self.bots.check(sid)
+                except CheckUnfinished as e:
+                    unfinished = e
                 tg.cancel_scope.cancel()
         except Exception:
             # The runner's own failure (the store or the bucket down), not the
@@ -97,6 +118,16 @@ class Finalizer:
             with anyio.CancelScope(shield=True):
                 await self._release(sid, count=True)
             raise
+        if unfinished is not None:
+            # The league's checker failed on it, not the runner: this start
+            # counts, so the check is tried again, and after MAX_STARTS the
+            # submission is rejected, saying why (no version, no charge).
+            log.warning("finalize: submission %s: start %d could not finish its check: %s", sid, seen[1] + 1, unfinished)
+            if seen[1] + 1 >= MAX_STARTS:
+                await self.bots.reject(sid, sub, [str(unfinished)])
+            else:
+                await self._release(sid, count=True, until=self.bots.clock() + self.retry_after)
+            return True
         after = await self.store.get("bot-submissions", sid)  # filed or rejected, and off the queue, in one transaction
         log.info("finalize: submission %s %s%s", sid, after["state"] if after else "deleted",
                  f": {'; '.join(after['problems'])}" if after and after.get("problems") else "")
@@ -104,10 +135,16 @@ class Finalizer:
 
     async def drain(self, stop_after: float | None = None) -> None:
         """Check until the queue is empty (or its head is another runner's);
-        with stop_after, take no new submission after that many seconds."""
+        a head cooling down (retry_after) is waited out, then checked again,
+        unless that would run past stop_after; with stop_after, take no new
+        submission after that many seconds."""
         began = time.monotonic()
-        while (stop_after is None or time.monotonic() - began < stop_after) and await self.step():
-            pass
+        while stop_after is None or time.monotonic() - began < stop_after:
+            if await self.step():
+                continue
+            if not self._cooling or (stop_after is not None and time.monotonic() - began + self._cooling >= stop_after):
+                return
+            await (self.sleep or anyio.sleep)(self._cooling)
 
     async def serve(self, poll: float = 30) -> None:
         """Check submissions as they are queued, for as long as it runs; looks
@@ -130,11 +167,16 @@ class Finalizer:
         await self.store.update("bot-submissions", sid,
                                 lambda s: None if s is None or "lease_until" not in s else {**s, "lease_until": until})
 
-    async def _release(self, sid: str, count: bool) -> None:
+    async def _release(self, sid: str, count: bool, until: float = 0) -> None:
+        """Give the head up: its next start may be at once, or (until) not
+        before then; this start counts towards MAX_STARTS, or not."""
         def change(s):
             if s is None or "lease_until" not in s:
                 return None
-            return {**s, "lease_until": 0, "attempts": s.get("attempts", 1) - (0 if count else 1)}
+            out = {**s, "lease_until": until, "attempts": s.get("attempts", 1) - (0 if count else 1)}
+            if until:
+                out["retry_at"] = until  # a cooldown: drain waits it out (step)
+            return out
         await self.store.update("bot-submissions", sid, change)
 
 

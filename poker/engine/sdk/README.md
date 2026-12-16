@@ -209,7 +209,9 @@ that peak, with headroom, up to 1 GiB less its data; a bot that grows
 past what it gets there runs out of memory. A bot that stops near its
 memory limit in the check saying it ran out of memory (as Go's runtime
 does when it cannot grow) is refused, and so is one whose module starts
-with more memory than its data leaves it. A bot the
+with more memory than its data leaves it (checked for every six-seat bot;
+if the league's checker cannot say, the submission is rejected as not
+checked, and you submit it again). A bot the
 check could not measure (it has more than 128 MiB of data, or it
 stopped) gets all of the 1 GiB its data leaves, and its version says why
 (`memory_unmeasured`). A six-seat bot whose start function (the one

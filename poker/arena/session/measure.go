@@ -50,8 +50,8 @@ func Measure(p *arena.Program, dataDir string, house []*Module) (m Measurement, 
 	if err != nil {
 		return m, "", err
 	}
-	if least := p.MemoryMinimum(); least > MemoryFor(size) {
-		return m, "", &Refused{Reason: TooLittleMemory(size, least)}
+	if err := Fits(p, size); err != nil {
+		return m, "", err
 	}
 	bot, err := SeatWithin(p, data, 0)
 	var big *DataTooLarge
@@ -148,6 +148,17 @@ func OutOfMemory(data uint64) string {
 	}
 	return fmt.Sprintf("%s: its %d MiB of data leave it %d MiB of memory, of the %d MiB a table gives a bot's memory and data together",
 		said, mib(data), MemoryFor(data)>>20, SeatMemory()>>20)
+}
+
+// Fits is nil if the module p can start beside data bytes of data: the
+// memory its module starts with is no more than what the data leaves
+// (MemoryFor). If not, a *Refused saying so (TooLittleMemory). It runs
+// nothing, so it also checks a bot whose data a check does not stage.
+func Fits(p *arena.Program, data uint64) error {
+	if least := p.MemoryMinimum(); least > MemoryFor(data) {
+		return &Refused{Reason: TooLittleMemory(data, least)}
+	}
+	return nil
 }
 
 // TooLittleMemory is why a bot with data bytes of data is refused when

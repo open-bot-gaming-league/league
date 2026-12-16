@@ -117,7 +117,24 @@ the finalize job's (`finalize-job.yaml`, `python ./mcp/finalize.py run`):
 queue's head under a 2-minute lease it renews every 40 s, one submission
 at a time, and exits when the queue is empty.
 
-A six-seat bot that passes is also measured (`OBGL_BOTCHECK_HOUSE`, set by
+Every six-seat bot that passes is first asked whether its module fits
+beside its data (`botcheck -data-bytes`, every bot, measured or not: it
+compiles the module and compares the memory it starts with against what
+its data leaves, running none of it; no data is staged, no ABI preflight
+repeated, no table played). One
+whose module starts with more memory than its data leaves it
+(`session.TooLittleMemory`), which could start at no table, gets no
+version: the submission is rejected. Passing the bound does not prove
+the bot starts in play. That refusal has its own exit (3), so only an
+affirmative comparison rejects a bot: if botcheck itself fails or times
+out on this, nothing is filed: the start counts (`finalize.py`), the next one asks
+again (not before 60 s: the queue's head is held that long, and the
+runner draining the queue waits it out rather than exiting), and after three the submission is rejected with "the league
+could not check whether its module fits beside its data: submit it
+again" (no version, no charge), so a module that always breaks the
+checker cannot hold the queue.
+
+A six-seat bot that fits is also measured (`OBGL_BOTCHECK_HOUSE`, set by
 the image): botcheck plays it 200 hands against the four animals, with
 all the memory a table gives it (a seat holds a bot's memory and its data
 together, 1 GiB, so 1 GiB less its data: `session.MemoryFor`) and its
@@ -133,16 +150,13 @@ version: the submission is rejected (logged `refused at the check`).
 That is one whose constructor returns an error there (such as a rules
 bot whose rule file does not parse), each line of the bot's error a
 problem, or one that catches a failed allocation and returns it as an
-error; one that stops near its memory limit, given all a table gives
+error; and one that stops near its memory limit, given all a table gives
 it, saying it ran out of memory (Go's runtime writes "fatal error: out
 of memory" when it cannot grow; the bot's own words, not verified:
-`session.OutOfMemory`); and one whose module starts with more memory
-than its data leaves it (`session.TooLittleMemory`), which could start
-at no table. Any other fault is not a refusal, a stop near the memory
+`session.OutOfMemory`). Any other fault is not a refusal, a stop near the memory
 cap that says nothing included: the arena counts that as a memory
-fault, but it is only inferred. A bot over the data cap is not
-measured, so it is not started at the check and this does not reach it;
-its sessions hold it to the same limit. A heads-up bot never gets this
+fault, but it is only inferred. Its sessions hold a bot to the same
+limit. A heads-up bot never gets this
 far: the check refuses it before measuring, since nothing in the league
 could seat it.
 

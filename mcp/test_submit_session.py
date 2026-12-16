@@ -17,9 +17,9 @@ import httpx2
 import pytest
 
 import credits
-from bots import NOT_SIX_SEAT, Refused
+from bots import FIT_UNCHECKED, NOT_SIX_SEAT, BotRefused, GoBotCheck, Refused
 from conftest import USER_A
-from finalize import Finalizer
+from finalize import MAX_STARTS, Finalizer
 from oauth.store import MemoryStore
 from session_queue import QueueError
 from test_bots import WASM, by_sha, upload_all
@@ -252,3 +252,103 @@ async def test_a_version_filed_while_its_session_was_drawn_files_neither(session
     assert await store.get(credits.KIND, ME) is None and not pub.messages
     assert await store.get("sessions", bots.sessions.submitted(ME, sub)) is None
     assert (await bots.status(ME, sub))["state"] == "checking"
+
+
+class Fits:
+    """A fit check (Bots.fits) that fails, as the league's checker can (an
+    exit 2, a timeout), the first `failures` times it is asked, then says
+    the module fits, or that it does not (refuse)."""
+
+    def __init__(self, failures=0, refuse=""):
+        self.failures, self.refuse, self.asked = failures, refuse, 0
+
+    def __call__(self, wasm, data_bytes):
+        self.asked += 1
+        if self.asked <= self.failures:
+            raise subprocess.TimeoutExpired("botcheck", 120)
+        if self.refuse:
+            raise BotRefused(self.refuse)
+
+
+@pytest.mark.asyncio
+async def test_the_fit_check_failing_once_is_tried_again_and_the_version_filed(sessionplan, pool_file, tmp_path):
+    """Whether the module fits beside its data is asked of every six-seat
+    bot, measured or not (here no measurement is wired). A checker that
+    fails once: the start counts, and the next files the version and its
+    session, charged once."""
+    store, bots, pub = _league(sessionplan, pool_file, tmp_path)
+    bots.fits = Fits(failures=1)
+    sid = await _asked(bots)
+    await Finalizer(bots, retry_after=0).drain()  # retries at once (spacing: test_finalize)
+    done = await bots.status(ME, sid)
+    assert done["state"] == "finalized" and bots.fits.asked == 2
+    assert await _balance(store) == credits.REWARD - 100 and len(pub.messages) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_fit_check_that_keeps_failing_rejects_the_submission_after_max_starts_with_nothing_filed(sessionplan, pool_file, tmp_path):
+    """A checker that fails every time: tried MAX_STARTS times, then the
+    submission is rejected saying the league could not check it (not that
+    it does not fit): no version, no session, nothing charged."""
+    store, bots, pub = _league(sessionplan, pool_file, tmp_path)
+    bots.fits = Fits(failures=MAX_STARTS + 5)
+    sid = await _asked(bots)
+    before = await _balance(store)
+    await Finalizer(bots, retry_after=0).drain()  # retries at once (spacing: test_finalize)
+    done = await bots.status(ME, sid)
+    assert done["state"] == "rejected" and done["problems"] == [FIT_UNCHECKED] and bots.fits.asked == MAX_STARTS
+    assert (await bots.list(ME))["bots"] == [] and await store.get("account-sessions", ME) is None
+    assert await _balance(store) == before and pub.messages == [] and await bots.queue.submissions() == []
+
+
+@pytest.mark.asyncio
+async def test_a_module_that_does_not_fit_beside_its_data_is_rejected_at_once(sessionplan, pool_file, tmp_path):
+    store, bots, pub = _league(sessionplan, pool_file, tmp_path)
+    bots.fits = Fits(refuse="its module starts with 4 MiB of memory, and its 1021 MiB of data leave it 3 MiB")
+    sid = await _asked(bots)
+    before = await _balance(store)
+    await Finalizer(bots, retry_after=0).drain()  # retries at once (spacing: test_finalize)
+    done = await bots.status(ME, sid)
+    assert done["state"] == "rejected" and done["problems"] == [bots.fits.refuse] and bots.fits.asked == 1
+    assert await _balance(store) == before and pub.messages == []
+
+
+def _botcheck(tmp_path, *outcomes):
+    """A stand-in botcheck for -data-bytes: its n-th run exits as outcomes[n]
+    says ((exit code, standard error)), the last repeated."""
+    count, script = tmp_path / "runs", tmp_path / "botcheck"
+    lines = ["#!/bin/sh", "cat >/dev/null", f'n=$(cat {count} 2>/dev/null || echo 0); echo $((n + 1)) > {count}']
+    for k, (code, err) in enumerate(outcomes):
+        test = "true" if k == len(outcomes) - 1 else f'[ "$n" = {k} ]'
+        lines.append(f"if {test}; then printf '%s\\n' '{err}' >&2; exit {code}; fi")
+    script.write_text("\n".join(lines) + "\n")
+    script.chmod(0o755)
+    return GoBotCheck(str(script)), count
+
+
+@pytest.mark.asyncio
+async def test_botcheck_failing_on_the_fit_question_is_retried_not_taken_for_a_refusal(sessionplan, pool_file, tmp_path):
+    """botcheck exiting 1 (as its ABI preflight's deadline does in the
+    ordinary check), or 2: not the fit mode's refusal (3), so the start
+    counts and the next files the version."""
+    store, bots, pub = _league(sessionplan, pool_file, tmp_path)
+    check, runs = _botcheck(tmp_path, (1, "wasm trap: past the deadline"), (2, "botcheck failed"), (0, ""))
+    bots.fits = check.fits
+    sid = await _asked(bots)
+    await Finalizer(bots, retry_after=0).drain()  # retries at once (spacing: test_finalize)
+    assert (await bots.status(ME, sid))["state"] == "finalized" and runs.read_text().strip() == "3"
+    assert await _balance(store) == credits.REWARD - 100
+
+
+@pytest.mark.asyncio
+async def test_botcheck_saying_the_module_does_not_fit_rejects_it_at_once(sessionplan, pool_file, tmp_path):
+    store, bots, pub = _league(sessionplan, pool_file, tmp_path)
+    check, runs = _botcheck(tmp_path, (3, "its module starts with 4 MiB of memory, and its 1021 MiB of data leave it 3 MiB"))
+    bots.fits = check.fits
+    sid = await _asked(bots)
+    before = await _balance(store)
+    await Finalizer(bots, retry_after=0).drain()  # retries at once (spacing: test_finalize)
+    done = await bots.status(ME, sid)
+    assert done["state"] == "rejected" and runs.read_text().strip() == "1"
+    assert done["problems"] == ["its module starts with 4 MiB of memory, and its 1021 MiB of data leave it 3 MiB"]
+    assert await _balance(store) == before and pub.messages == []

@@ -17,7 +17,7 @@ import pytest
 from bot_files import UPLOAD_PATH, LocalFiles, bot_key, native_key, upload_key
 from bot_web import bots_from_env
 import bots as bots_module
-from bots import BUSY_CHECKING, DAY, HOUR, RING, Bots, Limits, Refused
+from bots import BUSY_CHECKING, DAY, HOUR, RING, Bots, GoBotCheck, Limits, Refused
 from finalize import Finalizer
 from oauth.store import MemoryStore
 
@@ -122,6 +122,46 @@ async def test_a_version_too_big_to_measure_or_that_the_league_could_not_measure
     assert slow["memory_unmeasured"] == "its measurement timed out"
     unmeasured = [r for r in caplog.records if "bot memory unmeasured" in r.getMessage()]
     assert len(unmeasured) == 3
+
+
+@pytest.mark.asyncio
+async def test_every_six_seat_bot_is_asked_whether_its_module_fits_beside_its_data_measured_or_not(tmp_path, monkeypatch):
+    """fits asks, with the module and its data's size, whether the module
+    can start beside that data, for every six-seat bot, before (and apart
+    from) its measurement: refused (no version, the reason its problem, no
+    measurement) if not; else a bot over what a check stages is filed
+    unmeasured and one under it measured. A server with no measurement
+    wired asks it all the same."""
+    asked, ran = [], []
+
+    def fits(wasm, data_bytes):
+        asked.append((wasm, data_bytes))
+        if data_bytes in (5, 12):
+            raise bots_module.BotRefused("its module starts with 4 MiB of memory, and its 1021 MiB of data leave it 3 MiB, "
+                                         "of the 1024 MiB a table gives a bot's memory and data together: it could start at no table")
+
+    def measure(wasm, folder):
+        ran.append(folder)
+        return 1 << 20
+
+    monkeypatch.setattr(bots_module, "MEASURE_DATA_MAX", 10)
+    store = MemoryStore()
+    bots = Bots(store, LocalFiles(str(tmp_path / "bots"), "http://league.test"), lambda wasm: 2, Limits(per_hour=0),
+                measure=measure, fits=fits)
+    for size in (12, 5):  # too big to measure, then measurable: neither fits, neither measured
+        with pytest.raises(Refused) as refused:
+            await submit(bots, ALICE, data={"w.bin": b"x" * size})
+        assert refused.value.problems == ["its module starts with 4 MiB of memory, and its 1021 MiB of data leave it 3 MiB, "
+                                          "of the 1024 MiB a table gives a bot's memory and data together: it could start at no table"]
+    assert asked == [(WASM, 12), (WASM, 5)] and not ran and (await bots.list(ALICE))["bots"] == []
+    big = (await submit(bots, ALICE, data={"w.bin": b"x" * 11}, name="big"))["bot"]
+    assert big["memory_unmeasured"] == "its data, 0 MiB, is more than the 0 MiB a check stages" and asked[-1] == (WASM, 11)
+    small = (await submit(bots, ALICE, data={"w.bin": b"x" * 10}, name="small"))["bot"]
+    assert small["memory_bytes"] == 1 << 20 and asked[-1] == (WASM, 10) and len(ran) == 1
+    bots.measure = None  # no measurement wired: still asked
+    with pytest.raises(Refused):
+        await submit(bots, ALICE, data={"w.bin": b"x" * 12}, name="unmeasured")
+    assert asked[-1] == (WASM, 12)
 
 
 @pytest.mark.asyncio
@@ -444,6 +484,16 @@ def test_the_hourly_limit_comes_from_the_environment(tmp_path):
     assert bots_from_env(base, MemoryStore(), "http://league.test").limits.per_hour == 1
     assert bots_from_env({**base, "OBGL_BOT_SUBMITS_PER_HOUR": "3"}, MemoryStore(), "http://league.test").limits.per_hour == 3
     assert bots_from_env({**base, "OBGL_BOT_SUBMITS_PER_HOUR": "0"}, MemoryStore(), "http://league.test").limits.per_hour == 0
+
+
+def test_a_server_with_house_bots_measures_and_checks_a_bot_too_big_to_measure_with_botcheck(tmp_path):
+    """With house bots in the environment, versions are measured with
+    botcheck, and a bot whose data is too big to measure is checked against
+    the memory its data leaves with botcheck too."""
+    env = {"OBGL_BOT_STORE": f"local:{tmp_path}", "OBGL_BOTCHECK": "/bin/false", "OBGL_BOTCHECK_HOUSE": "Badger=a.wasm@d"}
+    bots = bots_from_env(env, MemoryStore(), "http://league.test")
+    assert bots.measure.__func__ is GoBotCheck.measure and bots.fits.__func__ is GoBotCheck.fits
+    assert bots.fits.__self__ is bots.measure.__self__ is bots.wasm_check
 
 
 class Counting(LocalFiles):

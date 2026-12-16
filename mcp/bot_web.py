@@ -73,7 +73,7 @@ def bots_from_env(env: Mapping[str, str], store: AuthStore, public_url: str) -> 
     queue = FinalizeQueue(store, starter=starter_from_env(env, "OBGL_FINALIZE_JOB"))
     check = GoBotCheck(command, house=env.get("OBGL_BOTCHECK_HOUSE", "").split(), native=env.get("OBGL_BOTCHECK_NATIVE", ""))
     return Bots(store, files, check, limits, queue=queue, measure=check.measure if check.house else None,
-                precompile=check.precompile)
+                precompile=check.precompile, fits=check.fits)
 
 
 def register_bot_routes(server: MCPServer, web: AccountWeb, bots: Bots | None,

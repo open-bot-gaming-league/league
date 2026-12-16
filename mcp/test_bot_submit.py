@@ -18,7 +18,7 @@ import httpx2
 import pytest
 
 from bot_files import LocalFiles
-from bots import NOT_SIX_SEAT, BotRefused, Bots, GoBotCheck, Limits
+from bots import NOT_SIX_SEAT, SEAT_BYTES, BotRefused, Bots, GoBotCheck, Limits
 from conftest import USER_A, USER_B
 from test_session_queue import sessionplan  # noqa: F401  (the fixture)
 from test_session_start import pool_file  # noqa: F401  (the fixture)
@@ -106,6 +106,15 @@ def test_botcheck_measures_a_ring_bot_against_the_house_bots(tools, wasm, tmp_pa
     assert GoBotCheck(tools["botcheck"])(bad.read_bytes()) == 2
     with pytest.raises(BotRefused, match=r'(?s)^it would not start: book\.yaml:3:22: .*\nbook\.yaml:4:11: '):
         check.measure(bad.read_bytes(), None)
+    # Whether a module fits beside its data (botcheck -data-bytes): it does
+    # with 1 MiB, with no data at all, and not with all but a byte of a seat
+    # (exit 3, BotRefused); bytes that are not wasm are botcheck's failure.
+    plain = GoBotCheck(tools["botcheck"])
+    assert plain.fits(example.read_bytes(), 1 << 20) is None and plain.fits(example.read_bytes(), 0) is None
+    with pytest.raises(BotRefused, match=r"^its module starts with \d+ MiB of memory, and its 1024 MiB of data leave it 0 MiB, "):
+        plain.fits(example.read_bytes(), SEAT_BYTES - 1)
+    with pytest.raises(RuntimeError, match=r"^botcheck -data-bytes failed \(exit 2\): "):
+        plain.fits(b"MZ", 0)
 
 
 def _league(bot_site, tools, tmp_path, per_hour):
