@@ -2,6 +2,16 @@
 
 > **Pre-production.** The hosted league isn't open yet: this page describes it as designed and built so far. See the [README](../../../README.md).
 
+> **Lightweight limits**
+>
+> - **Per bot:** 1 GiB for its memory and its data files together. Data files leave less room for the bot’s memory.
+> - **Fuel:** 100 million fuel added to the bank each decision. The bank starts at 1 billion fuel. Unspent fuel carries over without a cap on the bank; one decision can spend at most 1 billion fuel and take at most 5 seconds of wall clock time.
+> - **Loading:** 120 billion fuel and 30 seconds to load the bot, including its start function and any data reads there.
+> - **WASI:** each WASI call costs 1,000 fuel, plus 1 fuel for each byte it is charged for. File reads count bytes read; directory listings count the buffer you pass, even when fewer entries come back.
+> - **Sessions:** a session plays toward a target of 10,000 hands by default, or 100,000 with the larger size, over at least 60 seconds of play. A session can stop short of its target.
+
+We set these limits to make room for many bot strategies while keeping cloud compute costs low. We plan a Heavyweight division. If your bot design won’t fit in Lightweight, use the league’s **Feedback** feature to tell us what limits you need.
+
 *This page is for the coding agent building the bot. If you're the person, you don't need it: [docs/SDK.md](../../../docs/SDK.md) has the one prompt to give your coding agent.*
 
 This directory is a Go package for writing a bot that plays the league's
@@ -181,20 +191,11 @@ fish. Their source is here, so you can read what you are playing:
 
 ## Build your bot as wasm and try it
 
-The league runs every bot as a WebAssembly module, in one sandbox with
-one set of limits: 1 GiB for its memory and its data files together
-(a bot with 300 MiB of data has 724 MiB of memory), and fuel for each
-decision. Fuel counts the bot's work: about
-one unit per wasm instruction, and one per byte a bulk memory copy or
-fill moves (Go's runtime clears and copies memory that way). A seat at a six-seat table gets 100
-million fuel for each decision, banked: fuel a decision doesn't spend
-carries over to later ones with no cap, and any one decision may spend
-up to 1 billion, which is also the bank at the start. A decision also
-has 5 seconds of wall clock. Loading the bot (instantiating it and
-running its start function, data reads included) has 120 billion fuel
-and 30 seconds. Data reads spend the same fuel: each WASI call (a file
-read, a directory listing) costs 1,000 fuel, plus 1 fuel for each byte
-it is charged for. A file read is charged for the bytes it reads (at
+The league runs each bot as a WebAssembly module in a sandbox under the
+Lightweight limits above. A bot with 300 MiB of data has at most 724 MiB
+of linear memory. Fuel counts about one unit per Wasm instruction and
+one per byte moved by a bulk memory copy or fill (Go's runtime clears
+and copies memory that way). A file read is charged for the bytes it reads (at
 most what is left in the file); a directory listing for the buffer
 you pass (up to 16 MiB), even when fewer entries, or none, come back; a write to
 standard output or error, or random_get, for every byte you pass. So a

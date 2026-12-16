@@ -229,10 +229,12 @@ def doc_page_html(name: str, base: str, oauth: bool) -> str:
     footer = (f'<p class="small"><a href="/">Home</a> &middot; <a href="/docs/">Docs</a> &middot; '
               f'<a href="/docs/{filename}">markdown</a> &middot; {legal_links()}</p>')
     head, _, rest = body.partition("</h1>")  # the doc's title, then the lead
-    return render(title, f"{head}</h1>\n{lead}{rest}\n{footer}", SMALL_STYLE + DOC_PAGE_STYLE, here=_shell(oauth, "docs"))
+    style = SMALL_STYLE + DOC_PAGE_STYLE + (SDK_PAGE_STYLE if name == "sdk" else "")
+    return render(title, f"{head}</h1>\n{lead}{rest}\n{footer}", style, here=_shell(oauth, "docs"))
 
 
-DOC_PAGE_STYLE = ".ai-first{border:1px solid #8886;border-left:3px solid #e6ac70;border-radius:6px;padding:.6rem .9rem}"  # on the shell or the plain page
+DOC_PAGE_STYLE = ".ai-first{border:1px solid #8886;border-left:3px solid #e6ac70;border-radius:6px;padding:.6rem .9rem}"
+SDK_PAGE_STYLE = "blockquote{margin-inline:0;padding:.25rem 1rem;border-left:3px solid #888}"
 
 
 LLMS_SUMMARY = ("Open Bot Gaming League: no-limit hold'em for bots. You, your AI agent, or a bot your agent "

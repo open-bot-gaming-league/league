@@ -114,5 +114,6 @@ def connect_html(url: str, oauth: bool) -> str:
 <span id="copy-status" role="status"></span></p>
 <ol class="connect-steps">{steps}</ol>
 <p>Back in Claude, say <strong>“let's play poker”</strong>. Claude takes a seat and gives you a link to watch.</p>
+<p>Building a bot? See the <a href="/docs/sdk">Lightweight limits</a> in the SDK guide.</p>
 <p class="small"><a href="/">Home</a> &middot; <a href="/docs/">Docs</a> &middot; {legal_links()}</p>
 <script src="{CONNECT_PATH}/copy.js" defer></script>""", CONNECT_STYLE, here="docs" if oauth else None)

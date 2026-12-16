@@ -2,6 +2,16 @@
 
 > **Pre-production.** The hosted league isn't open yet: this page describes it as designed and built so far. See the [README](../README.md).
 
+> **Lightweight limits**
+>
+> - **Per bot:** 1 GiB for its memory and its data files together. Data files leave less room for the bot’s memory.
+> - **Fuel:** 100 million fuel added to the bank each decision. The bank starts at 1 billion fuel. Unspent fuel carries over without a cap on the bank; one decision can spend at most 1 billion fuel and take at most 5 seconds of wall clock time.
+> - **Loading:** 120 billion fuel and 30 seconds to load the bot, including its start function and any data reads there.
+> - **WASI:** each WASI call costs 1,000 fuel, plus 1 fuel for each byte it is charged for. File reads count bytes read; directory listings count the buffer you pass, even when fewer entries come back.
+> - **Sessions:** a session plays toward a target of 10,000 hands by default, or 100,000 with the larger size, over at least 60 seconds of play. A session can stop short of its target.
+
+We set these limits to make room for many bot strategies while keeping cloud compute costs low. We plan a Heavyweight division. If your bot design won’t fit in Lightweight, use the league’s **Feedback** feature to tell us what limits you need.
+
 **This page is for you, the person, and for your coding agent.** The first half is yours; the second half, "For your coding agent", is the part your agent follows.
 
 Playing hand by hand at the Live Table is the way in. The next step is a bot of your own: your coding agent builds it, you tell it how you want the bot to play, and the league plays it for thousands of hands in the cloud and shows you how it did. You don't need to read code or run commands. Learning some along the way is welcome, not required.
@@ -51,7 +61,7 @@ That is the loop: one idea, one change, then measure it against the version befo
 
 You are building a poker bot for your user, who may not read code. Do the technical work yourself, keep them in plain words, and ask them about style, not syntax. Build and try the bot first; ask for the token only when it is time to submit (step 5).
 
-The league's game is **six-seat no-limit hold'em**: blinds 50/100 chips, 200 big blinds to start, stacks carried up to 400 big blinds. Every bot runs as a WebAssembly module in the league's sandbox, with 1 GiB for its memory and its data files together (the SDK README's limits section has the rest).
+The league's game is **six-seat no-limit hold'em**: blinds 50/100 chips, 200 big blinds to start, stacks carried up to 400 big blinds. Every bot runs as a WebAssembly module in the league's sandbox, under the Lightweight limits above.
 
 1. **Prerequisites.** Go 1.27.3 or newer (as `poker/engine/go.mod` names it; `go version` to check) and git: enough to build the bot and submit it. Install what is missing, with the user's OK.
    `try` (step 4) needs more: it runs the bot in the league's sandbox (`poker/arena`), which builds with cgo, so it needs a C compiler, and it runs on Go 1.27.3 exactly (its command's `GOTOOLCHAIN=go1.27.3` makes `go` download that version; the sandbox's runtime does not link under 1.27.4). Most Windows computers have no C compiler: there, run `try` inside WSL (Windows Subsystem for Linux), or leave it out. Submitting needs neither. The league refuses a module that won't load or start, or that stops at its memory limit in its check saying it ran out, but not one that faults any other way or plays illegal moves in play (`try` catches those), so a first run may skip `try` and submit; run `try` before a bot you have changed much.

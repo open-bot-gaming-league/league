@@ -377,6 +377,8 @@ def test_connect_guide_serves_link_and_five_illustrated_steps(base):
     assert f'<code id="connector-address">{server_module.CONNECTOR_URL}</code>' in page
     assert 'id="copy-connector" type="button"' in page
     assert 'src="/docs/connect/copy.js"' in page
+    assert '<a href="/docs/sdk">Lightweight limits</a>' in page
+    assert "<strong>Lightweight limits</strong>" not in page
     status, kind, js = _get(base + "/docs/connect/copy.js")
     assert status == 200 and "javascript" in kind and b"clipboard.writeText(address.textContent)" in js
     images = re.findall(r'<img src="([^"]+)"[^>]* alt="([^"]+)"', page)
@@ -398,6 +400,36 @@ def test_connect_guide_uses_configured_connector_on_staging():
     assert '<code id="connector-address">https://staging.example/mcp</code>' in page
     assert server_module.CONNECTOR_URL not in page
     assert '<body class="lg-page">' in page
+
+
+def test_lightweight_limits_are_shared_and_session_targets_match_the_scheduler(base):
+    import credits
+    import session_scheduler
+
+    sdk = Path(REPO, "docs/SDK.md").read_text(encoding="utf-8")
+    readme = Path(REPO, "poker/engine/sdk/README.md").read_text(encoding="utf-8")
+    # The arena test pins the README box. Pin the same box and note in
+    # the guide, and check the scheduler targets against Python constants.
+    heading = "> **Lightweight limits**\n"
+    limits = sdk[sdk.index(heading):].split("\n\n", 2)
+    limits = "\n\n".join(limits[:2])
+    for source in (sdk, readme):
+        assert source.index(limits) < source.index("\n## ")
+    default, larger = sorted(credits.SIZES)
+    assert default == credits.DEFAULT_SIZE == session_scheduler.HANDS_MIN
+    target = (f"a session plays toward a target of {default:,} hands by default, or {larger:,} with the larger size, "
+              f"over at least {session_scheduler.WALL_MIN:g} seconds of play")
+    assert target in limits
+    assert "A session can stop short of its target." in limits
+    assert "We plan a Heavyweight division." in limits
+    assert "keeping cloud compute costs low" in limits
+    assert "tell us what limits you need" in limits
+    status, _, body = _get(base + "/docs/sdk")
+    assert status == 200
+    page = body.decode()
+    assert page.index("<strong>Lightweight limits</strong>") < page.index("This page is for you")
+    assert target in page and "We plan a Heavyweight division." in page
+    assert "<strong>Feedback</strong> feature to tell us what limits you need." in page
 
 
 def test_every_page_and_doc_names_the_connector_path_claude_shows():

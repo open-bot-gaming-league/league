@@ -18,7 +18,12 @@ func TestTheSDKReadmeStatesTheSeatLimits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	text := strings.Join(strings.Fields(string(b)), " ")
+	_, box, found := strings.Cut(string(b), "> **Lightweight limits**\n")
+	if !found {
+		t.Fatal("the SDK README has no Lightweight limits box")
+	}
+	box, _, _ = strings.Cut(box, "\n\n")
+	text := strings.Join(strings.Fields(strings.ReplaceAll(box, "\n> ", " ")), " ")
 	l := Limits().Filled()
 	for _, d := range []time.Duration{l.DecisionTimeout, l.StartTimeout} {
 		if d%time.Second != 0 {
@@ -45,22 +50,17 @@ func TestTheSDKReadmeStatesTheSeatLimits(t *testing.T) {
 	}
 	for _, want := range []string{
 		fmt.Sprintf("%d GiB for its memory and its data files together", l.MemoryBytes>>30),
-		fmt.Sprintf("gets %s fuel for each decision, banked", words(l.FuelPerDecision)),
-		fmt.Sprintf("may spend up to %s, which is also the bank at the start", words(l.DecisionFuel)),
-		fmt.Sprintf("has %d seconds of wall clock", l.DecisionTimeout/time.Second),
-		fmt.Sprintf("has %s fuel and %d seconds", words(l.StartFuel), l.StartTimeout/time.Second),
-		fmt.Sprintf("each WASI call (a file read, a directory listing) costs %s fuel, plus %d fuel for each byte it is charged for", commas(l.CallFuel), l.ByteFuel),
+		fmt.Sprintf("%s fuel added to the bank each decision", words(l.FuelPerDecision)),
+		fmt.Sprintf("The bank starts at %s fuel", words(l.DecisionFuel)),
+		fmt.Sprintf("one decision can spend at most %s fuel", words(l.DecisionFuel)),
+		"Unspent fuel carries over without a cap on the bank",
+		fmt.Sprintf("take at most %d seconds of wall clock time", l.DecisionTimeout/time.Second),
+		fmt.Sprintf("%s fuel and %d seconds to load the bot", words(l.StartFuel), l.StartTimeout/time.Second),
+		fmt.Sprintf("each WASI call costs %s fuel, plus %d fuel for each byte it is charged for", commas(l.CallFuel), l.ByteFuel),
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the SDK README does not say %q", want)
 		}
-	}
-	sdk, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "SDK.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := fmt.Sprintf("with %d GiB for its memory and its data files together", l.MemoryBytes>>30); !strings.Contains(string(sdk), want) {
-		t.Errorf("docs/SDK.md does not say %q", want)
 	}
 	// The league's submit check refuses data that leaves a bot no memory by the same number.
 	bots, err := os.ReadFile(filepath.Join("..", "..", "..", "mcp", "bots.py"))
