@@ -1,19 +1,12 @@
-"""session_queue.py: queue a session for the session job.
-
-With a runner (session_run.Runner; queue_from_env: OBGL_SESSION_RUN_BUCKET)
-a session is an open one instead: add() files it as below, with its
-progress and first wave (session_open.PROGRESS) in the same transaction
-and "open" on its secret record; then writes its run request and secret
-to the run bucket and starts its first wave (session_run.py). Nothing is
-published; the rest of this note is the fixed session's path.
+"""session_queue.py: queue a session, to be run in waves.
 
 SessionQueue.add() draws the session's plan with the Go sessionplan
 command (poker/arena/session/cmd/sessionplan), so the plan is drawn by the
-same code the job checks it with and its sha is the sha of Go's own bytes.
+same code the waves check it with and its sha is the sha of Go's own bytes.
 It then files, in one store transaction,
 
-    store "session-secrets"   {secret, plan_sha, owner}: read only by the
-                              session worker, to check the session's messages
+    store "session-secrets"   {secret, plan_sha, owner, open}: read only by
+                              the session worker, to check the session's messages
     store "sessions"          the session's index, {owner, state "queued",
                               plan, plan_sha, queued_at, size, price, pool (the pool's
                               name, division_pool.POOLS; plan.pool is its seats),
@@ -26,46 +19,30 @@ It then files, in one store transaction,
     store "credits"           the owner's balance, less the session's price
                               (credits.py); a balance short of it files nothing
                               and add() refuses with NotEnoughCredits
+    store "session-progress"  its progress and first wave (session_open.PROGRESS)
 
-publishes the plan message to the plans topic, and starts one execution
-of the session job (jobs.py). The plan message is one JSON object,
+then writes its run request and secret to the run bucket and starts its
+first wave (session_run.py). The run request is one JSON object,
 
-    {"v": 1, "plan": <the plan>, "secret": "<64 hex>",
+    {"v": 1, "plan": <the plan>, "plan_sha": "<64 hex>",
      "modules": {"<module sha>": "gs://..."},
      "data": {"<data sha>": {"<path in the data folder>": "gs://..."}},
      "native": {"<the challenger's module sha>": "gs://..."}}
 
 (native: where the league keeps the artifact it compiled of the
-challenger's module when it checked it, if it made one; the job loads the
-challenger's bot from that rather than compiling it.)
-
-with the attributes session and plan_sha. The job pulls it, checks the
-plan's sha against plan_sha and each file it fetches against its sha,
-plays the session and publishes what it played (session_worker.py reads
-it). If Pub/Sub refuses the plan message, the session is marked failed and
-its owner given its price back (unless a run has already filed into it) and
-add() raises; if the publish
-ends without an answer (a timeout, a lost connection, a 429, a 5xx),
-whether it was published is not known, so the session stays queued and the
-job is started: a run plays it, or the sweep gives it up. If the job cannot be
-started, that is logged and the session stays queued for the next
-execution, which takes any plan waiting.
+challenger's module when it checked it, if it made one; a wave loads the
+challenger's bot from that rather than compiling it.) If the run request
+can't be written, the session is marked failed and its owner given its
+price back, and add() raises; a first wave that does not start is the
+scheduler's to see.
 
 The env (queue_from_env):
 
-    OBGL_SESSION_PLANS_TOPIC  projects/<project>/topics/<topic>: plans go there.
+    OBGL_SESSION_RUN_BUCKET   the run bucket, and OBGL_SESSION_WAVES,
+                              projects/<project>/locations/<region> where the
+                              wave jobs are (session_run.runner_from_env).
                               Unset: no sessions are queued here.
     OBGL_SESSIONPLAN          the sessionplan binary (the image sets it)
-    OBGL_SESSION_MEMORY       the session job's memory, bytes (required): a
-                              session plays as many tables as it holds
-                              (sessionplan; session.Tables), so it must be
-                              what the job is given (session-job.yaml)
-    OBGL_SESSION_JOB          the session job, started once a session is
-                              queued (projects/.../locations/.../jobs/...).
-                              Unset: nothing is started here; a job started
-                              another way takes the plan.
-    PUBSUB_EMULATOR_HOST      host:port of a Pub/Sub emulator: publish there,
-                              with no credentials
 """
 
 from __future__ import annotations
@@ -73,20 +50,17 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import os
 import re
 import secrets
 import subprocess
 import time
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Protocol
 
 import anyio.to_thread
 
 import credits
 import division_pool
-import jobs
 import session_open
 import session_run
 import session_sweep
@@ -95,11 +69,8 @@ from oauth.store import AuthStore
 log = logging.getLogger("obgl.sessions")
 
 SECRETS, SESSIONS, ACCOUNTS = "session-secrets", "sessions", "account-sessions"
-TOPIC = re.compile(r"projects/[a-z][a-z0-9-]{4,28}[a-z0-9]/topics/[A-Za-z][A-Za-z0-9._~%+-]{2,254}")
 SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")  # as sessionplan and session_dir have it
 SHA = re.compile(r"[0-9a-f]{64}")
-MAX_TABLES = 8  # session.MaxTables
-JOB_MEMORY = 16 << 30  # SessionQueue's memory if none is given (the env must give it: queue_from_env)
 GS = re.compile(r"gs://[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]/\S*")
 
 
@@ -143,11 +114,6 @@ class NotEnoughCredits(QueueError):
     status = 402  # Payment Required: the routes answer a QueueError with its status, 400 by default
 
 
-class Refused(RuntimeError):
-    """Pub/Sub answered and did not take the message: it was not published.
-    Any other failure to publish leaves it unknown whether it was."""
-
-
 @dataclass(frozen=True)
 class Seat:
     """A bot for a session: its name at the table, its module's sha and
@@ -180,13 +146,6 @@ class Seat:
         return e | ({"account": self.account, "version": self.version} if self.account else {})
 
 
-class Publisher(Protocol):
-    def publish(self, data: bytes, attributes: Mapping[str, str]) -> str:
-        """Publish one message; its id. Raises Refused if it was not
-        published, anything else if that is not known."""
-        ...
-
-
 Planner = Callable[[dict], bytes]  # a plan request -> the plan's JSON, as Go wrote it
 
 
@@ -206,50 +165,6 @@ class GoPlanner:
         if done.returncode != 0 or not done.stdout:
             raise RuntimeError(f"sessionplan failed (exit {done.returncode}): {reason[-500:]}")
         return done.stdout
-
-
-class PubSubTopic:
-    """A Pub/Sub topic, published to over REST: the emulator at
-    PUBSUB_EMULATOR_HOST with no credentials, else Pub/Sub as this
-    process's own account (Application Default Credentials). One try, with
-    a timeout. A 4xx answer is Refused, but for a 429; a timeout, a lost
-    connection, a 429 or a 5xx leaves it unknown whether Pub/Sub took the
-    message."""
-
-    SCOPE = "https://www.googleapis.com/auth/pubsub"
-
-    def __init__(self, topic: str, emulator: str = "", session: Any = None, timeout: float = 10) -> None:
-        if not TOPIC.fullmatch(topic):
-            raise ValueError(f"a topic is projects/<project>/topics/<name>, got {topic!r}")
-        self.topic, self.timeout, self._session = topic, timeout, session
-        self.base = f"http://{emulator}/v1" if emulator else "https://pubsub.googleapis.com/v1"
-        if emulator and session is None:
-            import requests
-
-            self._session = requests.Session()
-
-    def _authorized(self):
-        if self._session is None:
-            import google.auth
-            from google.auth.transport.requests import AuthorizedSession
-
-            credentials, _ = google.auth.default(scopes=[self.SCOPE])
-            self._session = AuthorizedSession(credentials)
-        return self._session
-
-    def publish(self, data: bytes, attributes: Mapping[str, str]) -> str:
-        import base64
-
-        body = {"messages": [{"data": base64.b64encode(data).decode(), "attributes": dict(attributes)}]}
-        r = self._authorized().post(f"{self.base}/{self.topic}:publish", json=body, timeout=self.timeout)
-        if 400 <= r.status_code < 500 and r.status_code != 429:  # a 429 is backpressure: it may take the next one
-            raise Refused(f"publish to {self.topic}: HTTP {r.status_code}: {r.text[:500]}")
-        if not 200 <= r.status_code < 300:
-            raise RuntimeError(f"publish to {self.topic}: HTTP {r.status_code}: {r.text[:500]}")
-        ids = r.json().get("messageIds") or []
-        if len(ids) != 1:
-            raise RuntimeError(f"publish to {self.topic}: no message id in {r.text[:200]!r}")
-        return ids[0]
 
 
 def _locations(seats: Sequence[Seat]) -> tuple[dict[str, str], dict[str, dict[str, str]]]:
@@ -299,8 +214,8 @@ class Filing:
     it given those records as read (write: it raises NotEnoughCredits if
     the owner's balance is short of its price, QueueError if the id is
     taken; None: a repeated request found it filed), and what is done
-    once that transaction has committed (finish: its plan published, or
-    its run request filed and first wave started), which answers its
+    once that transaction has committed (finish: its run request filed
+    and first wave started), which answers its
     index. A transaction that files more with it calls write inside its
     own and merges the writes; nothing outside the store is touched
     before finish. No keys: a repeated request answered from the store,
@@ -313,18 +228,16 @@ class Filing:
 
 
 class SessionQueue:
-    def __init__(self, store: AuthStore, planner: Planner, publisher: Publisher | None, starter: jobs.JobStarter | None = None,
-                 memory: int = JOB_MEMORY, clock: Callable[[], float] = time.time,
-                 secret: Callable[[], str] = lambda: secrets.token_hex(32), runner: session_run.Runner | None = None) -> None:
-        """With a runner its sessions are open ones, run in waves (session_run.py), and publisher is not used."""
-        self.store, self.planner, self.publisher, self.starter = store, planner, publisher, starter
-        self.memory, self.clock, self.secret, self.runner = memory, clock, secret, runner
+    def __init__(self, store: AuthStore, planner: Planner, runner: session_run.Runner, clock: Callable[[], float] = time.time,
+                 secret: Callable[[], str] = lambda: secrets.token_hex(32)) -> None:
+        """Its sessions are open ones, run in waves by runner (session_run.py)."""
+        self.store, self.planner, self.runner, self.clock, self.secret = store, planner, runner, clock, secret
 
-    async def add(self, owner: str, challenger: Seat, pool: Sequence[Seat], tables: int = MAX_TABLES,
-                  session_id: str | None = None, hands: int = 0, seed: int = 0, repeat: bool = False,
+    async def add(self, owner: str, challenger: Seat, pool: Sequence[Seat],
+                  session_id: str | None = None, seed: int = 0, repeat: bool = False,
                   size: int = credits.DEFAULT_SIZE, left_out: Sequence[str] = ()) -> dict:
         """Queue a session: prepare() it, then commit() it, on its own."""
-        return await self.commit(await self.prepare(owner, challenger, pool, tables, session_id, hands, seed, repeat,
+        return await self.commit(await self.prepare(owner, challenger, pool, session_id, seed, repeat,
                                                     size, left_out))
 
     async def commit(self, filing: Filing) -> dict:
@@ -334,8 +247,8 @@ class SessionQueue:
             await self.store.transact(filing.keys, filing.write)
         return await filing.finish()
 
-    async def prepare(self, owner: str, challenger: Seat, pool: Sequence[Seat], tables: int = MAX_TABLES,
-                      session_id: str | None = None, hands: int = 0, seed: int = 0, repeat: bool = False,
+    async def prepare(self, owner: str, challenger: Seat, pool: Sequence[Seat],
+                      session_id: str | None = None, seed: int = 0, repeat: bool = False,
                       size: int = credits.DEFAULT_SIZE, left_out: Sequence[str] = ()) -> Filing:
         """A session drawn and ready to file (Filing): a transaction files
         it (commit(), or one that files more with it: bots.Bots.check
@@ -343,30 +256,27 @@ class SessionQueue:
         finished. What follows is what commit() does with it.
 
         Queue a session for `owner`'s `challenger` against defenders
-        drawn from `pool`, at up to `tables` tables at once (as many as the
-        job's memory holds, with each seat's memory reserved): its index
-        record as filed.
+        drawn from `pool`, its tables and hands the scheduler's
+        (session_run.py): its index record as filed.
         The session draws from its challenger's division's pool
         (division_pool.pool_of), as the index records. In Lightweight
         the pool's coaches' versions (seats with an account; none of the
         owner's) come first in it, and fill the chairs before the house
         bots after them, one version a coach at a table (the plan's league,
-        session.DrawLeague; only in waves, with a runner). left_out: the
+        session.DrawLeague). left_out: the
         names of coaches' versions drawn but left out (no table fit a
         machine with them), as the index records.
-        size: the hands it aims for, one of credits.SIZES (more than the
-        default only in waves, with a runner). The owner pays the size's
+        size: the hands it aims for, one of credits.SIZES. The owner pays the size's
         price for it, in the transaction that files it.
         Raises QueueError for a request it refuses (the id is taken, a seat
         cannot be fetched, the plan refuses it; NotEnoughCredits, the
-        owner's balance is short of the price), RuntimeError if Pub/Sub
-        refused the plan message (the session is then marked failed and its
-        price given back, unless a run has filed into it). A publish whose outcome is unknown leaves
-        the session queued, and add() returns.
+        owner's balance is short of the price), RuntimeError if its run
+        request could not be written (the session is then marked failed and
+        its price given back).
         repeat: a request that may come more than once (a retry, a second
         click). If session_id is already filed, for this owner and this
         challenger, that session's index is returned as it is now: nothing
-        is filed, published or charged. Two such requests at once file one
+        is filed, started or charged. Two such requests at once file one
         session, in the transaction; the other finds it there. Filed for
         another owner, another challenger or another size, it is refused (409)."""
         sid = session_id or f"s-{secrets.token_hex(8)}"
@@ -376,8 +286,6 @@ class SessionQueue:
             raise QueueError("a session needs its owner's account")
         if type(size) is not int or size not in credits.SIZES:  # not True, not 100000.0
             raise QueueError("a session's size is " + " or ".join(f"{n:,}" for n in credits.SIZES) + " hands")
-        if size != credits.DEFAULT_SIZE and self.runner is None:
-            raise QueueError(f"only sessions run in waves can be of {size:,} hands")
         if challenger.division not in division_pool.DIVISIONS:
             raise QueueError("a challenger's division is " + ", ".join(division_pool.DIVISIONS))
         pool_name = division_pool.pool_of(challenger.division)
@@ -386,8 +294,6 @@ class SessionQueue:
             raise QueueError("a pool's coaches' versions come before its house bots")
         if league and pool_name != division_pool.LIGHTWEIGHT:
             raise QueueError("only a Lightweight session seats coaches' versions")
-        if league and self.runner is None:
-            raise QueueError("only sessions run in waves can seat coaches' versions")
         price = credits.SIZES[size]
         if repeat:  # a plain retry: answered before any planning
             filed = await self.store.get(SESSIONS, sid)
@@ -398,10 +304,9 @@ class SessionQueue:
         if any(s.native_url for s in pool) or (challenger.native_url and not GS.fullmatch(challenger.native_url)):
             raise QueueError("only the challenger's module has an artifact of the league's, at a gs:// path")
         native = {challenger.module_sha: challenger.native_url} if challenger.native_url else {}
-        request = {"session": sid, "owner": owner, "tables": tables, "memory_bytes": self.memory, "hands": hands, "seed": str(seed),
-                   "challenger": challenger.entrant(), "pool": [s.entrant() for s in pool]}
-        if self.runner is not None:  # an open plan: the scheduler decides its tables (session_run.py)
-            request.update(open=True, tables=0, memory_bytes=0, hands=0)
+        # An open plan: the scheduler decides its tables and hands (session_run.py).
+        request = {"session": sid, "owner": owner, "open": True, "tables": 0, "memory_bytes": 0, "hands": 0,
+                   "seed": str(seed), "challenger": challenger.entrant(), "pool": [s.entrant() for s in pool]}
         if league:
             request["league"] = league
         plan_bytes = await anyio.to_thread.run_sync(self.planner, request)
@@ -415,13 +320,11 @@ class SessionQueue:
         defending = sorted({e["account"] for e in plan["pool"] if e.get("account")})  # its coaches' lists get it too
         keys = [(SECRETS, sid), (SESSIONS, sid), (ACCOUNTS, owner), (session_sweep.KIND, session_sweep.OPEN),
                 (credits.KIND, owner), *((ACCOUNTS, a) for a in defending)]
-        progress = None
-        if self.runner is not None:
-            sizes = {s.data_sha: s.data_bytes for s in [*pool, challenger] if s.data_sha}
-            progress = self.runner.first(plan, sizes, index["queued_at"], size)
-            if progress is None:
-                raise NoTableFits()
-            keys.append((session_open.PROGRESS, sid))
+        sizes = {s.data_sha: s.data_bytes for s in [*pool, challenger] if s.data_sha}
+        progress = self.runner.first(plan, sizes, index["queued_at"], size)
+        if progress is None:
+            raise NoTableFits()
+        keys.append((session_open.PROGRESS, sid))
 
         found: list[dict] = []  # set when a repeat finds the session filed meanwhile
 
@@ -437,15 +340,14 @@ class SessionQueue:
                 raise NotEnoughCredits(credits.short(got[(credits.KIND, owner)], price))
             mine = got[(ACCOUNTS, owner)] or {}
             out = {(credits.KIND, owner): paid,
-                   (SECRETS, sid): {"secret": secret, "plan_sha": plan_sha, "owner": owner} | ({"open": True} if progress else {}),
+                   (SECRETS, sid): {"secret": secret, "plan_sha": plan_sha, "owner": owner, "open": True},
                    (SESSIONS, sid): index, (ACCOUNTS, owner): {
                        "ids": [sid, *mine.get("ids", [])], "queued": {**mine.get("queued", {}), sid: index["queued_at"]}},
                    (session_sweep.KIND, session_sweep.OPEN): session_sweep.opened(got[(session_sweep.KIND, session_sweep.OPEN)],
                                                                                  sid, index["queued_at"])}
-            if progress is not None:
-                if got[(session_open.PROGRESS, sid)] is not None:
-                    raise QueueError(f"session {sid} is already queued")
-                out[(session_open.PROGRESS, sid)] = progress
+            if got[(session_open.PROGRESS, sid)] is not None:
+                raise QueueError(f"session {sid} is already queued")
+            out[(session_open.PROGRESS, sid)] = progress
             for a in defending:  # a defense session: its versions' seats are in the plan (session_dir.seats)
                 theirs = got[(ACCOUNTS, a)] or {}
                 out[(ACCOUNTS, a)] = {**theirs, "ids": [sid, *theirs.get("ids", [])],
@@ -456,10 +358,8 @@ class SessionQueue:
         async def finish() -> dict:
             if found:
                 return found[0]
-            if self.runner is not None:
-                await self._begin(sid, owner, plan, plan_sha, secret, modules, data, native, progress)
-                return index
-            return await self._publish(sid, owner, plan, plan_sha, secret, modules, data, native, index)
+            await self._begin(sid, owner, plan, plan_sha, secret, modules, data, native, progress)
+            return index
 
         return Filing(sid, keys, write, finish)
 
@@ -469,39 +369,16 @@ class SessionQueue:
             return index
         return answer
 
-    async def _publish(self, sid: str, owner: str, plan: dict, plan_sha: str, secret: str, modules: dict, data: dict,
-                       native: dict, index: dict) -> dict:
-        """A fixed session filed: its plan published, and the job started."""
-        message = json.dumps({"v": 1, "plan": plan, "secret": secret, "modules": modules, "data": data, "native": native},
-                             separators=(",", ":")).encode()
-        try:
-            mid = await anyio.to_thread.run_sync(self.publisher.publish, message, {"session": sid, "plan_sha": plan_sha})
-        except Refused as e:
-            log.exception("session %s queued, but its plan was not published", sid)
-            await self._unqueue(sid, owner)
-            raise RuntimeError(f"session {sid}: the plan was not published: {e}") from e
-        except Exception:
-            # Pub/Sub may have taken it: if it did, a run plays it; if not,
-            # the session stays queued with no run, and the sweep
-            # gives it up. Either way it is not ours to
-            # mark here, and the job is started as for any queued session.
-            log.exception("session %s queued, but whether its plan was published is not known", sid)
-            mid = "unknown"
-        log.info("session %s queued for %s: %d tables, plan %s, message %s", sid, owner, plan["tables"], plan_sha[:12], mid)
-        if self.starter is not None:
-            await jobs.start(self.starter, log, f"session {sid} queued")
-        return index
-
-
     async def _unqueue(self, sid: str, owner: str) -> None:
         """As the session worker gives a session up: failed, with no
-        result; only if no run has filed into it since. It never ran, so
-        its owner has its price back, in the same transaction."""
+        result; only if it is still queued. It never ran (its first wave was
+        never started), so its owner has its price back, in the same
+        transaction."""
         at = self.clock()
 
         def unqueue(got):
             ix = got[(SESSIONS, sid)]
-            if ix is None or ix.get("state") != "queued" or "attempt" in ix:
+            if ix is None or ix.get("state") != "queued":
                 return None
             back = credits.refunded(got[(credits.KIND, owner)], credits.paid(ix))
             if back is None:  # the balance was deleted (the account is going): no refund
@@ -534,40 +411,27 @@ class SessionQueue:
 
 def queue_from_env(env: Mapping[str, str], store: AuthStore | None) -> SessionQueue | None:
     """The queue the env names, or None if sessions are off. Raises if it
-    is half set. Sessions are on with either of:
-
-    - OBGL_SESSION_RUN_BUCKET (the run bucket) and OBGL_SESSION_WAVES
-      (projects/<project>/locations/<region>, where the wave jobs are):
-      open sessions, run in waves (session_run.py);
-    - OBGL_SESSION_PLANS_TOPIC: fixed sessions, each plan published for
-      the session job (OBGL_SESSION_MEMORY, OBGL_SESSION_JOB).
-
-    Both need OBGL_SESSIONPLAN and sign-in."""
-    topic = env.get("OBGL_SESSION_PLANS_TOPIC", "")
+    is half set. Sessions are on with OBGL_SESSION_RUN_BUCKET (the run
+    bucket) and OBGL_SESSION_WAVES (projects/<project>/locations/<region>,
+    where the wave jobs are): run in waves (session_run.py). They need
+    OBGL_SESSIONPLAN and sign-in. The variables of sessions published to
+    a topic for one job (OBGL_SESSION_PLANS_TOPIC, OBGL_SESSION_JOB) are
+    refused: that path is gone, and a service still set for it should not
+    start as if sessions were off. (OBGL_SESSION_MEMORY is not among them:
+    a wave's tasks are given it, with another meaning, session_jobs.)"""
+    old = [v for v in FIXED_ENV if env.get(v)]
+    if old:
+        raise ValueError(f"{', '.join(old)}: sessions are no longer published to a topic for one job; they run in "
+                         "waves (OBGL_SESSION_RUN_BUCKET, OBGL_SESSION_WAVES)")
     runner = session_run.runner_from_env(env, store)
-    if runner is not None and topic:
-        raise ValueError("OBGL_SESSION_RUN_BUCKET and OBGL_SESSION_PLANS_TOPIC: sessions run in waves or from published "
-                         "plans, not both")
-    if not topic and runner is None:
-        for var in ("OBGL_SESSION_JOB",):
-            if env.get(var):
-                raise ValueError(f"{var} is set but OBGL_SESSION_PLANS_TOPIC is not: no session is queued to start it for")
+    if runner is None:
         return None
-    on = "OBGL_SESSION_RUN_BUCKET" if runner is not None else "OBGL_SESSION_PLANS_TOPIC"
     if store is None:
-        raise ValueError(f"{on} needs sign-in (OBGL_PUBLIC_URL): a session is filed under its owner")
+        raise ValueError("OBGL_SESSION_RUN_BUCKET needs sign-in (OBGL_PUBLIC_URL): a session is filed under its owner")
     command = env.get("OBGL_SESSIONPLAN", "")
     if not command:
-        raise ValueError(f"{on} is set but OBGL_SESSIONPLAN is not: the server cannot draw a plan")
-    if runner is not None:
-        return SessionQueue(store, GoPlanner(command), None, runner=runner)
-    try:
-        publisher = PubSubTopic(topic, emulator=env.get("PUBSUB_EMULATOR_HOST", ""))
-    except ValueError as e:
-        raise ValueError(f"OBGL_SESSION_PLANS_TOPIC: {e}") from None
-    memory = env.get("OBGL_SESSION_MEMORY", "")
-    if not (memory.isdigit() and int(memory) > 0):
-        raise ValueError(f"OBGL_SESSION_PLANS_TOPIC needs OBGL_SESSION_MEMORY, the session job's memory in bytes "
-                         f"(a session is planned to fit it), got {memory!r}")
-    return SessionQueue(store, GoPlanner(command), publisher, jobs.starter_from_env(env, "OBGL_SESSION_JOB"),
-                        memory=int(memory))
+        raise ValueError("OBGL_SESSION_RUN_BUCKET is set but OBGL_SESSIONPLAN is not: the server cannot draw a plan")
+    return SessionQueue(store, GoPlanner(command), runner)
+
+
+FIXED_ENV = ("OBGL_SESSION_PLANS_TOPIC", "OBGL_SESSION_JOB")  # queue_from_env refuses them

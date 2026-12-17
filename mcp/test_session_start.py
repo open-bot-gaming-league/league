@@ -6,12 +6,10 @@ sessionplan. The route's Pub/Sub case runs against an emulator
 """
 
 import asyncio
-import base64
 import dataclasses
 import json
 import os
 import sys
-import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -23,12 +21,12 @@ from bot_files import LocalFiles, native_key
 from bots import HEADS_UP, RING, Bots, Limits
 from conftest import USER_A, USER_B, Wiring, _site
 from oauth.store import MemoryStore
-from session_queue import Conflict, GoPlanner, PubSubTopic, QueueError, Seat, SessionQueue, data_sha
+from session_queue import Conflict, GoPlanner, QueueError, Seat, SessionQueue, data_sha
 import session_run
 import session_start
 from session_start import SessionStarter, load_pool, staging, session_starter_from_env
 from test_bots import WASM, submit as _submit
-from test_session_queue import Published, sessionplan  # noqa: F401  (the fixture)
+from test_session_queue import Ran, sessionplan  # noqa: F401  (the fixture)
 
 ME = f"github:{USER_A['id']}"
 ANIMAL_PEAK, NEURAL_PEAK = 10551296, 51904512  # as the image's pool file has them
@@ -60,9 +58,9 @@ def pool_file(tmp_path):
 
 
 async def submit(*args, division="beginner", **kw):
-    """test_bots.submit, a Beginner version unless said: these starters run
-    no scheduler, so a Practice or League version is refused (Lightweight
-    sessions are run in waves); test_division_pool starts those."""
+    """test_bots.submit, a Beginner version unless said: a Practice or
+    League version draws from the Lightweight pool, which test_division_pool
+    starts."""
     return await _submit(*args, division=division, **kw)
 
 def _bots(store, tmp_path, said):
@@ -81,8 +79,8 @@ async def _filed_before(store, tmp_path, abi="absent"):
     await store.update("account-bots", ME, lambda i: {**i, "versions": [old(v) for v in i["versions"]]})
 
 
-def _starter(sessionplan, store, bots, pool, publisher, memory=8 << 30):
-    q = SessionQueue(store, GoPlanner(sessionplan), publisher, memory=memory)
+def _starter(sessionplan, store, bots, pool, ran, **kw):
+    q = SessionQueue(store, GoPlanner(sessionplan), ran.runner(store, **kw))
     return SessionStarter(q, bots, "tmg-bots", load_pool(pool, "tmg-bots"))
 
 
@@ -120,12 +118,12 @@ def test_the_pool_is_hashed_and_staged_by_sha(pool_file):
 
 @pytest.mark.asyncio
 async def test_a_six_seat_bot_is_queued_as_the_bots_bucket_keeps_it(sessionplan, pool_file, tmp_path):
-    store, pub = MemoryStore(), Published()
+    store, ran = MemoryStore(), Ran()
     bots = _bots(store, tmp_path, 2)
     await submit(bots, ME, data=DATA)
-    started = await _starter(sessionplan, store, bots, pool_file(), pub).start(ME, "mybot")
-    assert started["state"] == "queued" and started["tables"] == 5  # 8 GiB holds 5 tables of this pool
-    msg = json.loads(pub.messages[0][0])
+    started = await _starter(sessionplan, store, bots, pool_file(), ran).start(ME, "mybot")
+    assert started["state"] == "queued"
+    msg = ran.requests[0]
     ch = msg["plan"]["challenger"]
     v = (await bots.list(ME))["bots"][0]
     assert ch["name"] == "mybot v1" and ch["module_sha"] == v["wasm"]["sha256"]
@@ -142,12 +140,12 @@ async def test_the_challengers_artifact_is_given_when_the_league_made_one(sessio
     """A version whose module the league compiled when it checked it has
     its artifact's place in the plan message, under its module's sha; the
     house bots have none there (the image has theirs)."""
-    store, pub = MemoryStore(), Published()
+    store, ran = MemoryStore(), Ran()
     bots = _bots(store, tmp_path, 2)
     bots.precompile = lambda wasm: b"native " + wasm
     await submit(bots, ME, data=DATA)
-    await _starter(sessionplan, store, bots, pool_file(), pub).start(ME, "mybot")
-    msg = json.loads(pub.messages[0][0])
+    await _starter(sessionplan, store, bots, pool_file(), ran).start(ME, "mybot")
+    msg = ran.requests[0]
     sha = msg["plan"]["challenger"]["module_sha"]
     assert msg["native"] == {sha: f"gs://tmg-bots/{native_key(ME, sha)}"}
 
@@ -157,14 +155,14 @@ async def test_a_failed_look_for_the_artifact_queues_the_session_without_it(sess
     """The artifact only makes the start faster: if whether it is there
     cannot be read, the session is queued without it (the job compiles the
     bot), and that is logged."""
-    store, pub = MemoryStore(), Published()
+    store, ran = MemoryStore(), Ran()
     bots = _bots(store, tmp_path, 2)
     bots.precompile = lambda wasm: b"native " + wasm
     await submit(bots, ME, data=DATA)
     size = bots.files.size
     bots.files.size = lambda key: (_ for _ in ()).throw(OSError("storage said 503")) if key.endswith(".native") else size(key)
-    started = await _starter(sessionplan, store, bots, pool_file(), pub).start(ME, "mybot")
-    assert started["state"] == "queued" and json.loads(pub.messages[0][0])["native"] == {}
+    started = await _starter(sessionplan, store, bots, pool_file(), ran).start(ME, "mybot")
+    assert started["state"] == "queued" and ran.requests[0]["native"] == {}
     assert any("could not be read; queued without it" in r.getMessage() for r in caplog.records)
 
 
@@ -173,7 +171,7 @@ async def test_only_the_challenger_has_an_artifact_of_the_leagues(sessionplan, p
     store = MemoryStore()
     pool = load_pool(pool_file(), "tmg-bots")
     me = dataclasses.replace(pool[0], name="mine", native_url="gs://tmg-bots/bots/x/y.native")
-    q = SessionQueue(store, GoPlanner(sessionplan), Published(), memory=8 << 30)
+    q = SessionQueue(store, GoPlanner(sessionplan), Ran().runner(store))
     with pytest.raises(QueueError, match="only the challenger"):
         await q.add(ME, pool[1], [me, *pool[2:]])
     with pytest.raises(QueueError, match="only the challenger"):
@@ -181,14 +179,13 @@ async def test_only_the_challenger_has_an_artifact_of_the_leagues(sessionplan, p
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("measured, tables, reserved", [(44 << 20, 8, 256 << 20), (300 << 20, 7, 600 << 20), (900 << 20, 5, (1 << 30) - 1018),
-                                                        ("it stopped in the check (trap: x)", 5, (1 << 30) - 1018), (None, 5, (1 << 30) - 1018)])
-async def test_a_version_measured_at_its_check_packs_more_tables(sessionplan, pool_file, tmp_path, measured, tables, reserved):
+@pytest.mark.parametrize("measured, reserved", [(44 << 20, 256 << 20), (300 << 20, 600 << 20), (900 << 20, (1 << 30) - 1018),
+                                                ("it stopped in the check (trap: x)", (1 << 30) - 1018), (None, (1 << 30) - 1018)])
+async def test_a_version_measured_at_its_check_is_reserved_from_its_peak(sessionplan, pool_file, tmp_path, measured, reserved):
     """A version whose memory was measured when it was checked is reserved
-    from its peak (twice it, at least 256 MiB), so the 8 GiB job holds more
-    of its tables; one not measured (it has no peak, or versions are not
-    measured here), or whose twice would pass it, has all a seat (1 GiB)
-    leaves beside its 1,018 bytes of data, and 5 tables. The
+    from its peak (twice it, at least 256 MiB); one not measured (it has no
+    peak, or versions are not measured here), or whose twice would pass
+    it, has all a seat (1 GiB) leaves beside its 1,018 bytes of data. The
     measurement is given the module and its data as files in a folder."""
     seen = []
 
@@ -197,14 +194,14 @@ async def test_a_version_measured_at_its_check_packs_more_tables(sessionplan, po
                             for d, _, fs in os.walk(folder) for f in fs}))
         return measured
 
-    store, pub = MemoryStore(), Published()
+    store, ran = MemoryStore(), Ran()
     bots = Bots(store, LocalFiles(str(tmp_path / "bots"), "http://league.test"), lambda wasm: 2, Limits(per_hour=0),
                 measure=None if measured is None else measure)
     await submit(bots, ME, data=DATA)
     v = (await bots.list(ME))["bots"][0]
-    started = await _starter(sessionplan, store, bots, pool_file(), pub).start(ME, "mybot")
-    plan = json.loads(pub.messages[0][0])["plan"]
-    assert started["tables"] == plan["tables"] == tables and plan["challenger"]["memory_bytes"] == reserved
+    started = await _starter(sessionplan, store, bots, pool_file(), ran).start(ME, "mybot")
+    plan = ran.requests[0]["plan"]
+    assert started["state"] == "queued" and plan["challenger"]["memory_bytes"] == reserved
     if measured is None:
         assert "memory_bytes" not in v and "memory_unmeasured" not in v
         return
@@ -217,59 +214,44 @@ async def test_a_version_measured_at_its_check_packs_more_tables(sessionplan, po
 async def test_a_bot_seen_to_outgrow_its_peak_is_reserved_from_what_it_used(sessionplan, pool_file, tmp_path):
     """bot-peaks (a session saw it outgrow its seat) raises the peak its
     reservation is made from; a lower one there does not lower it."""
-    store, pub = MemoryStore(), Published()
+    store, ran = MemoryStore(), Ran()
     bots = Bots(store, LocalFiles(str(tmp_path / "bots"), "http://league.test"), lambda wasm: 2, Limits(per_hour=0),
                 measure=lambda wasm, folder: 200 << 20)
     await submit(bots, ME, data=DATA)
-    starter = _starter(sessionplan, store, bots, pool_file(), pub)
+    starter = _starter(sessionplan, store, bots, pool_file(), ran)
     await starter.start(ME, "mybot")
-    me = json.loads(pub.messages[-1][0])["plan"]["challenger"]
+    me = ran.requests[-1]["plan"]["challenger"]
     assert me["memory_bytes"] == 400 << 20 and me["data_sha"]
     key = session_run.peak_key(me)
     await store.put(session_run.PEAKS, key, {"peak_bytes": 300 << 20, "outgrowths": 1, "at": 1.0})
     await starter.start(ME, "mybot")
-    assert json.loads(pub.messages[-1][0])["plan"]["challenger"]["memory_bytes"] == 600 << 20  # twice the peak seen
+    assert ran.requests[-1]["plan"]["challenger"]["memory_bytes"] == 600 << 20  # twice the peak seen
     await store.put(session_run.PEAKS, key, {"peak_bytes": 150 << 20, "outgrowths": 2, "at": 2.0})
     await starter.start(ME, "mybot")
-    assert json.loads(pub.messages[-1][0])["plan"]["challenger"]["memory_bytes"] == 400 << 20  # its own peak, the higher
+    assert ran.requests[-1]["plan"]["challenger"]["memory_bytes"] == 400 << 20  # its own peak, the higher
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("bot, version, why", [("nobot", None, "no bot 'nobot'"), ("mybot", 2, "at version 2"),
                                                ("", None, "name one of your bots"), ("mybot", "1", "name one of your bots")])
 async def test_a_bot_it_cannot_find_is_refused(sessionplan, pool_file, tmp_path, bot, version, why):
-    store, pub = MemoryStore(), Published()
+    store, ran = MemoryStore(), Ran()
     bots = _bots(store, tmp_path, 2)
     await submit(bots, ME)
     with pytest.raises(QueueError, match=why):
-        await _starter(sessionplan, store, bots, pool_file(), pub).start(ME, bot, version)
-    assert not pub.messages
+        await _starter(sessionplan, store, bots, pool_file(), ran).start(ME, bot, version)
+    assert not ran.requests
 
 
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("division", ["practice", "league"])
-async def test_without_waves_a_practice_or_league_version_is_refused_with_why(sessionplan, pool_file, tmp_path, division):
-    """A Practice or League version plays a Lightweight session, which only
-    a session run in waves can seat: a server that runs none (a fixed plan)
-    refuses it before drawing anyone, saying so, whether or not another
-    coach has a League bot; nothing is charged or published."""
-    store, pub = MemoryStore(), Published()
-    bots = _bots(store, tmp_path, 2)
-    await submit(bots, ME, division=division)
-    with pytest.raises(QueueError, match=f"mybot v1 is a {division.capitalize()} version.*only Beginner sessions.*submit it again as beginner"):
-        await _starter(sessionplan, store, bots, pool_file(), pub).start(ME, "mybot")
-    import credits
-    assert not pub.messages and await store.get(credits.KIND, ME) is None
 
 @pytest.mark.asyncio
 async def test_a_heads_up_bot_is_refused_with_why(sessionplan, pool_file, tmp_path):
-    store, pub = MemoryStore(), Published()
+    store, ran = MemoryStore(), Ran()
     bots = _bots(store, tmp_path, 1)
     await _filed_before(store, tmp_path, HEADS_UP)
     with pytest.raises(QueueError, match="mybot v1 is a heads-up bot.*obgl_ring"):
-        await _starter(sessionplan, store, bots, pool_file(), pub).start(ME, "mybot")
-    assert not pub.messages and not await store.get("account-sessions", ME)
+        await _starter(sessionplan, store, bots, pool_file(), ran).start(ME, "mybot")
+    assert not ran.requests and not await store.get("account-sessions", ME)
 
 
 @pytest.mark.asyncio
@@ -279,40 +261,22 @@ async def test_a_version_filed_before_versions_had_an_abi_is_checked_now(session
     the version, and the session queued only for a confirmed six-seat bot:
     a heads-up bot, a check that says no version or fails the module now,
     or another version is refused, with nothing filed."""
-    store, pub = MemoryStore(), Published()
+    store, ran = MemoryStore(), Ran()
     await _filed_before(store, tmp_path)  # the check said no version, as an older one
     assert "abi" not in (await _bots(store, tmp_path, None).list(ME))["bots"][0]
     bots = _bots(store, tmp_path, abi)
-    starter = _starter(sessionplan, store, bots, pool_file(), pub)
+    starter = _starter(sessionplan, store, bots, pool_file(), ran)
     if queued:
         await starter.start(ME, "mybot")
     else:
         with pytest.raises(QueueError, match="heads-up" if abi == 1 else "could not confirm"):
             await starter.start(ME, "mybot")
     assert (await bots.list(ME))["bots"][0].get("abi") == (abi if isinstance(abi, int) else None)
-    assert len(pub.messages) == int(queued) and len((await store.get("account-sessions", ME) or {}).get("ids", [])) == int(queued)
+    assert len(ran.requests) == int(queued) and len((await store.get("account-sessions", ME) or {}).get("ids", [])) == int(queued)
     if not queued:  # asked again: the filed answer is used, the module not checked again
         bots.wasm_check = lambda wasm: pytest.fail("checked again")
         with pytest.raises(QueueError):
             await starter.start(ME, "mybot")
-
-
-@pytest.mark.asyncio
-async def test_a_pool_without_peaks_refuses_every_session_cleanly(sessionplan, pool_file, tmp_path):
-    """With no peak a defender reserves the whole seat (1 GiB), so a table
-    is six seats: 8 GiB holds one, as a seat's size is chosen to, and 6 GiB
-    none: sessionplan refuses, and nothing is filed or sent."""
-    store, pub = MemoryStore(), Published()
-    bots = _bots(store, tmp_path, 2)
-    await submit(bots, ME)
-    with pytest.raises(QueueError, match="table"):
-        await _starter(sessionplan, store, bots, pool_file(peaks=False), pub, memory=6 << 30).start(ME, "mybot")
-    assert not pub.messages and not await store.get("account-sessions", ME)
-    store = MemoryStore()
-    bots = _bots(store, tmp_path / "eight", 2)
-    await submit(bots, ME)
-    started = await _starter(sessionplan, store, bots, pool_file(peaks=False), pub).start(ME, "mybot")
-    assert started["state"] == "queued" and started["tables"] == 1
 
 
 def test_the_env_needs_the_bots_in_a_bucket_and_a_pool(pool_file, tmp_path):
@@ -329,11 +293,11 @@ def test_the_env_needs_the_bots_in_a_bucket_and_a_pool(pool_file, tmp_path):
 @pytest.fixture
 def start_site(serve_asgi, free_port, monkeypatch, tmp_path, sessionplan, pool_file):
     """The league with sessions started here: the session pages read from
-    the store (the hand-log bucket in memory), plans published to `pub`
-    (a list, or the emulator's topic if given), Alice with a six-seat bot."""
+    the store (the hand-log bucket in memory), run requests filed in `ran`
+    (test_session_queue.Ran), Alice with a six-seat bot."""
     import session_blobs
 
-    def make(publisher):
+    def make(ran):
         monkeypatch.setenv("OBGL_SESSION_HANDS_BUCKET", "hands")
         monkeypatch.delenv("OBGL_SESSIONS_DIR", raising=False)
         monkeypatch.setattr(session_blobs, "GcsBlobs", lambda bucket: session_blobs.MemoryBlobs())
@@ -341,22 +305,22 @@ def start_site(serve_asgi, free_port, monkeypatch, tmp_path, sessionplan, pool_f
 
         def wiring(base, store):
             bots = _bots(store, tmp_path, 2)
-            return Wiring(bots, session_starter=_starter(sessionplan, store, bots, pool_file(), publisher))
+            return Wiring(bots, session_starter=_starter(sessionplan, store, bots, pool_file(), ran))
         return _site(serve_asgi, free_port, store, wiring)
     return make
 
 
 @pytest.mark.asyncio
 async def test_the_browser_starts_a_session(start_site):
-    pub = Published()
-    with start_site(pub) as site:
+    ran = Ran()
+    with start_site(ran) as site:
         async with site.browser(USER_A) as alice:
             await submit(site.wiring.bots, ME, data=DATA)
-            assert len(pub.messages) == 1  # the submission's own session (bots.py): this is a second
+            assert len(ran.requests) == 1  # the submission's own session (bots.py): this is a second
             r = await alice.post("/table/sessions/api/new", json={"bot": "mybot"})
             assert r.status_code == 200, r.text
             sid = r.json()["session"]
-            assert r.json()["url"] == f"/table/sessions/{sid}" and len(pub.messages) == 2
+            assert r.json()["url"] == f"/table/sessions/{sid}" and len(ran.requests) == 2
             rows = (await alice.get("/table/sessions/api/list")).json()["sessions"]
             assert [row["id"] for row in rows][0] == sid and len(rows) == 2  # newest first
             for body, why in (({"bot": "nobot"}, "no bot"), ([1], "JSON object"), ({"bot": "mybot", "version": 9}, "version 9")):
@@ -370,13 +334,13 @@ async def test_the_browser_starts_a_session(start_site):
             assert r.status_code == 403
             r = await alice.post("/table/sessions/api/new", content=b'{"bot": "mybot"}', headers={"content-type": "text/plain"})
             assert r.status_code == 415
-            assert len(pub.messages) == 2 and len((await site.wiring.bots.store.get("account-sessions", ME))["ids"]) == 2
+            assert len(ran.requests) == 2 and len((await site.wiring.bots.store.get("account-sessions", ME))["ids"]) == 2
         async with site.browser(USER_B) as bob:  # Bob has no bot called mybot: Alice's is not his
             r = await bob.post("/table/sessions/api/new", json={"bot": "mybot"})
             assert r.status_code == 400 and "no bot" in r.json()["error"]
         async with httpx2.AsyncClient(base_url=site.base, timeout=10) as anon:
             assert (await anon.post("/table/sessions/api/new", json={"bot": "mybot"})).status_code == 401
-        assert len(pub.messages) == 2
+        assert len(ran.requests) == 2
 
 
 @pytest.mark.asyncio
@@ -390,7 +354,7 @@ async def test_a_start_that_fails_unexpectedly_does_not_say_try_again(start_site
         raise RuntimeError("after the queue")
 
     monkeypatch.setattr(session_start.SessionStarter, "start", fails)
-    with start_site(Published()) as site:
+    with start_site(Ran()) as site:
         async with site.browser(USER_A) as alice:
             r = await alice.post("/table/sessions/api/new", json={"bot": "mybot"})
             assert r.status_code == 500 and "look at your sessions" in r.json()["error"], r.text
@@ -399,8 +363,8 @@ async def test_a_start_that_fails_unexpectedly_does_not_say_try_again(start_site
 
 @pytest.mark.asyncio
 async def test_the_agent_starts_a_session(start_site):
-    pub = Published()
-    with start_site(pub) as site:
+    ran = Ran()
+    with start_site(ran) as site:
         await submit(site.wiring.bots, ME, data=DATA)
         token = await site.agent_token(USER_A)
         async with ot.mcp_client(f"{site.base}/mcp", token) as mcp:
@@ -413,39 +377,14 @@ async def test_the_agent_starts_a_session(start_site):
             # The route is the browser's: a token is not a browser (and an
             # MCP token is not a program token either).
             assert (await prog.post("/table/sessions/api/new", json={"bot": "mybot"})).status_code in (401, 403)
-    assert len(pub.messages) == 2  # the submission's own session, and the agent's
-
-
-@pytest.mark.asyncio
-async def test_the_route_queues_a_plan_on_the_emulator(start_site):
-    host = os.environ.get("PUBSUB_EMULATOR_HOST")
-    if not host:
-        pytest.skip("PUBSUB_EMULATOR_HOST not set (deploy/local/emulators.sh)")
-    import requests
-
-    project = os.environ.get("GOOGLE_CLOUD_PROJECT", "demo-obgl")
-    name = f"plans-{uuid.uuid4().hex[:12]}"
-    ps = f"http://{host}/v1/projects/{project}"
-    assert requests.put(f"{ps}/topics/{name}", timeout=10).ok
-    assert requests.put(f"{ps}/subscriptions/{name}", json={"topic": f"projects/{project}/topics/{name}"}, timeout=10).ok
-    with start_site(PubSubTopic(f"projects/{project}/topics/{name}", emulator=host)) as site:
-        async with site.browser(USER_A) as alice:
-            await submit(site.wiring.bots, ME, data=DATA)
-            r = await alice.post("/table/sessions/api/new", json={"bot": "mybot"})
-            assert r.status_code == 200, r.text
-    got = requests.post(f"{ps}/subscriptions/{name}:pull", json={"maxMessages": 3}, timeout=30).json()["receivedMessages"]
-    assert len(got) == 2  # the submission's own session, and the route's
-    m = next(g["message"] for g in got if g["message"]["attributes"]["session"] == r.json()["session"])
-    msg = json.loads(base64.b64decode(m["data"]))
-    assert m["attributes"]["session"] == r.json()["session"] == msg["plan"]["session"]
-    assert msg["plan"]["challenger"]["name"] == "mybot v1" and sorted(msg["data"][msg["plan"]["challenger"]["data_sha"]]) == sorted(DATA)
+    assert len(ran.requests) == 2  # the submission's own session, and the agent's
 
 
 @pytest.mark.asyncio
 async def test_the_session_pages_see_a_signed_in_coach(start_site):
     """The sign-in cookies are the whole site's (Path=/): the session pages
     and their API know the coach, and a browser not signed in is sent to sign in."""
-    with start_site(Published()) as site:
+    with start_site(Ran()) as site:
         async with site.browser(USER_A) as alice:
             assert {c.path for c in alice.cookies.jar if c.name.startswith("obgl_table_")} == {"/"}
             for path in ("/table/sessions/", "/table/sessions/some-session"):
@@ -471,21 +410,21 @@ async def test_a_request_key_starts_one_session_however_often_it_is_sent(session
     """The same key again (a retry, a second click) answers the session it
     started: one session, one plan published, one price paid. Another key
     is another session; no key is a new session every time, as before."""
-    store, pub = MemoryStore(), Published()
+    store, ran = MemoryStore(), Ran()
     bots = _bots(store, tmp_path, 2)
     await submit(bots, ME, data=DATA)
-    starter = _starter(sessionplan, store, bots, pool_file(), pub)
+    starter = _starter(sessionplan, store, bots, pool_file(), ran)
     planned, plan = [], starter.queue.planner
     starter.queue.planner = lambda req: planned.append(req["session"]) or plan(req)
     first = await starter.start(ME, "mybot", request=REQ)
     again = await starter.start(ME, "mybot", request=REQ)
     assert again == first and first["session"] == session_start.session_id(ME, REQ)
     assert len(planned) == 1  # a plain retry is answered before any planning
-    assert len(pub.messages) == 1 and await _balance(store) == 900
+    assert len(ran.requests) == 1 and await _balance(store) == 900
     other = await starter.start(ME, "mybot", request=REQ[::-1])
     plain = [await starter.start(ME, "mybot") for _ in range(2)]
     assert len({first["session"], other["session"], *(p["session"] for p in plain)}) == 4
-    assert len(pub.messages) == 4 and await _balance(store) == 600
+    assert len(ran.requests) == 4 and await _balance(store) == 600
     assert (await store.get("account-sessions", ME))["ids"].count(first["session"]) == 1
 
 
@@ -493,15 +432,15 @@ async def test_a_request_key_starts_one_session_however_often_it_is_sent(session
 async def test_two_starts_with_one_key_at_once_file_one_session(sessionplan, pool_file, tmp_path):
     """Both get past the look before planning; the transaction files one,
     and the other finds it there: no 'already queued', no second charge."""
-    store, pub = MemoryStore(), Published()
+    store, ran = MemoryStore(), Ran()
     bots = _bots(store, tmp_path, 2)
     await submit(bots, ME, data=DATA)
-    starter = _starter(sessionplan, store, bots, pool_file(), pub)
+    starter = _starter(sessionplan, store, bots, pool_file(), ran)
     planned, plan = [], starter.queue.planner
     starter.queue.planner = lambda req: planned.append(req["session"]) or plan(req)
     a, b = await asyncio.gather(starter.start(ME, "mybot", request=REQ), starter.start(ME, "mybot", request=REQ))
     assert len(planned) == 2  # both raced past the look before planning
-    assert a["session"] == b["session"] and len(pub.messages) == 1 and await _balance(store) == 900
+    assert a["session"] == b["session"] and len(ran.requests) == 1 and await _balance(store) == 900
 
 
 @pytest.mark.asyncio
@@ -510,11 +449,11 @@ async def test_a_key_names_only_its_own_accounts_session_and_only_its_start(sess
     session filed for another account, or the same key sent for another
     version, is refused (409) and charges nothing."""
     bob = f"github:{USER_B['id']}"
-    store, pub = MemoryStore(), Published()
+    store, ran = MemoryStore(), Ran()
     bots = _bots(store, tmp_path, 2)
     await submit(bots, ME, data=DATA)
     await submit(bots, bob, data=DATA, division="beginner")  # not in ME's pool: this queue plays no league
-    starter = _starter(sessionplan, store, bots, pool_file(), pub)
+    starter = _starter(sessionplan, store, bots, pool_file(), ran)
     mine = await starter.start(ME, "mybot", request=REQ)
     his = await starter.start(bob, "mybot", request=REQ)
     assert his["session"] != mine["session"] and (await store.get("sessions", his["session"]))["owner"] == bob
@@ -528,24 +467,24 @@ async def test_a_key_names_only_its_own_accounts_session_and_only_its_start(sess
         with pytest.raises(Conflict) as e:
             await starter.start(ME, "mybot", version, request=REQ)
         assert e.value.status == 409 and "different session" in str(e.value)
-    assert len(pub.messages) == 2 and await _balance(store) == 900
+    assert len(ran.requests) == 2 and await _balance(store) == 900
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("key", ["short", "x" * 101, "has space in it 1234", 1234567890123456789, ""])
 async def test_a_request_key_that_is_not_one_is_refused(sessionplan, pool_file, tmp_path, key):
-    store, pub = MemoryStore(), Published()
+    store, ran = MemoryStore(), Ran()
     bots = _bots(store, tmp_path, 2)
     await submit(bots, ME, data=DATA)
     with pytest.raises(QueueError) as e:
-        await _starter(sessionplan, store, bots, pool_file(), pub).start(ME, "mybot", request=key)
-    assert "request key" in str(e.value) and not pub.messages
+        await _starter(sessionplan, store, bots, pool_file(), ran).start(ME, "mybot", request=key)
+    assert "request key" in str(e.value) and not ran.requests
 
 
 @pytest.mark.asyncio
 async def test_the_browser_and_the_agent_send_a_request_key(start_site):
-    pub = Published()
-    with start_site(pub) as site:
+    ran = Ran()
+    with start_site(ran) as site:
         await submit(site.wiring.bots, ME, data=DATA)
         async with site.browser(USER_A) as alice:
             got = [await alice.post("/table/sessions/api/new", json={"bot": "mybot", "request": REQ}) for _ in range(2)]
@@ -557,35 +496,34 @@ async def test_the_browser_and_the_agent_send_a_request_key(start_site):
             agent = [json.loads((await mcp.call_tool("start_session", {"bot": "mybot", "request": REQ[::-1]})).content[0].text)
                      for _ in range(2)]
             assert agent[0] == agent[1] and agent[0]["state"] == "queued"
-    assert len(pub.messages) == 3  # the submission's own session, the browser's and the agent's
+    assert len(ran.requests) == 3  # the submission's own session, the browser's and the agent's
 
 
 @pytest.mark.asyncio
 async def test_the_browser_and_the_agent_send_a_size(start_site):
-    """size reaches the queue from both: this site's queue has no runner,
-    so 100,000 hands is refused by the queue, in its words; a size that is
-    not one is refused before anything is queued."""
-    pub = Published()
-    with start_site(pub) as site:
-        await submit(site.wiring.bots, ME, data=DATA)
+    """size reaches the queue from both: the browser's 100,000 hands is
+    queued at its price (900), the agent's then refused for that price, in
+    the queue's words; a size that is not one is refused before anything is
+    queued."""
+    ran = Ran()
+    with start_site(ran) as site:
+        await submit(site.wiring.bots, ME, data=DATA)  # its own session: 100 of the day's 1,000
         async with site.browser(USER_A) as alice:
-            r = await alice.post("/table/sessions/api/new", json={"bot": "mybot", "size": 100000})
-            assert r.status_code == 400 and "in waves" in r.json()["error"], r.text
             for size in (5000, "100000", True, 100000.0):
                 r = await alice.post("/table/sessions/api/new", json={"bot": "mybot", "size": size})
                 assert r.status_code == 400 and "size is 10,000 or 100,000 hands" in r.json()["error"], r.text
-            r = await alice.post("/table/sessions/api/new", json={"bot": "mybot", "size": 10000})
+            r = await alice.post("/table/sessions/api/new", json={"bot": "mybot", "size": 100000})
             assert r.status_code == 200, r.text
+            big = await site.wiring.bots.store.get("sessions", r.json()["session"])
+            assert (big["size"], big["price"]) == (100_000, 900)
         token = await site.agent_token(USER_A)
         async with ot.mcp_client(f"{site.base}/mcp", token) as mcp:
-            big = json.loads((await mcp.call_tool("start_session", {"bot": "mybot", "size": 100000})).content[0].text)
-            assert "in waves" in big["error"]
             # Not an integer, as JSON sends it: refused before anything is queued or charged.
             for size in ("10000", 10000.0, True, "100000"):
                 bad = await mcp.call_tool("start_session", {"bot": "mybot", "size": size})
                 assert bad.is_error and "size" in bad.content[0].text, (size, bad)
-            ok = json.loads((await mcp.call_tool("start_session", {"bot": "mybot", "size": 10000})).content[0].text)
-            assert ok["state"] == "queued"
-    assert len(pub.messages) == 3  # the submission's own session too
-    assert len((await site.wiring.bots.store.get("account-sessions", ME))["ids"]) == 3
-    assert (await site.wiring.bots.store.get("credits", ME))["balance"] == 700
+            short = json.loads((await mcp.call_tool("start_session", {"bot": "mybot", "size": 100000})).content[0].text)
+            assert "costs 900 credits and you have 0" in short["error"]
+    assert len(ran.requests) == 2  # the submission's own session, and the browser's
+    assert len((await site.wiring.bots.store.get("account-sessions", ME))["ids"]) == 2
+    assert (await site.wiring.bots.store.get("credits", ME))["balance"] == 0

@@ -60,8 +60,8 @@ class World:
         self.planned = []
         planner = GoPlanner(sessionplan)
         runner = session_run.Runner(self.store, MemoryBlobs(), FakeWaves(), clock=clock)
-        self.queue = SessionQueue(self.store, lambda req: self.planned.append(req) or planner(req), None, clock=clock,
-                                  secret=lambda: "5" * 64, runner=runner)
+        self.queue = SessionQueue(self.store, lambda req: self.planned.append(req) or planner(req), runner, clock=clock,
+                                  secret=lambda: "5" * 64)
         self.starter = SessionStarter(self.queue, self.bots, "tmg-bots", load_pool(fish_file, "tmg-bots"), random.Random(seed))
 
     def submit(self, account, name="mybot", wasm=WASM, **body):
@@ -268,8 +268,8 @@ def test_a_repeated_start_is_the_same_session(sessionplan, fish_file, tmp_path):
 
 
 def test_the_queue_refuses_coaches_where_they_can_not_sit(sessionplan, fish_file, tmp_path):
-    """Coaches' versions only in a Lightweight session run in waves, and
-    never the owner's own."""
+    """Coaches' versions only in a Lightweight session, and never the
+    owner's own."""
     w = World(sessionplan, fish_file, tmp_path)
     _league(w, 2)
     w.submit(ME)
@@ -282,9 +282,6 @@ def test_the_queue_refuses_coaches_where_they_can_not_sit(sessionplan, fish_file
                           (dataclasses.replace(seat, division="heavy"), [], "division")):
         with pytest.raises(QueueError, match=why):
             asyncio.run(w.queue.add(ME, ch, [*pool, *w.starter.pool]))
-    w.queue.runner = None
-    with pytest.raises(QueueError, match="in waves"):
-        w.start()
 
 
 # ---- the data a task holds ---------------------------------------------------

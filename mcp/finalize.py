@@ -217,7 +217,7 @@ def main() -> None:
     if bots.sessions is None and env.get("OBGL_BOT_STORE", "").startswith("gcs:"):
         # A bucket is a deployed league's (a local store is a test's): there, a version is never filed free.
         raise SystemExit("the finalize job queues each version's session: set the sessions' env as the "
-                         "server's (OBGL_SESSION_RUN_BUCKET and OBGL_SESSION_WAVES, or OBGL_SESSION_PLANS_TOPIC)")
+                         "server's (OBGL_SESSION_RUN_BUCKET and OBGL_SESSION_WAVES)")
     stop = float(env["OBGL_FINALIZE_STOP_AFTER"]) if env.get("OBGL_FINALIZE_STOP_AFTER") else None
     anyio.run(Finalizer(bots).drain, stop)
 

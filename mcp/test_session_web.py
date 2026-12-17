@@ -866,7 +866,7 @@ def queued_site(request, sessionplan, serve_asgi, free_port, monkeypatch):
     defending version and house bots."""
     import dataclasses
     import session_blobs
-    from test_session_queue import MINE, POOL, open_queue
+    from test_session_queue import MINE, POOL, queue
     store = MemoryStore()
     asyncio.run(store.put("credits", f"github:{USER_A['id']}", {"balance": 1000, "day": "2026-12-08"}))
     mine, pool = MINE, POOL
@@ -874,7 +874,7 @@ def queued_site(request, sessionplan, serve_asgi, free_port, monkeypatch):
         mine = dataclasses.replace(MINE, division="league")
         house = [dataclasses.replace(POOL[1], name=n) for n in ("Orca", "Perch", "Pike", "Trout", "Carp")]
         pool = [dataclasses.replace(POOL[0], account=f"github:{USER_B['id']}", version=1), *house]
-    ix = asyncio.run(open_queue(sessionplan, store).add(f"github:{USER_A['id']}", mine, pool, session_id="s-q"))
+    ix = asyncio.run(queue(sessionplan, store).add(f"github:{USER_A['id']}", mine, pool, session_id="s-q"))
     assert ix["plan"]["table"] is None and ix["state"] == "queued"  # the case: as staging files it
     monkeypatch.delenv("OBGL_SESSIONS_DIR", raising=False)
     monkeypatch.setenv("OBGL_SESSION_HANDS_BUCKET", "hands")

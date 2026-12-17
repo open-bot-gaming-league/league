@@ -3,7 +3,7 @@
 The coach names a bot of theirs (and a version, else the newest). The
 server makes it the session's challenger, against defenders drawn from the
 house pool, and queues the session (session_queue.SessionQueue.add), which
-starts the session job. The browser and the coach's agent start one the
+starts its first wave. The browser and the coach's agent start one the
 same way:
 
     POST /table/sessions/api/new   {"bot": name, "version": n (optional), "request": key (optional),
@@ -36,17 +36,16 @@ the image ($OBGL_SESSION_POOL):
 
 module and data are paths relative to the file's folder (a wasm module,
 a data folder). The server hashes them when it starts. The deploy stages
-each file in the bots' bucket at house/<sha256>, where the job fetches it:
+each file in the bots' bucket at house/<sha256>, where a wave fetches it:
 `python mcp/session_start.py pool` lists each one as "<file> gs://<bucket>/house/<sha256>".
 peak_bytes is the most wasm memory each bot has been seen to use. A
-defender's memory is reserved from it, and the job's memory then decides
-how many tables a session plays (session.Tables). A bot without one
-reserves all its seat holds beside its data (a seat holds a bot's memory
-and its data together, 1 GiB), so a pool with no peaks seats one table in
-an 8 GiB job and none in a smaller one.
+defender's memory is reserved from it at each table, and the scheduler
+fits tables to the wave machines with it (session_run.py). A bot without
+one reserves all its seat holds beside its data (a seat holds a bot's
+memory and its data together, 1 GiB).
 
-The env (session_starter_from_env): OBGL_SESSION_PLANS_TOPIC or
-OBGL_SESSION_RUN_BUCKET turns it on (session_queue.queue_from_env), and then the bots must be in a bucket
+The env (session_starter_from_env): OBGL_SESSION_RUN_BUCKET turns it on
+(session_queue.queue_from_env), and then the bots must be in a bucket
 (OBGL_BOT_STORE=gcs:<bucket>) and OBGL_SESSION_POOL must name the pool.
 """
 
@@ -152,9 +151,8 @@ class SessionStarter:
         house fish (a Beginner version), or drawn from the Lightweight pool
         with fish filling the chairs it leaves (a Practice or League one:
         defenders).
-        Raises QueueError for one it refuses (no such bot, a heads-up bot, a
-        Practice or League one where sessions are not run in waves, anything
-        SessionQueue.add refuses), with a sentence the coach can act on."""
+        Raises QueueError for one it refuses (no such bot, a heads-up bot,
+        anything SessionQueue.add refuses), with a sentence the coach can act on."""
         if not isinstance(bot, str) or not bot or (version is not None and (not isinstance(version, int) or isinstance(version, bool))):
             raise QueueError("name one of your bots (bot), and a version number if not its newest")
         if request is not None and not (isinstance(request, str) and REQUEST.fullmatch(request)):
@@ -188,17 +186,13 @@ class SessionStarter:
         Raises QueueError for one it refuses."""
         label = f"{entry['name']} v{entry['version']}"
         division = division_pool.division_of(entry)
-        if division_pool.pool_of(division) == division_pool.LIGHTWEIGHT and self.queue.runner is None:
-            # A Lightweight session seats coaches' versions, which only a session run in waves can (SessionQueue.add).
-            raise QueueError(f"{label} is a {division.capitalize()} version, and this league server runs only Beginner sessions "
-                             "(Practice and League sessions are run in waves, which it does not run): submit it again as beginner to play here")
         module = entry["wasm"]["sha256"]
         # The artifact the league compiled of the module when it checked it
-        # (bots.Bots._native), if there is one: the job loads the bot from it.
+        # (bots.Bots._native), if there is one: a wave loads the bot from it.
         native = native_key(account, module)
         try:
             made = await anyio.to_thread.run_sync(lambda: self.bots.files.size(native)) is not None
-        except Exception:  # only a faster start is lost: the job compiles it
+        except Exception:  # only a faster start is lost: the wave compiles it
             log.warning("%s: whether its native artifact is there could not be read; queued without it", label, exc_info=True)
             made = False
         challenger = dataclasses.replace(self._seat(account, entry, label), division=division,

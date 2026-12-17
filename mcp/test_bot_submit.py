@@ -267,7 +267,7 @@ async def test_the_sdk_submit_plays_a_session_and_plays_a_stored_version_again(b
     from conftest import Wiring
     from session_queue import GoPlanner, SessionQueue
     from session_start import SessionStarter, load_pool
-    from test_session_queue import Published
+    from test_session_queue import Ran
     import session_blobs
 
     monkeypatch.setenv("OBGL_SESSION_HANDS_BUCKET", "hands")  # sessions are watched there (as start_site)
@@ -277,11 +277,11 @@ async def test_the_sdk_submit_plays_a_session_and_plays_a_stored_version_again(b
     built = subprocess.run(["go", "build", "-buildmode=c-shared", "-tags", "obgl_ring", "-o", str(ring), "./sdk/example"], cwd=ENGINE,
                            env={**os.environ, "GOOS": "wasip1", "GOARCH": "wasm"}, capture_output=True, text=True, timeout=600)
     assert built.returncode == 0, built.stderr
-    pub = Published()
+    ran = Ran()
 
     def wiring(base, store):
         bots = Bots(store, LocalFiles(str(tmp_path / "store"), base), GoBotCheck(tools["botcheck"]), Limits(per_hour=0))
-        queue = SessionQueue(store, GoPlanner(sessionplan), pub, memory=8 << 30)
+        queue = SessionQueue(store, GoPlanner(sessionplan), ran.runner(store))
         return Wiring(bots, session_starter=SessionStarter(queue, bots, "tmg-bots", load_pool(pool_file(), "tmg-bots")))
 
     with bot_site(wiring) as league:
@@ -302,5 +302,5 @@ async def test_the_sdk_submit_plays_a_session_and_plays_a_stored_version_again(b
                           (("-size", "5000"), "size 5000: 10000 or 100000 hands")):
             done = await anyio.to_thread.run_sync(lambda: bot("submit", "-name", "ringbot", *args))
             assert done.returncode == 1 and why in done.stderr, (args, done.stderr)
-        assert len(pub.messages) == 2
+        assert len(ran.requests) == 2
         assert (await league.store.get("credits", f"github:{USER_A['id']}"))["balance"] == 800

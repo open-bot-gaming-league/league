@@ -44,6 +44,6 @@ def test_version_says_whether_sessions_are_queued_here():
     from session_queue import SessionQueue
     from session_start import SessionStarter
 
-    starter = SessionStarter(SessionQueue(MemoryStore(), planner=lambda r: b"", publisher=None), bots=None, bucket="b", pool=[])
+    starter = SessionStarter(SessionQueue(MemoryStore(), planner=lambda r: b"", runner=None), bots=None, bucket="b", pool=[])
     app = server_module.build_server(session_starter=starter).streamable_http_app()
     assert TestClient(app).get("/version").json()["session_queue"] is True

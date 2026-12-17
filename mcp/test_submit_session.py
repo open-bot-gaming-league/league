@@ -21,11 +21,11 @@ from bots import FIT_UNCHECKED, NOT_SIX_SEAT, BotRefused, GoBotCheck, Refused
 from conftest import USER_A
 from finalize import MAX_STARTS, Finalizer
 from oauth.store import MemoryStore
-from session_queue import QueueError
+from session_queue import NoTableFits, QueueError
 from test_bots import WASM, by_sha, upload_all
 from test_bots import manifest as _manifest
 from test_session_start import submit  # a Beginner version: these leagues run no scheduler
-from test_session_queue import Published, sessionplan  # noqa: F401  (the fixture)
+from test_session_queue import Ran, sessionplan  # noqa: F401  (the fixture)
 from test_session_start import DATA, ME, _bots, _starter, pool_file, start_site  # noqa: F401  (fixtures)
 
 ME_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -48,18 +48,19 @@ class Recording(MemoryStore):
 
 
 def manifest(*args, **kw):
-    """test_bots.manifest, a Beginner version: a Practice or League one is
-    refused where sessions are not run in waves (test_session_start)."""
+    """test_bots.manifest, a Beginner version: a Practice or League one
+    draws from the Lightweight pool (test_division_pool)."""
     return _manifest(*args, **kw) | {"division": "beginner"}
 
 
-def _league(sessionplan, pool_file, tmp_path, said=2, store=None):
-    """Bots that check every module as `said` says (2: six seats), with sessions drawn by sessionplan."""
+def _league(sessionplan, pool_file, tmp_path, said=2, store=None, **runner):
+    """Bots that check every module as `said` says (2: six seats), with
+    sessions drawn by sessionplan (runner: the waves' Runner's options)."""
     store = store if store is not None else Recording()
-    pub = Published()
+    ran = Ran()
     bots = _bots(store, tmp_path, said)
-    bots.sessions = _starter(sessionplan, store, bots, pool_file(), pub)
-    return store, bots, pub
+    bots.sessions = _starter(sessionplan, store, bots, pool_file(), ran, **runner)
+    return store, bots, ran
 
 
 async def _balance(store):
@@ -80,7 +81,7 @@ async def test_a_program_s_submission_is_not_a_log_in(sessionplan, pool_file, tm
     """The daily reward is for a person on the site (credits.Credits.visit):
     a program token's submission, a day after the last reward, is charged
     and given nothing."""
-    store, bots, pub = _league(sessionplan, pool_file, tmp_path)
+    store, bots, ran = _league(sessionplan, pool_file, tmp_path)
     await store.put(credits.KIND, ME, {"balance": 500, "day": "2026-01-01"})
     await submit(bots, ME, data=DATA)
     assert (await store.get(credits.KIND, ME))["balance"] == 400 and await store.get(credits.REWARD_KIND, ME) is None
@@ -88,14 +89,14 @@ async def test_a_program_s_submission_is_not_a_log_in(sessionplan, pool_file, tm
 
 @pytest.mark.asyncio
 async def test_a_six_seat_version_and_its_paid_session_are_filed_in_one_transaction(sessionplan, pool_file, tmp_path):
-    store, bots, pub = _league(sessionplan, pool_file, tmp_path)
+    store, bots, ran = _league(sessionplan, pool_file, tmp_path)
     done = await submit(bots, ME, data=DATA)
     sid = done["session_id"]
     assert sid == bots.sessions.submitted(ME, done["id"])
     index = await store.get("sessions", sid)
     assert index["owner"] == ME and index["price"] == 100 and index["plan"]["challenger"]["name"] == "mybot v1"
     assert await _balance(store) == credits.REWARD - 100
-    assert (await store.get("account-sessions", ME))["ids"] == [sid] and len(pub.messages) == 1
+    assert (await store.get("account-sessions", ME))["ids"] == [sid] and len(ran.requests) == 1
     # The version, the session and the charge: one transaction wrote them all, and no other wrote any.
     filed = [w for w in store.wrote if ("account-bots", ME) in w and ("sessions", sid) in w]
     assert len(filed) == 1 and {(credits.KIND, ME), ("session-secrets", sid), ("bot-submissions", done["id"])} <= filed[0]
@@ -103,12 +104,12 @@ async def test_a_six_seat_version_and_its_paid_session_are_filed_in_one_transact
     assert sum(("sessions", sid) in w for w in store.wrote) == 1
     # Checked again (a second runner, a redelivery): nothing more filed or charged.
     await bots.check(done["id"])
-    assert await _balance(store) == credits.REWARD - 100 and len(pub.messages) == 1
+    assert await _balance(store) == credits.REWARD - 100 and len(ran.requests) == 1
 
 
 @pytest.mark.asyncio
 async def test_a_balance_short_of_the_price_is_refused_before_anything_is_filed(sessionplan, pool_file, tmp_path):
-    store, bots, pub = _league(sessionplan, pool_file, tmp_path)
+    store, bots, ran = _league(sessionplan, pool_file, tmp_path)
     await store.put(credits.KIND, ME, {"balance": 50, "day": credits.day(time.time())})
     sub = await bots.create(ME, manifest(data=DATA))
     upload_all(bots, sub, by_sha(WASM, *DATA.values()))
@@ -123,19 +124,19 @@ async def test_a_balance_short_of_the_price_is_refused_before_anything_is_filed(
     with pytest.raises(Refused) as e:
         await bots.finalize(ME, big["id"])
     assert e.value.status == 402 and "costs 900 credits" in e.value.problems[0]
-    assert await _balance(store) == 500 and not pub.messages and not await store.get("account-sessions", ME)
+    assert await _balance(store) == 500 and not ran.requests and not await store.get("account-sessions", ME)
 
 
 @pytest.mark.asyncio
 async def test_a_balance_spent_while_it_was_checked_files_neither_version_nor_session(sessionplan, pool_file, tmp_path):
-    store, bots, pub = _league(sessionplan, pool_file, tmp_path)
+    store, bots, ran = _league(sessionplan, pool_file, tmp_path)
     sub = await _asked(bots)
     await store.put(credits.KIND, ME, {"balance": 30, "day": credits.day(time.time())})  # spent meanwhile
     await Finalizer(bots).drain()
     done = await bots.status(ME, sub)
     assert done["state"] == "rejected" and "costs 100 credits and you have 30" in done["problems"][0]
     assert (await bots.list(ME))["bots"] == [] and await _balance(store) == 30
-    assert await store.get("sessions", bots.sessions.submitted(ME, sub)) is None and not pub.messages
+    assert await store.get("sessions", bots.sessions.submitted(ME, sub)) is None and not ran.requests
     assert (await store.get("account-bots", ME)).get("checking") is None  # free to submit again
 
 
@@ -144,27 +145,26 @@ async def test_a_session_that_cannot_be_filed_leaves_the_version_unfiled_and_unc
     """The session's part of the transaction refuses (here: its id taken):
     the transaction files nothing at all, the version included, and the
     submission waits for the next start."""
-    store, bots, pub = _league(sessionplan, pool_file, tmp_path)
+    store, bots, ran = _league(sessionplan, pool_file, tmp_path)
     sub = await _asked(bots)
     await store.put("sessions", bots.sessions.submitted(ME, sub), {"owner": "github:someone", "state": "queued", "plan": {}})
     with pytest.raises(QueueError, match="already queued"):
         await bots.check(sub)  # as a runner's start does: the start fails, and the next checks it again
     assert (await bots.list(ME))["bots"] == [] and await store.get(credits.KIND, ME) is None
     assert (await bots.status(ME, sub))["state"] == "checking" and await bots.queue.submissions() == [sub]
-    assert not pub.messages
+    assert not ran.requests
 
 
 @pytest.mark.asyncio
 async def test_a_session_no_table_can_hold_rejects_the_submission(sessionplan, pool_file, tmp_path):
-    """A session refused when it is drawn (here: 100,000 hands, which only
-    sessions run in waves play): the submission is rejected with why, and
-    nothing is filed or charged."""
-    store, bots, pub = _league(sessionplan, pool_file, tmp_path)
-    sub = await _asked(bots, size=100000)
+    """A session refused when it is drawn (here: a budget no table fits):
+    the submission is rejected with why, and nothing is filed or charged."""
+    store, bots, ran = _league(sessionplan, pool_file, tmp_path, budget=1e-6)
+    sub = await _asked(bots)
     await Finalizer(bots).drain()
     done = await bots.status(ME, sub)
-    assert done["state"] == "rejected" and done["problems"][0].startswith("its session: only sessions run in waves")
-    assert (await bots.list(ME))["bots"] == [] and await store.get(credits.KIND, ME) is None and not pub.messages
+    assert done["state"] == "rejected" and done["problems"][0] == "its session: " + NoTableFits().args[0]
+    assert (await bots.list(ME))["bots"] == [] and await store.get(credits.KIND, ME) is None and not ran.requests
 
 
 @pytest.mark.asyncio
@@ -172,13 +172,13 @@ async def test_a_session_no_table_can_hold_rejects_the_submission(sessionplan, p
 async def test_a_bot_that_is_not_six_seat_is_rejected_and_costs_nothing(sessionplan, pool_file, tmp_path, said):
     """A heads-up bot (abi 1), or one whose check does not say: no session
     could seat it, so where every version plays one it is rejected, nothing filed or charged."""
-    store, bots, pub = _league(sessionplan, pool_file, tmp_path, said=said)
+    store, bots, ran = _league(sessionplan, pool_file, tmp_path, said=said)
     sub = await _asked(bots)
     await Finalizer(bots).drain()
     done = await bots.status(ME, sub)
     assert done["state"] == "rejected" and done["problems"] == [NOT_SIX_SEAT]
     assert "six-seat bots only" in NOT_SIX_SEAT and "obgl_ring" in NOT_SIX_SEAT
-    assert (await bots.list(ME))["bots"] == [] and await store.get(credits.KIND, ME) is None and not pub.messages
+    assert (await bots.list(ME))["bots"] == [] and await store.get(credits.KIND, ME) is None and not ran.requests
 
 
 @pytest.mark.asyncio
@@ -197,8 +197,8 @@ async def test_the_size_is_a_json_integer_and_a_new_size_is_a_new_submission(ses
 async def test_a_program_plays_a_stored_version_again(start_site):
     """POST /table/api/bots/sessions with the program token: what submit
     does with no upload, charged as any session; a request key answers once."""
-    pub = Published()
-    with start_site(pub) as site:
+    ran = Ran()
+    with start_site(ran) as site:
         await submit(site.wiring.bots, ME, data=DATA)
         async with site.browser(USER_A) as browser:
             token = (await browser.post("/table/api/token", json={"label": "test"})).json()["token"]
@@ -212,12 +212,12 @@ async def test_a_program_plays_a_stored_version_again(start_site):
             r = await http.post("/table/api/bots/sessions", headers=auth, json={"bot": "nobot"})
             assert r.status_code == 400 and "no bot" in r.json()["error"]
             r = await http.post("/table/api/bots/sessions", headers=auth, json={"bot": "mybot", "size": 100000})
-            assert r.status_code == 400 and "in waves" in r.json()["error"]  # the size reaches the queue
+            assert r.status_code == 402 and "costs 900 credits" in r.json()["error"]  # the size reaches the queue
             await site.wiring.bots.store.put(credits.KIND, ME, {"balance": 10, "day": credits.day(time.time())})
             r = await http.post("/table/api/bots/sessions", headers=auth, json={"bot": "mybot"})
             assert r.status_code == 402 and "costs 100 credits" in r.json()["error"]
             assert (await http.post("/table/api/bots/sessions", json={"bot": "mybot"})).status_code == 401
-    assert len(pub.messages) == 2  # the submission's own session, and the program's
+    assert len(ran.requests) == 2  # the submission's own session, and the program's
 
 
 def test_the_finalize_job_refuses_a_bucket_without_sessions(tmp_path):
@@ -237,7 +237,7 @@ async def test_a_version_filed_while_its_session_was_drawn_files_neither(session
     would have; if another is filed before the transaction, the drawn
     session would name the wrong version: nothing is filed, the start
     fails, and the next start draws it again."""
-    store, bots, pub = _league(sessionplan, pool_file, tmp_path)
+    store, bots, ran = _league(sessionplan, pool_file, tmp_path)
     sub = await _asked(bots)
     draw = bots.sessions.prepare
 
@@ -249,7 +249,7 @@ async def test_a_version_filed_while_its_session_was_drawn_files_neither(session
     bots.sessions.prepare = meanwhile
     with pytest.raises(RuntimeError, match="versions changed while its session was drawn"):
         await bots.check(sub)
-    assert await store.get(credits.KIND, ME) is None and not pub.messages
+    assert await store.get(credits.KIND, ME) is None and not ran.requests
     assert await store.get("sessions", bots.sessions.submitted(ME, sub)) is None
     assert (await bots.status(ME, sub))["state"] == "checking"
 
@@ -276,13 +276,13 @@ async def test_the_fit_check_failing_once_is_tried_again_and_the_version_filed(s
     bot, measured or not (here no measurement is wired). A checker that
     fails once: the start counts, and the next files the version and its
     session, charged once."""
-    store, bots, pub = _league(sessionplan, pool_file, tmp_path)
+    store, bots, ran = _league(sessionplan, pool_file, tmp_path)
     bots.fits = Fits(failures=1)
     sid = await _asked(bots)
     await Finalizer(bots, retry_after=0).drain()  # retries at once (spacing: test_finalize)
     done = await bots.status(ME, sid)
     assert done["state"] == "finalized" and bots.fits.asked == 2
-    assert await _balance(store) == credits.REWARD - 100 and len(pub.messages) == 1
+    assert await _balance(store) == credits.REWARD - 100 and len(ran.requests) == 1
 
 
 @pytest.mark.asyncio
@@ -290,7 +290,7 @@ async def test_a_fit_check_that_keeps_failing_rejects_the_submission_after_max_s
     """A checker that fails every time: tried MAX_STARTS times, then the
     submission is rejected saying the league could not check it (not that
     it does not fit): no version, no session, nothing charged."""
-    store, bots, pub = _league(sessionplan, pool_file, tmp_path)
+    store, bots, ran = _league(sessionplan, pool_file, tmp_path)
     bots.fits = Fits(failures=MAX_STARTS + 5)
     sid = await _asked(bots)
     before = await _balance(store)
@@ -298,19 +298,19 @@ async def test_a_fit_check_that_keeps_failing_rejects_the_submission_after_max_s
     done = await bots.status(ME, sid)
     assert done["state"] == "rejected" and done["problems"] == [FIT_UNCHECKED] and bots.fits.asked == MAX_STARTS
     assert (await bots.list(ME))["bots"] == [] and await store.get("account-sessions", ME) is None
-    assert await _balance(store) == before and pub.messages == [] and await bots.queue.submissions() == []
+    assert await _balance(store) == before and ran.requests == [] and await bots.queue.submissions() == []
 
 
 @pytest.mark.asyncio
 async def test_a_module_that_does_not_fit_beside_its_data_is_rejected_at_once(sessionplan, pool_file, tmp_path):
-    store, bots, pub = _league(sessionplan, pool_file, tmp_path)
+    store, bots, ran = _league(sessionplan, pool_file, tmp_path)
     bots.fits = Fits(refuse="its module starts with 4 MiB of memory, and its 1021 MiB of data leave it 3 MiB")
     sid = await _asked(bots)
     before = await _balance(store)
     await Finalizer(bots, retry_after=0).drain()  # retries at once (spacing: test_finalize)
     done = await bots.status(ME, sid)
     assert done["state"] == "rejected" and done["problems"] == [bots.fits.refuse] and bots.fits.asked == 1
-    assert await _balance(store) == before and pub.messages == []
+    assert await _balance(store) == before and ran.requests == []
 
 
 def _botcheck(tmp_path, *outcomes):
@@ -331,7 +331,7 @@ async def test_botcheck_failing_on_the_fit_question_is_retried_not_taken_for_a_r
     """botcheck exiting 1 (as its ABI preflight's deadline does in the
     ordinary check), or 2: not the fit mode's refusal (3), so the start
     counts and the next files the version."""
-    store, bots, pub = _league(sessionplan, pool_file, tmp_path)
+    store, bots, ran = _league(sessionplan, pool_file, tmp_path)
     check, runs = _botcheck(tmp_path, (1, "wasm trap: past the deadline"), (2, "botcheck failed"), (0, ""))
     bots.fits = check.fits
     sid = await _asked(bots)
@@ -342,7 +342,7 @@ async def test_botcheck_failing_on_the_fit_question_is_retried_not_taken_for_a_r
 
 @pytest.mark.asyncio
 async def test_botcheck_saying_the_module_does_not_fit_rejects_it_at_once(sessionplan, pool_file, tmp_path):
-    store, bots, pub = _league(sessionplan, pool_file, tmp_path)
+    store, bots, ran = _league(sessionplan, pool_file, tmp_path)
     check, runs = _botcheck(tmp_path, (3, "its module starts with 4 MiB of memory, and its 1021 MiB of data leave it 3 MiB"))
     bots.fits = check.fits
     sid = await _asked(bots)
@@ -351,4 +351,4 @@ async def test_botcheck_saying_the_module_does_not_fit_rejects_it_at_once(sessio
     done = await bots.status(ME, sid)
     assert done["state"] == "rejected" and runs.read_text().strip() == "1"
     assert done["problems"] == ["its module starts with 4 MiB of memory, and its 1021 MiB of data leave it 3 MiB"]
-    assert await _balance(store) == before and pub.messages == []
+    assert await _balance(store) == before and ran.requests == []

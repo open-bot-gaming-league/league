@@ -907,9 +907,9 @@ def main() -> None:
         bots = bots_from_env(os.environ, oauth.store, oauth.public_url) if oauth else None
         if os.environ.get("OBGL_FINALIZE_JOB") and bots is None:
             raise ValueError("OBGL_FINALIZE_JOB needs sign-in (OBGL_PUBLIC_URL) and bot submissions (OBGL_BOT_STORE)")
-        # Sessions (session_queue.py): queued here and played by the session
-        # job or in waves, when OBGL_SESSION_PLANS_TOPIC or OBGL_SESSION_RUN_BUCKET
-        # is set (session_queue.queue_from_env); a half-set env stops here.
+        # Sessions (session_queue.py): queued here and played in waves, when
+        # OBGL_SESSION_RUN_BUCKET is set (session_queue.queue_from_env); a
+        # half-set env stops here.
         session_starter = session_starter_from_env(os.environ, queue_from_env(os.environ, oauth.store if oauth else None),
                                                    bots)
         server = build_server(oauth, bots, session_starter=session_starter)
