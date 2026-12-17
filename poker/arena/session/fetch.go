@@ -59,6 +59,10 @@ type Fetcher struct {
 	// Image is the image's directory of house artifacts (LoadTrusted), ""
 	// for none: every house module is compiled.
 	Image string
+	// Ready is how many programs no loaded bot holds (LetGo) stay
+	// compiled, ready to seat again: the least recently let go beyond it
+	// are dropped, and compiled again if wanted again.
+	Ready int
 	Now   func() time.Time
 	Log   *slog.Logger
 }
@@ -313,13 +317,28 @@ func (f Fetcher) native(ctx context.Context, w Want) (string, error) {
 	})
 }
 
+// LetGo says m, a bot Fetch loaded, is done with: no bot started from it
+// runs any more. Once nothing else Fetch or Load loaded holds its program,
+// the program is kept ready among the last Ready let go; the least recently let go beyond them are
+// dropped, and compiled again if wanted again. Each loaded bot is let go
+// of once: again does nothing.
+func (f Fetcher) LetGo(m *Module) {
+	if m == nil {
+		return
+	}
+	got := m.program
+	m.program = cached{}
+	for _, k := range compiled.letGo(got, f.Ready) {
+		f.Log.Info("program dropped", "key", k)
+	}
+}
+
 // Release deletes what Fetch keeps in Work of a module and of a data
 // ("" for none): their files and the league's artifact of the module. One
-// wanted again is brought down again. The module's program stays compiled
-// in this process. The caller says when nothing needs the files: a Fetch
-// of either still under way, or a bot loaded from them still running (a
-// bot reads its data as it plays), must not have them deleted from under
-// it.
+// wanted again is brought down again; the module's program is let go of
+// apart (LetGo). The caller says when nothing needs them: a Fetch of
+// either still under way, or a bot loaded from them still running (a bot
+// reads its data as it plays), must not have them deleted from under it.
 func (f Fetcher) Release(module, data string) error {
 	if f.Work == "" {
 		return nil

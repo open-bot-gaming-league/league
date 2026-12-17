@@ -5,9 +5,11 @@ import (
 	"context"
 	"io/fs"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -411,5 +413,56 @@ func TestProgramCacheCompilesModulesInParallel(t *testing.T) {
 	defer mu.Unlock()
 	if n["a"] != 1 || n["b"] != 1 {
 		t.Fatalf("compiles %v, want each module once", n)
+	}
+}
+
+// A program let go of is kept ready among the last ones let go: past
+// that, the least recently let go is dropped and compiled again if asked
+// for again. One is let go of only when every ask that got it has let go;
+// one asked for again is held until let go again. One still held (as the
+// house's always are) is never dropped.
+func TestProgramsLetGoAreKeptReady(t *testing.T) {
+	loads := map[string]int{}
+	c := newProgramCache(func(w, _ []byte) (*arena.Program, error, error) {
+		loads[string(w)]++
+		return &arena.Program{}, nil, nil
+	})
+	get := func(k string) cached {
+		t.Helper()
+		p, err := c.get("bot", k, []byte(k), nil, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	letGo := func(keep int, want []string, gots ...cached) {
+		t.Helper()
+		var dropped []string
+		for _, g := range gots {
+			dropped = append(dropped, c.letGo(g, keep)...)
+		}
+		if !slices.Equal(dropped, want) {
+			t.Fatalf("keeping %d: dropped %v, want %v", keep, dropped, want)
+		}
+	}
+	house := get("house") // never let go
+	seated := get("seated")
+	v1, v2, v3 := get("v1"), get("v2"), get("v3")
+	v3b := get("v3")                    // a second seat of v3
+	letGo(2, nil, v1, v2, v3, cached{}) // v3 is still held
+	letGo(2, []string{"v1"}, v3b)       // v3's last seat: v1, v2, v3 kept ready, two kept
+	v2b := get("v2")                    // seated again
+	v4 := get("v4")
+	letGo(1, []string{"v3"}, v4) // v2, held again, is not one of those kept ready
+	letGo(2, nil, v2b)
+	letGo(0, []string{"v4", "v2"}, cached{})
+	if get("house").prog != house.prog || get("seated").prog != seated.prog {
+		t.Fatal("a program still held was compiled again")
+	}
+	get("v1")
+	get("v3")
+	want := map[string]int{"house": 1, "seated": 1, "v1": 2, "v2": 1, "v3": 2, "v4": 1}
+	if !maps.Equal(loads, want) {
+		t.Fatalf("compiled %v, want %v", loads, want)
 	}
 }

@@ -255,17 +255,19 @@ def _ring_service(tmp_path, env):
 def test_the_ring_service_runs_the_ring_table_alone_on_its_port(tmp_path):
     """OBGL_SERVICE=ring execs the ring table, and nothing else, on $PORT,
     keeping snapshots, with the default pool precompiled; OBGL_RING_MEMORY
-    and OBGL_RING_PEAKS give its memory cap and the pool's peaks."""
+    and OBGL_RING_PEAKS give its memory cap and the pool's peaks, and
+    OBGL_RING_READY the compiled versions it keeps ready."""
     args = _ring_service(tmp_path, {"PORT": "9123"})
     assert args[:8] == ["-addr", ":9123", "-snapshots", "-tables", "2", "-native", "./arena/ring/native", "-bot"]
-    assert "-memory" not in args and "-peak" not in args and "-local-files" not in args
+    assert "-memory" not in args and "-peak" not in args and "-local-files" not in args and "-ready" not in args
     bots = [args[i + 1] for i, a in enumerate(args) if a == "-bot"]
     assert len(bots) == 6 and bots[0].startswith("Bass=")
     (tmp_path / "b").mkdir()
     args = _ring_service(tmp_path / "b", {"OBGL_RING_TABLES": "5", "OBGL_RING_MEMORY": "3221225472",
-                                          "OBGL_RING_PEAKS": "Bass=1000 Perch=2000", "OBGL_RING_BOTS": "Bass=./b.wasm"})
+                                          "OBGL_RING_PEAKS": "Bass=1000 Perch=2000", "OBGL_RING_BOTS": "Bass=./b.wasm",
+                                          "OBGL_RING_READY": "8"})
     assert args == ["-addr", ":8080", "-snapshots", "-tables", "5", "-native", "./arena/ring/native", "-bot", "Bass=./b.wasm",
-                    "-memory", "3221225472", "-peak", "Bass=1000", "-peak", "Perch=2000"]
+                    "-ready", "8", "-memory", "3221225472", "-peak", "Bass=1000", "-peak", "Perch=2000"]
 
 
 def test_the_site_starts_no_ring_table_of_its_own(tmp_path):

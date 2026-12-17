@@ -190,6 +190,88 @@ func TestReleaseDeletesTheFiles(t *testing.T) {
 	}
 }
 
+// LetGo lets go of the program a loaded bot holds, by how it was loaded:
+// a module's compiled program and the one from its artifact are held
+// apart. One that no bot holds is kept ready (Ready); with none kept
+// ready it is dropped at once, while the other, still held, is not. A
+// house bot of the same module (Load) holds its program for good.
+func TestLetGoHoldsEachProgramApart(t *testing.T) {
+	wasm, err := Build("../guests/tgen")
+	if err != nil {
+		t.Fatal(err)
+	}
+	native, err := arena.Precompile(wasm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := &mapSource{at: map[string][]byte{"m": wasm, "n": native}, got: map[string]int{}}
+	loads := map[bool]int{} // by whether from the artifact
+	old := compiled
+	compiled = newProgramCache(func(w, native []byte) (*arena.Program, error, error) {
+		loads[native != nil]++
+		return arena.LoadNative(w, native)
+	})
+	defer func() { compiled = old }()
+	mod := ModuleSHA(wasm)
+	f := fetcherFor(t, src)
+	raw := Want{Entrant: Entrant{Name: "Compiled", Module: mod}, From: Where{Module: "m"}}
+	art := Want{Entrant: Entrant{Name: "From its artifact", Module: mod}, From: Where{Module: "m", Native: "n"}}
+	fetch := func(w Want) *Module {
+		t.Helper()
+		got := f.Fetch(context.Background(), []Want{w})
+		if got[0].Err != nil {
+			t.Fatalf("%s: %v", w.Name, got[0].Err)
+		}
+		return got[0].Module
+	}
+	check := func(when string, compiledN, fromArtifact int) {
+		t.Helper()
+		if loads[false] != compiledN || loads[true] != fromArtifact {
+			t.Fatalf("%s: programs made %d compiled, %d from the artifact; want %d, %d", when, loads[false], loads[true], compiledN, fromArtifact)
+		}
+	}
+	// One of each seated; the one from the artifact stands up while the
+	// compiled one sits on: with none kept ready, its program goes, and
+	// the compiled one stays while any seat holds it.
+	f.Ready = 0
+	s1, a1 := fetch(raw), fetch(art)
+	f.LetGo(a1)
+	a2 := fetch(art)
+	check("the artifact's seat let go beside a compiled one", 1, 2)
+	s2 := fetch(raw)
+	f.LetGo(s1)
+	f.LetGo(s1) // again does nothing: s2 still holds it
+	s3 := fetch(raw)
+	check("one compiled seat of two let go", 1, 2)
+	f.LetGo(s2)
+	f.LetGo(s3)
+	f.LetGo(a2)
+	f.LetGo(fetch(raw))
+	check("every seat let go", 2, 2)
+	// Kept ready: let go of and seated again, nothing is compiled again.
+	f.Ready = 2
+	s4, a4 := fetch(raw), fetch(art)
+	f.LetGo(s4)
+	f.LetGo(a4)
+	s5, a5 := fetch(raw), fetch(art)
+	check("kept ready", 3, 3)
+	f.LetGo(s5)
+	f.LetGo(a5)
+	// A house bot of the same module holds its program for good.
+	path := filepath.Join(t.TempDir(), "house.wasm")
+	if err := os.WriteFile(path, wasm, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load("House", path, ""); err != nil {
+		t.Fatal(err)
+	}
+	f.Ready = 0
+	for range 2 {
+		f.LetGo(fetch(raw))
+	}
+	check("a version of a house bot's module let go", 3, 3)
+}
+
 // other63 is sha with its last digit changed: always another sha.
 func other63(sha string) string {
 	if sha[63] == '0' {

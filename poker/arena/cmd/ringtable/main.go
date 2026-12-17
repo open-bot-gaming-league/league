@@ -82,8 +82,12 @@ func main() {
 	var peaks botFlags
 	flag.Var(&peaks, "peak", "with -memory, a pool bot's peak memory, Name=bytes (repeat it): its seats are limited to half again as much (a bot with none, to a seat's whole limit), and each table holds the largest of these spare, for a bot that replaces one that stopped")
 	localFiles := flag.Bool("local-files", false, "with -snapshots, a version's files may come over http from this machine too: the local stack's web, which serves them itself; never in a service (K_SERVICE set)")
+	ready := flag.Int("ready", defaultReady, "how many coaches' versions' compiled modules are kept once no seat holds them, ready to seat again: the least recently let go beyond it are dropped, and compiled again if seated again")
 	work := flag.String("work", "", "the folder in which this process makes its own folder for the coaches' versions' files, kept while a seat holds them (default: the system's temporary one)")
 	flag.Parse()
+	if *ready < 0 {
+		log.Fatalf("ringtable: -ready %d: how many to keep ready is 0 or more", *ready)
+	}
 	if *memory > 0 && !*snapshots {
 		log.Fatal("ringtable: -memory refuses tables busy, for a caller that keeps them and opens them elsewhere: it needs -snapshots")
 	}
@@ -119,6 +123,7 @@ func main() {
 	}
 	s := newServer(pool, *hands, *maxTables, *idle)
 	s.snapshots = *snapshots
+	s.versions.Ready = *ready
 	if *localFiles {
 		src := newURLSource(maxFile)
 		src.local = true

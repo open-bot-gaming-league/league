@@ -180,6 +180,7 @@ func (s *server) load(tb *table, ps []*player, vs []version) {
 		tb.mu.Lock()
 		defer tb.mu.Unlock()
 		for i, p := range ps {
+			p.module = loaded[i].Module // nil if it did not load
 			if p.closed {
 				if c, ok := bots[i].(interface{ Close() error }); ok {
 					c.Close()
@@ -202,9 +203,11 @@ func (s *server) load(tb *table, ps []*player, vs []version) {
 // (session.Fetcher), from a seat's load beginning (hold) until the seat
 // has closed and its load has ended (letGo). The last seat to let go of a
 // module or a data deletes its files: a long-running server keeps on disk
-// only what its tables seat. One seated again is brought down again. A
-// module's program stays compiled: dropping it and compiling it again
-// grew the process each time, where keeping it does not.
+// only what its tables seat. One seated again is brought down again. Each
+// seat lets go of the program it was loaded with too (Fetcher.LetGo): one
+// no seat holds is kept compiled, ready to seat again, among the last ones
+// let go (session.Fetcher.Ready); past those, a long-running server would
+// keep one for every version it ever seated.
 type kept struct {
 	mu      sync.Mutex
 	modules map[string]int
@@ -233,6 +236,8 @@ func (p *player) letGo() {
 		return
 	}
 	p.keeps = nil
+	s.versions.LetGo(p.module)
+	p.module = nil
 	k := &s.kept
 	k.mu.Lock()
 	defer k.mu.Unlock()

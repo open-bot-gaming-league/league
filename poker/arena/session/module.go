@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
@@ -21,6 +22,9 @@ type Module struct {
 	Precompiled bool
 	prog        *arena.Program
 	data        fs.FS
+	// program is the program as got from the cache, held until let go
+	// (Fetcher.LetGo).
+	program cached
 }
 
 // compiled is every module compiled in this process, by its sha: bots
@@ -31,23 +35,35 @@ var compiled = newProgramCache(arena.LoadNative)
 // programCache compiles each module once. Different modules compile at
 // the same time (a table that seats several versions loads them in
 // parallel); a second ask for a module being compiled waits for that
-// compile, and gets what it gave.
+// compile, and gets what it gave. Each ask that got a program holds it
+// until it lets go (letGo); one no ask holds any longer is kept ready,
+// compiled, among the last ones let go. One that is never let go (the
+// house's, and any a process loads to keep) is held for good.
 type programCache struct {
 	mu   sync.Mutex
 	load func(wasm, native []byte) (p *arena.Program, stale, err error)
 	by   map[string]*compiling
+	// ready is the programs no ask holds, kept, the least recently let go
+	// first.
+	ready []*compiling
 }
 
-// compiling is a module's compile: done closes when it has finished.
+// compiling is a module's compile, kept by key: done closes when it has
+// finished. holds counts the asks that got its program and have not let
+// go of it.
 type compiling struct {
-	done chan struct{}
-	got  cached
-	err  error
+	key   string
+	done  chan struct{}
+	got   cached
+	err   error
+	holds int
 }
 
+// cached is a program an ask got, and the compile it holds (letGo).
 type cached struct {
 	prog        *arena.Program
 	precompiled bool
+	held        *compiling
 }
 
 func newProgramCache(load func(wasm, native []byte) (*arena.Program, error, error)) *programCache {
@@ -62,7 +78,8 @@ func newProgramCache(load func(wasm, native []byte) (*arena.Program, error, erro
 // apart by where its artifact came from: one loaded from its wasm alone
 // (Load) never gets a program an artifact made, and one loaded from the
 // image's artifacts never gets one from the league's artifact of a coach's
-// module, nor the other way, whatever loaded the same sha first.
+// module, nor the other way, whatever loaded the same sha first. The
+// program got is held until let go (letGo); one kept ready is held again.
 func (c *programCache) get(name, sha string, wasm, native []byte, from string) (cached, error) {
 	key := sha
 	if native != nil {
@@ -70,11 +87,16 @@ func (c *programCache) get(name, sha string, wasm, native []byte, from string) (
 	}
 	c.mu.Lock()
 	if e, ok := c.by[key]; ok {
+		e.holds++
+		c.ready = slices.DeleteFunc(c.ready, func(r *compiling) bool { return r == e })
 		c.mu.Unlock()
 		<-e.done
-		return e.got, e.err
+		if e.err != nil {
+			return cached{}, e.err // a failed compile is not kept: nothing to hold
+		}
+		return e.got, nil
 	}
-	e := &compiling{done: make(chan struct{})}
+	e := &compiling{key: key, done: make(chan struct{}), holds: 1}
 	c.by[key] = e
 	c.mu.Unlock()
 	defer close(e.done)
@@ -89,8 +111,30 @@ func (c *programCache) get(name, sha string, wasm, native []byte, from string) (
 		e.err = err
 		return cached{}, err
 	}
-	e.got = cached{prog: p, precompiled: native != nil && stale == nil}
+	e.got = cached{prog: p, precompiled: native != nil && stale == nil, held: e}
 	return e.got, nil
+}
+
+// letGo is an ask done with the program it got (got.held): a bot started
+// from it no longer runs. Once no ask holds it, it is kept ready; the
+// least recently let go beyond the last keep are
+// dropped, compiled again if asked for again. It returns the keys
+// dropped.
+func (c *programCache) letGo(got cached, keep int) (dropped []string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if e := got.held; e != nil {
+		if e.holds--; e.holds == 0 && c.by[e.key] == e {
+			c.ready = append(c.ready, e)
+		}
+	}
+	for len(c.ready) > max(keep, 0) {
+		r := c.ready[0]
+		c.ready = c.ready[1:]
+		delete(c.by, r.key)
+		dropped = append(dropped, r.key)
+	}
+	return dropped
 }
 
 // LoadModule reads a bot given as Name=path or Name=path@datadir: path is
@@ -172,7 +216,8 @@ func load(name, path, dataDir, nativeDir string) (*Module, error) {
 
 // build is the module of wasm, with the data files whose sha is data (none:
 // ""), compiled once in this process (or loaded from its artifact in
-// nativeDir, if it has one there).
+// nativeDir, if it has one there). The module holds its program until it
+// is let go of (Fetcher.LetGo): one never let go is held for good.
 func build(name string, wasm []byte, files arena.Files, data, nativeDir string) (*Module, error) {
 	m := &Module{Entrant: Entrant{Name: name, Module: ModuleSHA(wasm), Data: data}}
 	var native []byte
@@ -186,7 +231,7 @@ func build(name string, wasm []byte, files arena.Files, data, nativeDir string) 
 	if err != nil {
 		return nil, fmt.Errorf("session: %s: %w", name, err)
 	}
-	m.prog, m.Precompiled = c.prog, c.precompiled
+	m.prog, m.Precompiled, m.program = c.prog, c.precompiled, c
 	if data != "" {
 		m.data = files
 	}

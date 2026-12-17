@@ -527,10 +527,14 @@ an error. A person or an agent holds none. The
 count leaves out the files and the compiled modules, so the cap is set
 below the instance's memory. A version's files are kept on disk while a
 seat holds it: the last seat to let go of it (it stood up, or its table
-ended) deletes them, and a version seated again comes down again. Its
-compiled module stays for as long as the instance runs, one for each
-version seated there. Neither is set until the service's peaks are
-measured on staging.
+ended) deletes them, and a version seated again comes down again. A
+compiled module (compiled here, or from the league's artifact: two of one
+version can be held) that no seat holds is kept, ready to seat again,
+among the last `OBGL_RING_READY` let go (32 by default); past those, the
+least recently let go is dropped, and compiled again if seated again. A compiled module
+holds about 17 MiB for a 7 MB Go module, so 32 kept ready hold about
+0.55 GiB beside what the seated ones hold. Neither cap above is set until
+the service's peaks are measured on staging.
 
 The service runs with `MALLOC_ARENA_MAX=1`. Compiling a module frees
 most of what the compile used, but with glibc's usual several malloc

@@ -61,8 +61,10 @@ type player struct {
 	mem         *budget
 	loadStarted bool
 	// keeps is the server keeping its version's files for it (hold),
-	// until it lets go of them (letGo).
-	keeps *server
+	// until it lets go of them (letGo); module is its version as loaded,
+	// whose program it holds until then too (nil if it did not load).
+	keeps  *server
+	module *session.Module
 }
 
 // Fault passes on the bot's fault, so that the table stands up a bot that
@@ -139,8 +141,12 @@ func newServer(pool []entrant, hands, maxTables int, idle time.Duration) *server
 		log: lg, tables: map[string]*table{}, mine: map[string]string{}, codes: map[string]string{},
 		restoring: map[string]bool{},
 		// Work is set by main (-work), and by a test.
-		versions: session.Fetcher{Source: newURLSource(maxFile), Now: time.Now, Log: lg}}
+		versions: session.Fetcher{Source: newURLSource(maxFile), Ready: defaultReady, Now: time.Now, Log: lg}}
 }
+
+// defaultReady is how many versions' programs a server keeps compiled once
+// no seat holds them (session.Fetcher.Ready), unless main says (-ready).
+const defaultReady = 32
 
 // newCopy names a new copy of a table (table.copy): 16 hex digits no
 // other copy will have.
