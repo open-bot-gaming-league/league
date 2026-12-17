@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+import session_open
 import session_store
 import session_worker
 from oauth.store import MemoryStore
@@ -75,44 +76,50 @@ def directory(root: Path, sid: str, owner: str | None, defenders: dict[str, str]
     return d
 
 
-def messages(d: Path, size: int = 7, last: bool = True, attempt: int = 1, playing: bool = False):
-    """What the runner publishes for the session in d, chunks of size hands;
-    playing: its tables' records not yet their last (still playing)."""
+def messages(d: Path, size: int = 7, playing: bool = False):
+    """What the session's wave task publishes for the session in d (one
+    execution plays every table), chunks of size hands; playing: its
+    tables' records not yet their last (still playing)."""
     plan = (d / "plan.json").read_bytes()
     sid, sha = json.loads(plan)["session"], hashlib.sha256(plan).hexdigest()
 
     def m(kind, body, **extra):
-        a = {"v": "1", "kind": kind, "session": sid, "attempt": str(attempt), "started": "5", "plan_sha": sha, "seq": "0"}
+        a = {"v": "1", "kind": kind, "session": sid, "attempt": "1", "started": "5", "plan_sha": sha, "seq": "0",
+             "execution": "exec-1/0"}
         return signed(SECRET, {**a, **{k: str(v) for k, v in extra.items()}}, body), body
 
-    out = [m("plan", plan)]
+    out = []
     for t in range(json.loads(plan)["tables"]):
         lines = (d / "hands" / f"{t}.jsonl").read_bytes().splitlines(keepends=True)
         for i, k in enumerate(range(0, len(lines), size)):
             out.append(m("hands", gzip.compress(b"".join(lines[k:k + size]), mtime=0), table=t, seq=i, first=k + 1,
                          lines=len(lines[k:k + size])))
-        rec = (d / "tables" / f"{t}.json").read_bytes()
-        if playing:
-            rec = json.dumps({**json.loads(rec), "state": "playing"}).encode() + b"\n"
-        out.append(m("record", rec, table=t, seq=json.loads(rec)["seq"]))
-    if last:
-        out.append(m("result", (d / "result.json").read_bytes()))
+        out.append(m("record", _record(d, t, playing), table=t, seq=json.loads(_record(d, t, playing))["seq"]))
     return out
 
 
-def queue(run, store, d: Path, queued_at: float = 1.0e9) -> None:
-    """What SessionQueue files for the session in d: its secret, its index
-    (queued) and its owner's list."""
+def _record(d: Path, t: int, playing: bool) -> bytes:
+    rec = (d / "tables" / f"{t}.json").read_bytes()
+    return json.dumps({**json.loads(rec), "state": "playing"}).encode() + b"\n" if playing else rec
+
+
+def queue(run, store, d: Path, queued_at: float = 1.0e9, last: bool = True) -> None:
+    """What SessionQueue files for the session in d, run in waves: its
+    secret, its index (queued, its plan an open one's), its owner's list,
+    and its progress, every table started in one wave (last: the scheduler
+    told to stop, so it closes once its tables' last records are in)."""
     plan = json.loads((d / "plan.json").read_bytes())
-    sid, owner = plan["session"], plan.get("owner")
+    sid, owner, tables = plan["session"], plan.get("owner"), plan["tables"]
     sha = hashlib.sha256((d / "plan.json").read_bytes()).hexdigest()
     lists = ([owner] if owner else []) + sorted({e["account"] for e in plan["pool"] if e.get("account")})
-    keys = [("session-secrets", sid), ("sessions", sid)] + [("account-sessions", a) for a in lists]
+    keys = [("session-secrets", sid), ("sessions", sid), (session_open.PROGRESS, sid)] + [("account-sessions", a) for a in lists]
 
     def change(got):
-        out = {("session-secrets", sid): {"secret": SECRET, "plan_sha": sha, "owner": owner},
-               ("sessions", sid): {"owner": owner, "state": "queued", "plan": plan, "plan_sha": sha,
-                                   "queued_at": queued_at}}
+        out = {("session-secrets", sid): {"secret": SECRET, "plan_sha": sha, "owner": owner, "open": True},
+               ("sessions", sid): {"owner": owner, "state": "queued", "plan": {**plan, "tables": 0, "table": None},
+                                   "plan_sha": sha, "queued_at": queued_at},
+               (session_open.PROGRESS, sid): {"next_table": tables, "stop": "target" if last else None,
+                                              "launches": [{"first": 0, "tables": tables, "ended": None}]}}
         for a in lists:  # the owner's list, and each defending coach's
             ids = (got[("account-sessions", a)] or {}).get("ids", [])
             out[("account-sessions", a)] = {"ids": [sid, *ids]}
@@ -121,11 +128,46 @@ def queue(run, store, d: Path, queued_at: float = 1.0e9) -> None:
     run(store.transact(keys, change))
 
 
-def file_all(run, store, blobs, d: Path, **kw) -> None:
-    queue(run, store, d)
+def file_open(run, store, blobs, d: Path, last: bool = True, **kw) -> None:
+    """The session in d run in waves: queued, and its tables' messages
+    filed by the session worker."""
+    queue(run, store, d, last=last)
     v = session_worker.Validator(store, blobs, clock=lambda: 2.0e9)
     for msg in messages(d, **kw):
         assert run(v.handle(*msg)).status == "filed"
+
+
+RUN = (1, 5)  # the run (attempt, started) the sessions filed before waves are filed under
+
+
+def file_all(run, store, blobs, d: Path, size: int = 7, last: bool = True, playing: bool = False) -> None:
+    """The session in d as the session worker filed one published for a
+    job to play, before waves (such sessions stay readable): one index
+    with its records and chunk cursors, its chunks named by its run; its
+    boards once every table's last record is in, and with last its result
+    (done)."""
+    plan = json.loads((d / "plan.json").read_bytes())
+    sid, owner, tables = plan["session"], plan.get("owner"), plan["tables"]
+    lists = ([owner] if owner else []) + sorted({e["account"] for e in plan["pool"] if e.get("account")})
+    index = {"owner": owner, "state": "playing", "plan": plan,
+             "plan_sha": hashlib.sha256((d / "plan.json").read_bytes()).hexdigest(), "queued_at": 1.0e9,
+             "attempt": RUN[0], "started": RUN[1], "echo": True, "job": None, "result": None, "stats": None,
+             "updated": 2.0e9, "tables": {}, "chunks": {}}
+    for t in range(tables):
+        lines = (d / "hands" / f"{t}.jsonl").read_bytes().splitlines(keepends=True)
+        n = 0
+        for n, k in enumerate(range(0, len(lines), size), 1):
+            blobs.put_once(chunk_name(sid, RUN, t, n - 1), gzip.compress(b"".join(lines[k:k + size]), mtime=0))
+        index["tables"][str(t)] = json.loads(_record(d, t, playing))
+        index["chunks"][str(t)] = {"next": n, "hands": len(lines), "got": {}}
+    if not playing:
+        cursors = {t: c["next"] for t, c in index["chunks"].items()}
+        index["stats"] = session_worker._boards(blobs, sid, RUN, index, cursors, False)
+        if last:
+            index.update(result=json.loads((d / "result.json").read_bytes()), state="done")
+    run(store.put("sessions", sid, index))
+    for a in lists:  # the owner's list, and each defending coach's
+        run(store.update("account-sessions", a, lambda r: {"ids": [sid, *(r or {}).get("ids", [])]}))
 
 
 def call(fn, *args):
@@ -230,9 +272,9 @@ def test_live_boards_grow_with_new_chunks_only(tmp_path):
     store, blobs = MemoryStore(), Counting()
     d = directory(tmp_path, "s-1", "github:1001")
     cloud = CloudSessions(store, blobs)
-    queue(asyncio.run, store, d)
+    queue(asyncio.run, store, d, last=False)
     v = session_worker.Validator(store, blobs)
-    ms = [m for m in messages(d, size=5, last=False, playing=True)]
+    ms = [m for m in messages(d, size=5, playing=True)]
     records = [m for m in ms if m[0]["kind"] == "record"]
     hands0 = [m for m in ms if m[0]["kind"] == "hands" and m[0]["table"] == "0"]
     for m in records + hands0[:3]:
@@ -264,16 +306,6 @@ def test_live_boards_are_kept_for_a_few_sessions(tmp_path, monkeypatch):
     assert list(cloud._live) == [("s-1", None), ("s-2", None)]
 
 
-def test_a_new_run_rebuilds_the_live_boards(world):
-    store, blobs, d, cloud = world
-    file_all(asyncio.run, store, blobs, d, last=False, playing=True)
-    first = cloud.stats("s-1")
-    v = session_worker.Validator(store, blobs)
-    for m in messages(d, size=3, last=False, attempt=2, playing=True)[:4]:  # the plan echo, table 0's first three chunks
-        assert call(v.handle, *m).status == "filed"
-    assert first["hands"] == 80 and cloud.stats("s-1")["hands"] == 0  # table 0's record not yet in this run
-
-
 def test_the_download_is_the_hand_logs(world):
     store, blobs, d, cloud = world
     file_all(asyncio.run, store, blobs, d)
@@ -281,7 +313,7 @@ def test_the_download_is_the_hand_logs(world):
     assert gzip.decompress(b"".join(cloud.download("s-1"))) == want
     assert gzip.decompress(b"".join(SessionDir(d.parent).download("s-1"))) == want
     assert cloud.download("nope") is None and SessionDir(d.parent).download("nope") is None
-    run = (1, 5)
+    run = RUN
     names = sorted(n for n in blobs.objects if "/hands/1-5/" in n)
     del blobs.objects[chunk_name("s-1", run, 1, 2)]  # gone while read: the stream fails, no shorter file
     with pytest.raises(session_store.Expired):
@@ -296,9 +328,9 @@ def test_chunks_before_their_tables_record_are_read_once_it_comes(tmp_path):
     store, blobs = MemoryStore(), Counting()
     d = directory(tmp_path, "s-1", "github:1001")
     cloud = CloudSessions(store, blobs)
-    queue(asyncio.run, store, d)
+    queue(asyncio.run, store, d, last=False)
     v = session_worker.Validator(store, blobs)
-    ms = messages(d, size=5, last=False, playing=True)
+    ms = messages(d, size=5, playing=True)
     hands = [m for m in ms if m[0]["kind"] == "hands"]
     records = [m for m in ms if m[0]["kind"] == "record"]
     for m in hands:
@@ -319,8 +351,8 @@ def test_a_directory_download_leaves_a_half_written_line(tmp_path):
 
 def test_a_given_up_session_has_a_terminal_state_and_keeps_its_partial_boards(world):
     store, blobs, d, cloud = world
-    file_all(asyncio.run, store, blobs, d, last=False, playing=True)
-    asyncio.run(session_worker.Validator(store, blobs).fail("s-1"))
+    file_open(asyncio.run, store, blobs, d, last=False, playing=True)
+    assert asyncio.run(session_worker.Validator(store, blobs).fail("s-1")) is True
     session = cloud.session("s-1")
     assert session["state"] == "failed" and session["result"] is None
     assert cloud.summary("s-1")["state"] == "failed"
@@ -333,17 +365,6 @@ def test_waves_with_no_records_yet_stay_running(age):
     ix = {"plan": {"tables": 0, "hand_cap": 0}, "state": "queued", "updated": 100}
     view = session_store._view("s-1", ix, 100 + age)
     assert view["state"] == "running" and view["tables"] == [] and view["result"] is None
-
-
-def test_a_given_up_fixed_session_can_still_receive_its_same_attempt_result(world):
-    store, blobs, d, cloud = world
-    file_all(asyncio.run, store, blobs, d, last=False)
-    validator = session_worker.Validator(store, blobs)
-    assert call(validator.fail, "s-1") is True
-    assert cloud.session("s-1")["state"] == "failed"
-    assert call(validator.handle, *messages(d)[-1]).status == "filed"
-    session = cloud.session("s-1")
-    assert session["state"] == "done" and session["result"]["hands"] == 80
 
 
 class Flaky(Counting):

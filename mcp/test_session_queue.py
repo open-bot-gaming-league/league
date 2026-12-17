@@ -109,7 +109,7 @@ async def test_add_files_the_session_its_run_request_and_starts_its_first_wave(s
     assert await store.get("sessions", "s-1") == ix
     assert await store.get("session-secrets", "s-1") == {"secret": "5" * 64, "plan_sha": sha, "owner": ME, "open": True}
     assert await store.get("account-sessions", ME) == {"ids": ["s-1"], "queued": {"s-1": 1.0e9}}  # each one's queued_at
-    assert await store.get("session-sweep", "open") == {"s-1": {"restarts": 0, "at": 1.0e9}}  # for the sweep
+    assert await store.get("session-sweep", "open") == {"s-1": {"at": 1.0e9}}  # for the sweep
     m = request(bucket, "s-1")
     assert m["v"] == 1 and m["plan"] == ix["plan"] and m["plan_sha"] == sha and bucket.objects["sessions/s-1/secret"] == b"5" * 64
     assert m["modules"] == {A: "gs://bots/bots/github:1001/a.wasm", B: "gs://house/ring/tgen.wasm"}
@@ -392,8 +392,15 @@ async def test_an_open_record_past_firestores_document_limit_refuses_every_start
 
     limit = 1048487  # bytes in a string value, the record's encoding (oauth/store.py)
     store = FirestoreStore(f"demo-obgl-{uuid.uuid4().hex[:12]}")
-    entry = len(json.dumps({"s-0000000000000000": {"restarts": 0, "at": 1.0e9}}, separators=(",", ":"))) - 1
-    full = {f"s-{i:016x}": {"restarts": 0, "at": 1.0e9} for i in range((limit - 2) // entry)}  # as many as it holds
+    entry = len(json.dumps({"s-0000000000000000": {"at": 1.0e9}}, separators=(",", ":"))) - 1
+    full = {f"s-{i:016x}": {"at": 1.0e9} for i in range((limit - 2) // entry)}  # as many as it holds
+    size = lambda r: len(json.dumps(r, separators=(",", ":")))  # noqa: E731
+    while limit - size(full) < 30:  # room for the padding entry below
+        full.popitem()
+    pad = limit - size(full) - len(',"":{"at":1000000000.0}') - 8
+    full["p" * pad] = {"at": 1.0e9}
+    # Within 8 bytes of the limit: any new entry (',"s-new":{"at":<a number>}', 17 bytes and more) is past it.
+    assert 0 <= limit - size(full) <= 8, limit - size(full)
     await store.put("session-sweep", "open", full)
     await store.put("credits", ME, {"balance": 1000, "day": credits.day(1.0e9)})
     with pytest.raises(InvalidArgument, match="longer than 1048487 bytes"):

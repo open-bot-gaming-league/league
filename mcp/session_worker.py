@@ -1,50 +1,46 @@
 """The session worker: a private service of its own (not the web server),
 fed by Pub/Sub push subscriptions on the session-records topic. Its first
-job is the validating subscriber: every message a session runner
-publishes is checked here before anything of it is filed.
+job is the validating subscriber: every message a session's wave tasks
+publish is checked here before anything of it is filed.
 
 What it checks, in order (session_wire.py has the message):
   - the message's version and kind, and that the session is one we queued
     (its secret is in the store: session-secrets, written by SessionQueue);
   - the hmac, with that session's secret, and the plan_sha against the one
     stored with the secret;
+  - that the session is run in waves (its secret says open), and the
+    message one its tables send: a record or a hand chunk;
   - the body against its attributes: a record names the same session,
     table and seq; a hands chunk unzips to exactly `lines` hand lines,
-    numbered from `first`, of this session and table; a plan echo hashes to
-    plan_sha;
-  - against what is filed: the table is one of the plan's; a record older
-    than the table's latest, or a chunk already filed, is a redelivery
-    (taken, changes nothing), and the same seq or chunk with other bytes is
-    refused; a message of an earlier attempt than the latest is dropped, and
-    a later attempt starts the session's tables over (a run that died is
-    played again from its start).
+    numbered from `first`, of this session and table;
+  - against what is filed (_handle_open): the table is one the session
+    has started, held by the execution that claimed it, and the session
+    not closed; a record older than the table's latest, or a chunk already
+    filed, is a redelivery (taken, changes nothing), and the same seq or
+    chunk with other bytes is refused.
 
-What it files: hand chunks as objects (session_blobs.py), and in the store
-the session's index (kind "sessions", one record a session, made queued by
-SessionQueue): its latest record per table, each table's chunk cursor (the
-chunks filed and how many hands they hold without a gap), the plan echo,
-the result and the job record. Once every table's log is complete (its
-last record says done or failed, and the chunks without a gap hold as many
-hands as that record counts) it files the session's after-action boards
-(session_dir.Boards over the whole hand logs), so they outlive the logs'
-14 days, result or not. A result is taken only after the plan echo and the
-boards; before that it is left for Pub/Sub to deliver again.
+What it files: hand chunks as objects (session_blobs.py), and each table's
+latest record and chunk cursor (the chunks filed and how many hands they
+hold without a gap) in its own document (session_open.py). Each message
+then steps the session (tick: session_run's scheduler, and close()), and
+once its tables are done the close files its result and its after-action
+boards (session_dir.Boards over the whole hand logs) with its index, so
+they outlive the logs' 14 days.
 
-A run given up (its plan message dead-lettered: POST /dead) marks the
-session failed and, if its run never completed, files boards of what its
-tables' chunks hold without a gap, marked partial.
+A session the sweep gives up (session_sweep.py: fail()) is marked failed:
+an open one with boards of what its tables' chunks hold, marked partial; one
+published for a job to play (the path before waves, which no job plays
+now) alone, its price given back if its run never began.
 
 An answer to Pub/Sub: 204 takes the message, refused ones included (they
-are logged; delivering them again would not change them); 503 leaves it to
-be delivered again later; anything that fails (the store, the bucket) is a
-500 and the same.
+are logged; delivering them again would not change them); anything that
+fails (the store, the bucket) is a 500, and Pub/Sub delivers it again.
 """
 
 from __future__ import annotations
 
 import base64
 import binascii
-import hashlib
 import json
 import logging
 import gzip
@@ -70,7 +66,6 @@ log = logging.getLogger("obgl.session_worker")
 SESSIONS = "sessions"
 SECRETS = "session-secrets"
 MAX_CHUNK_BYTES = 8 << 20  # a hands chunk, unzipped: the runner splits at 8 MiB of lines before gzip (MaxChunk)
-FAIL_TRIES = 5  # reads of a moving index before a dead letter is left for redelivery
 STATS_POINTS = 120  # the chips lines' length, as the session pages read them (SessionDir.stats)
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")  # session_dir's
 
@@ -96,7 +91,7 @@ def _log_run(sid: str, index: Mapping[str, Any], progress: Mapping[str, Any], do
         log.info("session %s table %s", sid, dump(row))
 
 class Outcome(NamedTuple):
-    status: str  # "filed" | "again" (a redelivery: nothing to do) | "refused" | "later"
+    status: str  # "filed" | "again" (a redelivery: nothing to do) | "refused"
     note: str = ""
 
 
@@ -177,13 +172,6 @@ class Validator:
             if outcome.status == "refused":
                 log.warning("session message refused: %s (session %r, kind %r)", outcome.note,
                             attrs.get("session"), attrs.get("kind"))
-        if outcome.note in (AFTER_RESULT, AFTER_FAILED) and attrs.get("kind") == "plan":
-            # Once a run (its plan echo): a whole session played again after
-            # its result or after it was given up, from a lost ack, two
-            # executions of one plan, or a restart still starting.
-            log.info("session played again after %s: session %r, attempt %s, started %s",
-                     "its result" if outcome.note == AFTER_RESULT else "it was given up",
-                     attrs.get("session"), attrs.get("attempt"), attrs.get("started"))
         if outcome.status in ("filed", "again") and attrs.get("kind") in ("record", "hands"):
             await self.tick(str(attrs["session"]))  # a redelivery too: its first delivery may have died here
         return outcome
@@ -210,74 +198,27 @@ class Validator:
             raise _refuse("hmac")
         if a.get("plan_sha") != secret["plan_sha"]:
             raise _refuse("plan_sha")
+        if not secret.get("open"):
+            # A session published for one job to play (the path before waves): none is run now, and
+            # one still open is the sweep's to give up (session_sweep).
+            raise _refuse("not a session run in waves")
+        if kind not in ("record", "hands"):
+            raise _refuse(f"{kind}: an open session's tables send only records and hand logs")
         run = (_int(a, "attempt", 1), _int(a, "started", 0, digits=20))
         seq = _int(a, "seq", 0)
-        table = _int(a, "table", 0) if kind in ("record", "hands") else None
-        if kind in ("plan", "result", "job") and seq != 0:
-            raise _refuse(f"{kind} with seq {seq}")
-
-        if kind == "plan":
-            if hashlib.sha256(body).hexdigest() != secret["plan_sha"]:
-                raise _refuse("plan echo: not the plan")
-            item: Any = True
-        elif kind == "record":
-            item = _json(body, "record")
+        table = _int(a, "table", 0)
+        if kind == "record":
+            item: Any = _json(body, "record")
             if (item.get("v") != int(VERSION) or item.get("session") != sid or item.get("table") != table
                     or item.get("seq") != seq or item.get("plan_sha") != secret["plan_sha"]):
                 raise _refuse("record: its body and attributes disagree")
-        elif kind == "hands":
+        else:
             first, lines = _int(a, "first", 1), _int(a, "lines", 1)
             _hand_lines(body, sid, table, first, lines)
             item = [first, lines]
-        elif kind == "result":
-            item = _json(body, "result")
-            if item.get("v") != int(VERSION) or item.get("session") != sid or item.get("plan_sha") != secret["plan_sha"]:
-                raise _refuse("result: its body and attributes disagree")
-        else:
-            item = _json(body, "job")
+        return await self._handle_open(a, kind, sid, run, table, seq, item, body)
 
-        if secret.get("open"):
-            return await self._handle_open(a, kind, sid, run, table, seq, item, body)
-
-        key = (SESSIONS, sid)
-        if kind == "hands":
-            # Only for a table and attempt the index would take; then the
-            # object first: a crash between the two leaves an object the
-            # redelivery finds already there (same bytes), and files the index.
-            index = await self.store.get(*key)
-            _check_table(index, table)
-            passed = _superseded(index, run)
-            if passed:
-                return Outcome("again", passed)
-            try:
-                await anyio.to_thread.run_sync(self.blobs.put_once, chunk_name(sid, run, table, seq), body)
-            except Differs:
-                raise _refuse(f"hands: chunk {seq} of table {table} is already filed with other bytes") from None
-
-        if kind == "result":
-            await self.close(sid)  # the boards first: a result is filed after them
-
-        now = self.clock()
-
-        def change(got):
-            index = got[key]
-            _check_table(index, table)
-            passed = _superseded(index, run)
-            if passed:
-                raise _Stop(Outcome("again", passed))
-            index = _attempt(index, run)
-            note = _file(index, kind, table, seq, item)
-            if note:
-                raise _Stop(note)
-            index["updated"] = now  # the pages tell a session ending from one whose result never came
-            return {key: index}
-
-        await self.store.transact([key], change)
-        if kind == "result":  # filed: the session is done
-            await session_sweep.drop(self.store, sid)
-        return Outcome("filed")
-
-    async def _handle_open(self, a: dict[str, str], kind: str, sid: str, run: tuple[int, int], table: int | None,
+    async def _handle_open(self, a: dict[str, str], kind: str, sid: str, run: tuple[int, int], table: int,
                            seq: int, item: Any, body: bytes) -> Outcome:
         """File a message of an open session (session_open.py) into its
         table's document: only records and hand chunks, of a table the
@@ -285,8 +226,6 @@ class Validator:
         until its result is filed or it is given up: the index is read in
         the same write, and the close writes it in its own, so the result
         holds every message taken (session_open.py)."""
-        if kind not in ("record", "hands") or table is None:
-            raise _refuse(f"{kind}: an open session's tables send only records and hand logs")
         execution = a.get("execution", "")
         if not execution:
             raise _refuse("an open session's message without its execution")
@@ -338,21 +277,12 @@ class Validator:
         return Outcome("filed")
 
     async def close(self, sid: str) -> None:
-        """File the session's after-action boards once its run is complete
-        (every table's last record says done or failed, and its chunks
-        without a gap hold as many hands as that record counts), result or
-        not: so a run whose result never comes still has its report, and
-        the report outlives the hand logs. A no-op until then, or once filed."""
+        """An open session's close (_close_open), once it is done; a no-op
+        for any other session (one published for a job: the sweep gives it
+        up) and for one gone."""
         index = await self.store.get(SESSIONS, sid)
         if session_open.is_open(index):
             await self._close_open(sid, index)
-            return
-        if index is None or _whole(index.get("stats")) or not index.get("attempt"):
-            return
-        tables = int(index["plan"]["tables"])
-        if not all(_complete(index, t) for t in range(tables)):
-            return
-        await self._file_boards(sid, index, partial=False)
 
     async def _close_open(self, sid: str, index: dict) -> None:
         """An open session: playing once a table has filed, and, once it
@@ -435,68 +365,58 @@ class Validator:
             await self.store.delete(SECRETS, sid)
 
     async def fail(self, sid: str, quiet_since: float | None = None) -> bool | Literal["finished"] | None:
-        """The session's run is given up (its plan dead-lettered, or the
-        sweep found nothing filed): in one write, state failed and its
-        boards: whole ones if its run is in fact complete, else from
-        whatever each table's chunks hold without a gap, marked partial.
-        A session whose run never began, and whose index records the price
-        taken for it, is given that price back in that write, once. True when given up; "finished" if a result is filed (before the
-        call, or while it ran: nothing was given up); False if there is no
-        such session; None if the index kept moving
-        while the boards were read (the dead letter is then delivered
-        again). With quiet_since (the sweep's), only a session with nothing
-        filed after it (its queued_at and updated) is given up, checked in
-        the same write: one filed into since is None, and stays as it is."""
+        """The session is given up (the sweep found nothing filed for it):
+        an open one as _fail_open says; one published for a job to play (the
+        path before waves, none run now) failed, in one write, and if its run
+        never began and its index records the price taken for it, that price
+        given back, once. True when given up; "finished" if a result is filed
+        (nothing was given up); False if there is no such session; None if
+        the index moved meanwhile. With quiet_since (the sweep's), only a
+        session with nothing filed after it (its queued_at and updated) is
+        given up, checked in the same write: one filed into since is None,
+        and stays as it is."""
         def quiet(ix: dict) -> bool:
             return quiet_since is None or max(ix.get("queued_at", 0), ix.get("updated", 0)) <= quiet_since
 
-        for _ in range(FAIL_TRIES):
-            index = await self.store.get(SESSIONS, sid)
-            if index is None:
-                return False
-            if index.get("result") is not None:
-                return "finished"  # a result came after all: nothing given up
-            if session_open.is_open(index):
-                return await self._fail_open(sid, index)
-            if not quiet(index):
+        index = await self.store.get(SESSIONS, sid)
+        if index is None:
+            return False
+        if index.get("result") is not None:
+            return "finished"  # a result came after all: nothing given up
+        if session_open.is_open(index):
+            return await self._fail_open(sid, index)
+        key, c_key = (SESSIONS, sid), (credits.KIND, index["owner"])
+        outcome = []
+
+        def mark(got):
+            outcome.clear()
+            ix = got[key]
+            if ix is None:
+                outcome.append(False)
+                return None
+            if ix.get("result") is not None:
+                outcome.append("finished")
+                return None
+            if ix.get("state") == "failed":
+                outcome.append(True)  # given up already: nothing to file, or give back, again
+                return None
+            if not quiet(ix):
                 return None  # filed into since the sweep looked: not given up
-            if _whole(index.get("stats")) or not index.get("attempt"):
-                # Nothing to build: failed alone, if the index is still as read (no run begun, or
-                # these whole boards); else read again.
-                key, run, whole = (SESSIONS, sid), _run(index), _whole(index.get("stats"))
-                c_key = (credits.KIND, index["owner"])
-                filed = []
+            outcome.append(True)
+            out = {key: {**ix, "state": "failed", "updated": self.clock()}}
+            if not ix.get("attempt") and not ix.get("refunded") and ix.get("price"):
+                # Its run never began: nothing played, so its owner's price is given back, as an
+                # open session's that never came up is (_close_unplayed). Only a price the index
+                # records was taken: an index with none may be from before sessions were paid for,
+                # never charged.
+                back = credits.refunded(got[c_key], ix["price"])
+                if back is not None:  # else the balance was deleted (the account is going)
+                    out[key]["refunded"] = ix["price"]
+                    out[c_key] = back
+            return out
 
-                def mark(got, run=run, whole=whole):
-                    ix = got[key]
-                    filed.clear()
-                    if (ix is None or ix.get("result") is not None or _run(ix) != run
-                            or _whole(ix.get("stats")) != whole or not quiet(ix)):
-                        return None
-                    filed.append(True)
-                    out = {key: {**ix, "state": "failed", "updated": self.clock()}}
-                    if not ix.get("attempt") and not ix.get("refunded") and ix.get("price"):
-                        # Its run never began: nothing played, so its owner's price is given back, as an
-                        # open session's that never came up is (_close_unplayed). Only a price the index
-                        # records was taken: an index with none may be from before sessions were paid for,
-                        # never charged.
-                        back = credits.refunded(got[c_key], ix["price"])
-                        if back is not None:  # else the balance was deleted (the account is going)
-                            out[key]["refunded"] = ix["price"]
-                            out[c_key] = back
-                    return out
-
-                await self.store.transact([key, c_key], mark)
-                if filed:
-                    await session_sweep.drop(self.store, sid)
-                    return True
-                continue
-            complete = all(_complete(index, t) for t in range(int(index["plan"]["tables"])))
-            if await self._file_boards(sid, index, partial=not complete,
-                                       also={"state": "failed", "updated": self.clock()}, guard=quiet):
-                await session_sweep.drop(self.store, sid)
-                return True
-        return None
+        await self.store.transact([key, c_key], mark)  # the sweep, its caller, drops it from the open record
+        return outcome[0] if outcome else None
 
     async def _fail_open(self, sid: str, index: dict) -> bool | Literal["finished"] | None:
         """An open session given up (it would not close: session_sweep gives
@@ -541,32 +461,6 @@ class Validator:
             await self.store.delete(SECRETS, sid)
         return outcome[0] if outcome else None
 
-    async def _file_boards(self, sid: str, index: dict, partial: bool, also: dict | None = None,
-                           guard: Callable[[dict], bool] | None = None) -> bool:
-        """Build the run's boards from its chunks (read one at a time, never
-        joined) and file them, with also's fields, if the index still holds
-        the same run and chunks and no whole boards (a result has them),
-        and guard (if any) holds for it;
-        else file nothing (the next
-        message, or the caller, tries again). Whether they were filed."""
-        run, tables = _run(index), int(index["plan"]["tables"])
-        cursors = {str(t): index.get("chunks", {}).get(str(t), {}).get("next", 0) for t in range(tables)}
-        stats = await anyio.to_thread.run_sync(_boards, self.blobs, sid, run, index, cursors, partial)
-        key = (SESSIONS, sid)
-        filed = []
-
-        def change(got):
-            ix = got[key]
-            filed.clear()
-            if (ix is None or _run(ix) != run or _whole(ix.get("stats"))
-                    or {t: ix.get("chunks", {}).get(t, {}).get("next", 0) for t in cursors} != cursors
-                    or (guard is not None and not guard(ix))):
-                return None
-            filed.append(True)
-            return {key: {**ix, "stats": stats, **(also or {})}}
-
-        await self.store.transact([key], change)
-        return bool(filed)
 
 
 def _boards(blobs: Blobs, sid: str, run: tuple[int, int], index: dict, cursors: dict[str, int], partial: bool) -> dict:
@@ -589,131 +483,30 @@ def _boards(blobs: Blobs, sid: str, run: tuple[int, int], index: dict, cursors: 
     return out
 
 
-def _whole(stats: dict | None) -> bool:
-    """Boards of the whole run: filed, and not the partial ones a dead
-    letter files (those are replaced if the run completes after all)."""
-    return stats is not None and not stats.get("partial")
-
-
-def _check_table(index: dict | None, table: int | None) -> None:
-    if index is None:
-        raise _refuse("the session has no index")
-    if table is not None and not 0 <= table < int(index["plan"]["tables"]):
-        raise _refuse(f"table {table}: not one of the plan's")
-
-
-def _run(index: dict) -> tuple[int, int]:
-    """The run the index holds: (attempt, started); (0, 0) before any."""
-    return index.get("attempt", 0), index.get("started", 0)
-
-
-AFTER_RESULT = "a run after the session's result"
-AFTER_FAILED = "a run after the session was given up"
-
-
-def _superseded(index: dict, run: tuple[int, int]) -> str | None:
-    """Why a message of this run is not filed, or None if it may be: an
-    earlier run than the index holds, or a later one once the session has
-    its result (a done session stays done: its plan's redelivery, before
-    the runner's ack, runs it again, and that run is passed over) or has
-    been given up (a failed session stays failed: the sweep no longer
-    watches it, so a later run that died would leave it playing for good)."""
-    have = _run(index)
-    if run < have:
-        return "an earlier attempt"
-    if run > have and index.get("result") is not None:
-        return AFTER_RESULT
-    if run > have and index.get("state") == "failed":
-        return AFTER_FAILED
-    return None
-
-
-def _attempt(index: dict, run: tuple[int, int]) -> dict:
-    """The index as this run sees it (not _superseded): for a later run,
-    its tables, chunks, echo, boards and job started over, and the session playing.
-    Runs are ordered by (attempt, started): the attempt counts redeliveries,
-    and the start time breaks a tie if two executions were handed one count."""
-    if run > _run(index):
-        index.update(attempt=run[0], started=run[1], echo=False, tables={}, chunks={}, result=None, job=None,
-                     stats=None, state="playing")
-    if index.get("state") == "queued":
-        index["state"] = "playing"
-    return index
-
-
-def _disagrees(index: dict, result: dict) -> str | None:
-    """Where a result disagrees with the tables' last records it merges
-    (as the runner's Merge sums them), or None: a signed result is the
-    runner's word, and its numbers must still be the records'."""
-    tables = int(index["plan"]["tables"])
-    recs = [index["tables"][str(t)] for t in range(tables)]
-    chal = [r.get("chal") or {} for r in recs]
-    stops: dict[str, int] = {}
-    for r in recs:
-        stops[r.get("stop_reason", "")] = stops.get(r.get("stop_reason", ""), 0) + 1
-    want = {"tables": tables, "hands": sum(c.get("hands", 0) for c in chal), "net": sum(c.get("net", 0) for c in chal),
-            "bought": sum(c.get("bought", 0) for c in chal), "rebuys": sum(c.get("rebuys", 0) for c in chal),
-            "sumsq": str(sum(int(c.get("sumsq") or 0) for c in chal)), "stops": stops,
-            "table": [(t, c.get("hands", 0), c.get("net", 0), r.get("stop_reason", "")) for t, (r, c) in enumerate(zip(recs, chal))]}
-    got = {k: result.get(k) for k in want}
-    got["table"] = [(e.get("table"), e.get("hands"), e.get("net"), e.get("stop_reason")) for e in result.get("table") or []]
-    bad = [k for k in want if got[k] != want[k]]
-    return f"result: its {', '.join(bad)} disagree with the tables' records" if bad else None
-
-
-def _complete(index: dict, t: int) -> bool:
-    rec = index["tables"].get(str(t))
-    return (rec is not None and rec.get("state") in ("done", "failed")
-            and index["chunks"].get(str(t), {}).get("hands", 0) == rec.get("hands"))
-
-
-def _file(index: dict, kind: str, table: int | None, seq: int, item: Any) -> Outcome | None:
-    """File one message into the index (in place); an Outcome instead when
-    there is nothing to file."""
-    if kind == "plan":
-        if index["echo"]:
-            return Outcome("again", "plan echo")
-        index["echo"] = True
-    elif kind == "record":
-        have = index["tables"].get(str(table))
+def _file(doc: dict, kind: str, table: int, seq: int, item: Any) -> Outcome | None:
+    """File one record or hand chunk into a table's {tables, chunks} (in
+    place); an Outcome instead when there is nothing to file."""
+    if kind == "record":
+        have = doc["tables"].get(str(table))
         if have is not None and have["seq"] >= seq:
             if have["seq"] == seq and have != item:
                 return Outcome("refused", f"record {seq} of table {table}: filed with another body")
             return Outcome("again", "record")
-        index["tables"][str(table)] = item
-    elif kind == "hands":
-        c = index["chunks"].setdefault(str(table), {"next": 0, "hands": 0, "got": {}})
-        if seq < c["next"] or str(seq) in c["got"]:
-            same = seq < c["next"] or c["got"][str(seq)] == item
-            return Outcome("again" if same else "refused", f"chunk {seq} of table {table}")
-        c["got"][str(seq)] = item
-        while not c.get("broken") and str(c["next"]) in c["got"]:
-            first, lines = c["got"][str(c["next"])]
-            if first != c["hands"] + 1:
-                c["broken"] = f"chunk {c['next']} starts at hand {first}, after hand {c['hands']}"
-                break
-            del c["got"][str(c["next"])]
-            c["next"] += 1
-            c["hands"] += lines
-    elif kind == "result":
-        if index.get("result") is not None:
-            return Outcome("again" if index["result"] == item else "refused", "result")
-        if not index["echo"]:
-            return Outcome("later", "result before the plan echo")
-        waiting = [t for t in range(int(index["plan"]["tables"])) if not _complete(index, t)]
-        if waiting:
-            return Outcome("later", f"result before tables {waiting} are complete")
-        bad = _disagrees(index, item)
-        if bad:
-            return Outcome("refused", bad)
-        if not _whole(index.get("stats")):
-            return Outcome("later", "result before its whole boards are filed")
-        index["result"] = item
-        index["state"] = "done"
-    else:
-        if index.get("job") == item:
-            return Outcome("again", "job")
-        index["job"] = item
+        doc["tables"][str(table)] = item
+        return None
+    c = doc["chunks"].setdefault(str(table), {"next": 0, "hands": 0, "got": {}})
+    if seq < c["next"] or str(seq) in c["got"]:
+        same = seq < c["next"] or c["got"][str(seq)] == item
+        return Outcome("again" if same else "refused", f"chunk {seq} of table {table}")
+    c["got"][str(seq)] = item
+    while not c.get("broken") and str(c["next"]) in c["got"]:
+        first, lines = c["got"][str(c["next"])]
+        if first != c["hands"] + 1:
+            c["broken"] = f"chunk {c['next']} starts at hand {first}, after hand {c['hands']}"
+            break
+        del c["got"][str(c["next"])]
+        c["next"] += 1
+        c["hands"] += lines
     return None
 
 
@@ -735,8 +528,8 @@ def push_message(payload: Any) -> tuple[dict, bytes] | None:
 
 def create_app(validator: Validator, sweep: Any = None):
     """The worker's web app: POST /validate takes the validating
-    subscription's pushes, POST /dead the plans' dead-letter subscription's,
-    and POST /sweep (if `sweep`, a session_sweep.Sweep) a call to sweep
+    subscription's pushes, POST /dead the plans' dead-letter subscription's
+    (taken and logged only: see dead), and POST /sweep (if `sweep`, a session_sweep.Sweep) a call to sweep
     the sessions left with nothing filed. It is reached only through Cloud Run's own
     check (a private service: the push subscription's account alone may
     invoke it, with an OIDC token Cloud Run verifies), and what it files
@@ -747,22 +540,17 @@ def create_app(validator: Validator, sweep: Any = None):
     from starlette.routing import Route
 
     async def dead(request: Request) -> Response:
-        """The plans' dead-letter subscription: a plan given up on. Only its
-        session attribute is read (the plan message carries no hmac); the
-        push's identity is Cloud Run's to check, as for /validate."""
+        """The plans' dead-letter subscription, kept until it is deleted: a
+        plan of the path before waves, which no job plays any more. Its
+        delivery is taken (204) and logged, and nothing is done with it: a
+        session of that path still open is the sweep's to give up."""
         try:
             got = push_message(await request.json())
         except ValueError:
             got = None
         sid = got[0].get("session") if got else None
-        if not isinstance(sid, str) or not _ID.match(sid):
-            log.warning("session worker: a dead-lettered plan with no session")
-            return Response(status_code=400 if got is None else 204)
-        failed = await validator.fail(sid)
-        if failed is None:
-            return Response(status_code=503)  # its index kept moving: delivered again
-        if not failed:
-            log.warning("session worker: a dead-lettered plan for no session we know: %r", sid)
+        log.warning("session worker: a dead-lettered plan (session %r) taken and not acted on: plans are no longer "
+                    "published, and the sweep gives up any session of them left open", sid)
         return Response(status_code=204)
 
     async def validate(request: Request) -> Response:
@@ -774,7 +562,7 @@ def create_app(validator: Validator, sweep: Any = None):
             log.warning("session worker: not a Pub/Sub push")
             return Response(status_code=400)
         outcome = await validator.handle(*got)
-        return Response(status_code=503 if outcome.status == "later" else 204)
+        return Response(status_code=204)
 
     async def swept(request: Request) -> Response:
         """One sweep (session_sweep.py); the body, if any, is not read. Its
@@ -800,17 +588,22 @@ def create_app(validator: Validator, sweep: Any = None):
 
 
 def sweep_from_env(env: Mapping[str, str], validator: Validator) -> Any:
-    """The sweep (session_sweep.py) for POST /sweep: OBGL_SESSION_JOB names
-    the session job it restarts, and a session it gives up is failed as a
-    dead-lettered one is (Validator.fail). Unset: no sweep, which only a
-    local run with the memory store may do."""
-    if env.get("OBGL_SESSION_JOB") or validator.runner is not None:
-        from session_sweep import sweep_from_env as sweep_of
+    """The sweep (session_sweep.py) for POST /sweep: it steps the open
+    sessions (Validator.tick) and gives up the ones that never close
+    (Validator.fail). It needs sessions run in waves; without them, only
+    a local run with the memory store has no sweep. OBGL_SESSION_JOB (the
+    job sessions were once published for) is refused."""
+    if env.get("OBGL_SESSION_JOB"):
+        raise SystemExit("session worker: OBGL_SESSION_JOB is set, but no session job is started any more: "
+                         "sessions run in waves (OBGL_SESSION_RUN_BUCKET, OBGL_SESSION_WAVES)")
+    if validator.runner is not None:
+        from session_sweep import Sweep
 
-        return sweep_of(env, validator.store, validator.fail, tick=validator.tick if validator.runner is not None else None)
+        return Sweep(validator.store, validator.fail, validator.tick)
     if env.get("OBGL_AUTH_STORE", "memory") == "memory" and not env.get("OBGL_PUBLIC_URL"):
         return None
-    raise SystemExit("session worker: OBGL_SESSION_JOB is required with a durable store (the sweep restarts it)")
+    raise SystemExit("session worker: a durable store needs sessions run in waves (OBGL_SESSION_RUN_BUCKET and "
+                     "OBGL_SESSION_WAVES): the sweep steps them")
 
 
 def from_env(env: Mapping[str, str]) -> Validator:

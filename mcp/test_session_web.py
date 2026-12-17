@@ -911,8 +911,8 @@ def open_done_site(serve_asgi, free_port, monkeypatch):
     null in its plan, as staging files every session run in waves), its
     tables' messages filed by the worker, served from that store."""
     import session_blobs
-    from test_session_open import Open, tables_messages
-    w = Open(stop="target")
+    from test_session_worker import World, tables_messages
+    w = World(stop="target")
     assert [w.send(m).status for m in tables_messages()] == ["filed"] * len(tables_messages())
     assert w.index()["plan"]["table"] is None and w.index()["state"] == "done"
     monkeypatch.delenv("OBGL_SESSIONS_DIR", raising=False)

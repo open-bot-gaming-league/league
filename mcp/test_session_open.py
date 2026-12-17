@@ -11,7 +11,8 @@ import pytest
 
 import session_open as so
 from session_blobs import chunk_name
-from test_session_worker import FIXTURE, PLAN, PLAN_SHA, SECRET, SID, TABLES, World, backend, chunks, msg, rec, run  # noqa: F401
+from session_wire import signed
+from test_session_worker import FIXTURE, PLAN, PLAN_SHA, SECRET, SID, TABLES, World, backend, chunks, msg, rec, run, tables_messages  # noqa: F401
 
 MERGE = Path(__file__).resolve().parent.parent / "poker" / "arena" / "session" / "testdata" / "merge.json"
 FIXED_RESULT = json.loads((FIXTURE / "result.json").read_bytes())
@@ -60,35 +61,6 @@ def test_done_waits_the_grace_for_a_wave_with_no_table_heard_from():
     assert so.done(p, {}, 500.0) is None
     assert so.done(p, {}, 500.0 + so.DELIVERY_GRACE - 0.5) is None
     assert so.done(p, {}, 500.0 + so.DELIVERY_GRACE) == ([], [])
-
-class Open(World):
-    """The fixture session as an open one: its secret says so, its plan
-    has no tables (table null, as sessionplan files one), and its progress has started its tables in one wave."""
-
-    def __init__(self, stop=None):
-        super().__init__()
-        plan = {**json.loads(PLAN), "tables": 0, "table": None}  # as Go writes an open plan (OpenPlan): no tables, null
-        store = self.open()
-        run(store.transact([("session-secrets", SID), ("sessions", SID), (so.PROGRESS, SID)], lambda got: {
-            ("session-secrets", SID): {**got[("session-secrets", SID)], "open": True},
-            ("sessions", SID): {**got[("sessions", SID)], "plan": plan},
-            (so.PROGRESS, SID): {"next_table": TABLES, "launches": [{"first": 0, "tables": TABLES, "ended": None}],
-                                 "stop": stop}}))
-
-    def doc(self, t):
-        return run(self.open().get(*so.table_key(SID, t)))
-
-    def tables(self):
-        return {t: self.doc(t) for t in range(TABLES) if self.doc(t) is not None}
-
-
-def tables_messages(execution="exec-1/0", size=7):
-    out = []
-    for t in range(TABLES):
-        out += chunks(t, size, execution=execution)
-        out.append(rec(t, execution=execution))
-    return out
-
 
 RECORD_GO = Path(__file__).resolve().parent.parent / "poker" / "arena" / "session" / "record.go"
 
@@ -199,7 +171,7 @@ def test_the_timeline_reads_the_runners_names():
 
 
 def test_an_open_sessions_tables_are_filed_each_in_its_own_document():
-    w = Open()
+    w = World()
     assert [w.send(m).status for m in tables_messages()] == ["filed"] * len(tables_messages())
     ix = w.index()
     assert "tables" not in ix and "chunks" not in ix and ix["state"] == "playing" and ix.get("result") is None
@@ -211,7 +183,7 @@ def test_an_open_sessions_tables_are_filed_each_in_its_own_document():
 
 
 def test_once_told_to_stop_and_complete_the_result_is_the_merge_with_its_boards():
-    w = Open(stop="target")
+    w = World(stop="target")
     ms = tables_messages()
     for m in ms[:-1]:
         w.send(m)
@@ -219,18 +191,15 @@ def test_once_told_to_stop_and_complete_the_result_is_the_merge_with_its_boards(
     w.send(ms[-1])
     ix = w.index()
     assert ix["state"] == "done" and ix["result"] == FIXED_RESULT
-    fixed = World()  # the same tables played as a fixed session: the same boards
-    from test_session_worker import everything
-    for m in everything():
-        fixed.send(m)
-    assert ix["stats"] == fixed.index()["stats"]
+    from session_dir import SessionDir
+    assert ix["stats"] == SessionDir(FIXTURE.parent).stats(SID)  # the boards the session pages read of the same files
 
 
 def test_a_closed_session_logs_its_run_and_each_tables_times(caplog):
     """Once closed, the session's run is in the logs (its documents are
     not needed to measure it): one line with its queued time, stop and
     waves, and a line a table as timeline() has it; logged once."""
-    w = Open(stop="target")
+    w = World(stop="target")
     with caplog.at_level("INFO", logger="obgl.session_worker"):
         for m in tables_messages():
             w.send(m)
@@ -249,7 +218,7 @@ def test_the_run_line_is_the_progress_the_close_filed(caplog, monkeypatch):
     """A wave's end filed between the close's reads and its write is in
     the run line: it logs what the closing write filed, not what was read
     before it."""
-    w = Open(stop="target")
+    w = World(stop="target")
     ms = tables_messages()
     for m in ms[:-1]:
         w.send(m)
@@ -270,10 +239,10 @@ def test_the_run_line_is_the_progress_the_close_filed(caplog, monkeypatch):
 
 
 def test_order_and_redelivery_file_the_same():
-    want = Open(stop="target")
+    want = World(stop="target")
     for m in tables_messages():
         want.send(m)
-    w = Open(stop="target")
+    w = World(stop="target")
     ms = tables_messages()
     first = [w.send(m).status for m in ms[::-1]]
     assert set(first) <= {"filed", "again"} and w.index()["state"] == "done"
@@ -292,7 +261,7 @@ def end_wave(store, at):
 def test_a_wave_ended_is_waited_on_for_its_last_messages():
     # Its execution done is its tasks gone, not their messages in: within
     # DELIVERY_GRACE of its end, nothing is taken as it stands.
-    w = Open(stop="target")
+    w = World(stop="target")
     end_wave(w.open(), 1000.0 - so.DELIVERY_GRACE + 1)
     run(w.v.close(SID))
     ix = w.index()
@@ -304,7 +273,7 @@ def test_a_wave_ended_is_waited_on_for_its_last_messages():
 def test_once_closed_its_messages_are_refused_and_the_close_stands():
     # The window between the close's write and its secret's delete: the
     # index, read in each message's write, refuses them.
-    w = Open(stop="target")
+    w = World(stop="target")
     store = w.open()
     secret = run(store.get("session-secrets", SID))
     end_wave(store, 1000.0 - so.DELIVERY_GRACE)
@@ -319,7 +288,7 @@ def test_once_closed_its_messages_are_refused_and_the_close_stands():
 def test_a_close_that_read_before_a_table_came_up_files_nothing(monkeypatch):
     # A record filed between the close's reads and its write (here: the
     # reads stale) is in no result: the write sees the table moved.
-    w = Open()
+    w = World()
     store = w.open()
     assert w.send(rec(1, execution="exec-1/0")).status == "filed"
     key = (so.PROGRESS, SID)
@@ -335,7 +304,7 @@ def test_a_close_that_read_before_a_table_came_up_files_nothing(monkeypatch):
     assert ix.get("result") is None and ix["state"] != "failed" and "refunded" not in ix
 
 def test_another_executions_messages_for_a_claimed_table_are_refused():
-    w = Open()
+    w = World()
     first = chunks(0, 7, execution="exec-1/0")
     assert w.send(first[0]).status == "filed"
     other = chunks(0, 7, execution="exec-2/0")
@@ -365,7 +334,7 @@ class Moving:
 
 
 def test_a_table_that_moves_while_the_session_closes_puts_the_close_off():
-    w = Open(stop="target")
+    w = World(stop="target")
     ms = tables_messages()
     for m in ms[:-1]:
         w.send(m)
@@ -378,7 +347,7 @@ def test_a_table_that_moves_while_the_session_closes_puts_the_close_off():
 
 
 @pytest.mark.parametrize("why, m", [
-    ("no execution", lambda: rec(0)),
+    ("no execution", lambda: (lambda a, b: (signed(SECRET, {k: v for k, v in a.items() if k not in ("execution", "hmac")}, b), b))(*rec(0))),
     ("a table not started", lambda: msg("record", json.dumps({**json.loads((FIXTURE / "tables" / "0.json").read_bytes()),
                                                                "table": TABLES}).encode(),
                                         table=TABLES, seq=json.loads((FIXTURE / "tables" / "0.json").read_bytes())["seq"],
@@ -387,7 +356,7 @@ def test_a_table_that_moves_while_the_session_closes_puts_the_close_off():
     ("a result", lambda: msg("result", (FIXTURE / "result.json").read_bytes(), execution="e/0")),
 ])
 def test_an_open_session_refuses(why, m):
-    w = Open()
+    w = World()
     out = w.send(m())
     assert out.status == "refused", why
     assert w.tables() == {}
@@ -397,7 +366,7 @@ def test_an_open_session_refuses(why, m):
 
 def test_the_session_pages_read_an_open_sessions_tables():
     from session_store import CloudSessions
-    w = Open()
+    w = World()
     ms = tables_messages()
     for m in ms[:len(ms) * 2 // 3]:
         w.send(m)
@@ -413,7 +382,7 @@ def test_a_tables_message_takes_the_sessions_step_and_the_sweep_takes_one_too():
     import session_run as sr
     import session_worker as sw
     from test_session_run import FakeWaves
-    w = Open()
+    w = World()
     waves, now = FakeWaves(), [5000.0]
     store = w.open()
 
@@ -440,7 +409,7 @@ def test_a_tables_message_takes_the_sessions_step_and_the_sweep_takes_one_too():
 def test_a_session_stopped_with_no_table_played_is_failed_and_its_price_given_back(caplog):
     caplog.set_level("INFO", logger="obgl.session_worker")
     import credits
-    w = Open(stop="start_failed")
+    w = World(stop="start_failed")
     store = w.open()
     run(store.put("credits", "github:1001", {"balance": 900, "day": "2026-12-08"}))
     run(store.transact([(so.PROGRESS, SID)], lambda got: {(so.PROGRESS, SID): {
@@ -462,9 +431,9 @@ def open_beside_another(way):
     """An open session SID made to finish `way`, with another session's
     entry beside its own in the sweep's open record: (world, its store)."""
     import session_sweep
-    w = Open(stop={"closed with its result": "target", "stopped with no table played": "start_failed"}.get(way))
+    w = World(stop={"closed with its result": "target", "stopped with no table played": "start_failed"}.get(way))
     store = w.open()
-    run(store.put(session_sweep.KIND, session_sweep.OPEN, {SID: {"restarts": 0, "at": 0.0}, "s-other": {"restarts": 0, "at": 1.0}}))
+    run(store.put(session_sweep.KIND, session_sweep.OPEN, {SID: {"at": 0.0}, "s-other": {"at": 1.0}}))
     if way == "stopped with no table played":
         run(store.put("credits", "github:1001", {"balance": 900, "day": "2026-12-08"}))
         run(store.transact([(so.PROGRESS, SID)], lambda got: {(so.PROGRESS, SID): {
@@ -488,7 +457,7 @@ def finish(w, way):
 def assert_finished_and_dropped(w, store, way):
     import session_sweep
     assert w.index()["state"] == {"closed with its result": "done"}.get(way, "failed")
-    assert run(store.get(session_sweep.KIND, session_sweep.OPEN)) == {"s-other": {"restarts": 0, "at": 1.0}}
+    assert run(store.get(session_sweep.KIND, session_sweep.OPEN)) == {"s-other": {"at": 1.0}}
 
 
 @pytest.mark.parametrize("way", OPEN_WAYS)
@@ -520,8 +489,35 @@ def test_a_cleanup_that_fails_after_the_finish_still_drops_it(way, monkeypatch):
     assert_finished_and_dropped(w, store, way)
 
 
+@pytest.mark.parametrize("way", OPEN_WAYS)
+def test_a_drop_that_fails_leaves_the_finish_standing_and_a_sweep_drops_it(way, monkeypatch, caplog):
+    """The finish is committed, then its drop from the open record fails:
+    nothing is raised (the finish stands, logged), its entry is left, and
+    the next sweep closes it."""
+    import session_sweep
+    w, store = open_beside_another(way)
+    store_type = type(store)
+    real = store_type.update
+
+    async def update(self, kind, key, change):
+        if kind == session_sweep.KIND:
+            raise RuntimeError("the store went away")
+        return await real(self, kind, key, change)
+
+    monkeypatch.setattr(store_type, "update", update)
+    finish(w, way)
+    assert w.index()["state"] == {"closed with its result": "done"}.get(way, "failed")
+    assert SID in run(store.get(session_sweep.KIND, session_sweep.OPEN))
+    assert f"session {SID} finished, but it was not dropped" in caplog.text
+    monkeypatch.setattr(store_type, "update", real)
+    counts = run(session_sweep.Sweep(store, w.v.fail, w.v.tick, clock=lambda: 1000.0).run())
+    assert counts["closed"] == 2 and counts["given_up"] == counts["ticked"] == 0  # it, and s-other (no index: gone)
+    assert run(store.get(session_sweep.KIND, session_sweep.OPEN)) == {}
+    assert w.index()["state"] == {"closed with its result": "done"}.get(way, "failed")  # the sweep changed nothing of it
+
+
 def test_a_100k_session_stopped_with_no_table_played_gets_its_900_back():
-    w = Open(stop="start_failed")
+    w = World(stop="start_failed")
     store = w.open()
     run(store.put("credits", "github:1001", {"balance": 100, "day": "2026-12-08"}))
     run(store.transact([("sessions", SID)], lambda got: {("sessions", SID): {**got[("sessions", SID)], "size": 100_000, "price": 900}}))
@@ -536,18 +532,18 @@ def test_a_100k_session_stopped_with_no_table_played_gets_its_900_back():
 def test_the_sweep_steps_an_open_session_and_gives_it_up_only_long_after(caplog):
     caplog.set_level("INFO", logger="obgl.session_worker")
     import session_sweep
-    w = Open()
+    w = World()
     store = w.open()
     for m in tables_messages()[:4]:
         w.send(m)
-    run(store.put("session-sweep", "open", {SID: {"restarts": 0, "at": 0}}))
+    run(store.put("session-sweep", "open", {SID: {"at": 0}}))
     run(store.transact([("sessions", SID)], lambda got: {("sessions", SID): {**got[("sessions", SID)], "queued_at": 1000.0}}))
     ticked, now = [], [1000.0 + 60]
 
     async def tick(sid):
         ticked.append(sid)
 
-    sweep = session_sweep.Sweep(store, None, w.v.fail, clock=lambda: now[0], tick=tick)
+    sweep = session_sweep.Sweep(store, w.v.fail, tick, clock=lambda: now[0])
     assert run(sweep.run())["ticked"] == 1 and ticked == [SID]
     now[0] = 1000.0 + session_sweep.OPEN_GIVE_UP
     assert run(sweep.run())["given_up"] == 1
@@ -558,7 +554,7 @@ def test_the_sweep_steps_an_open_session_and_gives_it_up_only_long_after(caplog)
     runs = [json.loads(r.getMessage().split(" run ", 1)[1]) for r in caplog.records if f"session {SID} run " in r.getMessage()]
     assert len(runs) == 1 and runs[0]["closed"] == run(store.get(so.PROGRESS, SID))["closed"]  # a given-up session logs its run too
     closed, lines = run(store.get(so.PROGRESS, SID))["closed"], len(caplog.records)
-    assert run(w.v.fail(SID)) is True  # given up again (a second caller, a redelivered dead letter)
+    assert run(w.v.fail(SID)) is True  # given up again (a second caller: another sweep)
     assert [r.getMessage() for r in caplog.records[lines:] if f"session {SID} " in r.getMessage()] == []  # logged nothing
     assert run(store.get(so.PROGRESS, SID))["closed"] == closed and w.index()["state"] == "failed"
 
@@ -572,7 +568,7 @@ def test_a_stopped_sessions_tables_send_their_last_records_and_it_closes():
     import session_run as sr
     import session_worker as sw
     from test_session_run import FakeWaves
-    w = Open()
+    w = World()
     waves, now = FakeWaves(), [5000.0]
     store = w.open()
     v = sw.Validator(store, w.blobs, clock=lambda: now[0], runner=sr.Runner(store, w.blobs, waves, clock=lambda: now[0]))
