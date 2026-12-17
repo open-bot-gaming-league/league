@@ -241,7 +241,8 @@ class SessionStarter:
         url = lambda sha: f"gs://{self.bucket}/{bot_key(account, sha)}"  # noqa: E731
         module = entry["wasm"]["sha256"]
         return Seat(name, module, url(module), data_sha(files) if files else "", {f["path"]: url(f["sha256"]) for f in files},
-                    sum(f["size"] for f in files), int(entry.get("memory_bytes", 0)))
+                    sum(f["size"] for f in files), int(entry.get("memory_bytes", 0)),
+                    version=int(entry["version"]), bot=entry["name"])
 
     async def defenders(self, account: str, challenger: str, pool: str) -> list[Seat]:
         """The coaches' versions a session of the account's, drawing from `pool`,

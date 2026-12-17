@@ -10,6 +10,8 @@ It then files, in one store transaction,
     store "sessions"          the session's index, {owner, state "queued",
                               plan, plan_sha, queued_at, size, price, pool (the pool's
                               name, division_pool.POOLS; plan.pool is its seats),
+                              division (the challenger's), seats (each coach's
+                              version by its plan name: account, bot, version),
                               left_out (if any: coaches' versions drawn, left out)}
     store "account-sessions"  the owner's session ids, newest first, and
                               each one's queued_at (queued: by id); a
@@ -84,6 +86,17 @@ class Conflict(QueueError):
     status = 409
 
 
+def _seats(owner: str, challenger: Seat, pool: Sequence[Seat]) -> dict[str, dict]:
+    """The index's `seats`: each coach's version in the session, by its
+    name in the plan -> its account, bot and version (the boards' rows;
+    the plan has a version's label, "mybot v2 #2", not which bot it is).
+    The challenger is the owner's; a house bot is not in it."""
+    out = {s.name: {"account": s.account, "bot": s.bot, "version": s.version} for s in pool if s.account}
+    if challenger.bot:
+        out[challenger.name] = {"account": owner, "bot": challenger.bot, "version": challenger.version}
+    return out
+
+
 def _repeated(filed: dict, owner: str, challenger: Seat, size: int) -> dict:
     """The index of a session a repeated request finds filed: refused
     unless it is the owner's, for the same challenger: its name (the bot's
@@ -136,6 +149,10 @@ class Seat:
     # version number; a house bot has neither.
     account: str = ""
     version: int = 0
+    # A coach's version (challenger or defender): its bot's name, of which
+    # it is `version`; "" for a house bot. Not in the plan: the index's
+    # `seats` (SessionQueue.prepare).
+    bot: str = ""
     # The challenger's division (division_pool.DIVISIONS), whose pool the
     # session draws from; a defender's is not used.
     division: str = division_pool.BEGINNER
@@ -316,7 +333,8 @@ class SessionQueue:
             raise RuntimeError(f"sessionplan answered for session {plan.get('session')!r}, owner {plan.get('owner')!r}")
         secret = self.secret()
         index = {"owner": owner, "state": "queued", "plan": plan, "plan_sha": plan_sha, "queued_at": self.clock(),
-                 "size": size, "price": price, "pool": pool_name} | ({"left_out": list(left_out)} if left_out else {})
+                 "size": size, "price": price, "pool": pool_name, "division": challenger.division,
+                 "seats": _seats(owner, challenger, pool)} | ({"left_out": list(left_out)} if left_out else {})
         defending = sorted({e["account"] for e in plan["pool"] if e.get("account")})  # its coaches' lists get it too
         keys = [(SECRETS, sid), (SESSIONS, sid), (ACCOUNTS, owner), (session_sweep.KIND, session_sweep.OPEN),
                 (credits.KIND, owner), *((ACCOUNTS, a) for a in defending)]

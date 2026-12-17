@@ -256,6 +256,28 @@ def test_same_labels_get_names_of_their_own(sessionplan, fish_file, tmp_path):
     assert sorted(names) == ["mybot v1 #2", "mybot v1 #3"] and ix["plan"]["challenger"]["name"] == "mybot v1"
 
 
+@pytest.mark.parametrize("division", ["league", "practice", "beginner"])
+def test_the_index_names_the_division_and_each_coachs_bot_and_version(sessionplan, fish_file, tmp_path, division):
+    """What the boards read from a session's index: the challenger's
+    division (Practice and League share a pool), and each coach's version
+    by its name in the plan -> account, bot, version, label suffix or not;
+    the house fish are not in it, and the plan request is as before."""
+    w = World(sessionplan, fish_file, tmp_path)
+    for a in ("github:2", "github:3"):
+        w.submit(a, "mybot")
+    w.submit(ME, "other")
+    w.submit(ME, "other", division=division)  # its version 2
+    _, ix = w.start(bot="other")
+    assert ix["division"] == division
+    seats = {"other v2": {"account": ME, "bot": "other", "version": 2}}
+    if division != "beginner":
+        coaches = [e for e in ix["plan"]["pool"] if e.get("account")]
+        assert sorted(e["account"] for e in coaches) == ["github:2", "github:3"]
+        seats |= {e["name"]: {"account": e["account"], "bot": "mybot", "version": 1} for e in coaches}
+    assert ix["seats"] == seats
+    assert "bot" not in json.dumps(w.planned[0]["challenger"]) and all("bot" not in e for e in w.planned[0]["pool"])
+
+
 def test_a_repeated_start_is_the_same_session(sessionplan, fish_file, tmp_path):
     w = World(sessionplan, fish_file, tmp_path)
     _league(w, 2)
