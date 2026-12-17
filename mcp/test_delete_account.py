@@ -33,7 +33,7 @@ FAR = 4_000_000_000
 
 
 def _run(project, *args):
-    env = {k: v for k, v in os.environ.items() if k not in ("OBGL_BOTS_BUCKET", "OBGL_RECORDS_BUCKET", "OBGL_SESSION_HANDS_BUCKET")}
+    env = {k: v for k, v in os.environ.items() if k not in ("OBGL_BOTS_BUCKET", "OBGL_SESSION_HANDS_BUCKET")}
     env["GOOGLE_CLOUD_PROJECT"] = project
     return subprocess.run([sys.executable, SCRIPT, "--project", project, *args], capture_output=True, text=True, env=env, timeout=60)
 
@@ -104,14 +104,14 @@ async def test_dry_run_lists_then_delete_removes_only_that_account():
     assert await store.get("accounts", ME) is not None  # a dry run deletes nothing
 
     assert "gs://BOTS_BUCKET/bots/github:1/" in dry.stderr and "gs://HANDS_BUCKET/sessions/github:1-run/" in dry.stderr  # no bucket named: the command says where it goes
-    done = _run(project, ME, "--delete", "--bots-bucket", "the-bots", "--records-bucket", "the-records", "--hands-bucket", "the-hands")
+    done = _run(project, ME, "--delete", "--bots-bucket", "the-bots", "--hands-bucket", "the-hands")
     assert done.returncode == 0, done.stderr
     assert await store.get("accounts", ME) is None
     assert await store.get("account-tables", ME) is None
     assert await store.get("account-programs", ME) is None
     assert await store.get("account-bots", ME) is None and await store.get("bot-submissions", f"{ME}-bot") is None
     assert "gs://the-bots/bots/github:1/" in done.stderr and "gs://the-bots/uploads/github:1/" in done.stderr
-    assert f"gs://the-records/{ME}-table.json" in done.stderr
+    assert f"{ME}-table.json" not in done.stderr  # the ranked tables' records bucket is gone: no command for it
     assert await store.get("ranked-tables", f"{ME}-table") is None and await store.get("account-ranked", ME) is None
     assert await store.get("account-badges", ME) is None
     assert f"gs://the-hands/sessions/{ME}-run/" in done.stderr and f"{OTHER}-run" not in done.stderr

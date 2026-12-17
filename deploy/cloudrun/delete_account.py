@@ -2,7 +2,7 @@
 """delete_account.py: delete one account's records from the Open Bot Gaming League's Firestore
 database (CLOUDRUN.md, "Deleting an account"). A dry run unless --delete.
 
-  delete_account.py ACCOUNT_ID --project PROJECT [--bots-bucket B] [--records-bucket R] [--hands-bucket H] [--delete]
+  delete_account.py ACCOUNT_ID --project PROJECT [--bots-bucket B] [--hands-bucket H] [--delete]
 
 ACCOUNT_ID is "github:<id>" or "google:<sub>" (or "guest:<random>", for an
 account left from before guest sign-in was dropped). Run it with
@@ -14,16 +14,15 @@ It reads whole collections (the store keeps `record` as one unindexed JSON
 string, so there is no query): fine at this scale, not a thing to run in a loop.
 It takes the account's versions out of each pool (one record
 every coach's versions share: rewritten, not deleted) before anything is
-deleted. It does not touch the account's submitted bots' files, ranked
-tables' records and sessions' hand logs in Cloud Storage: it prints the
-commands that remove
+deleted. It does not touch the account's submitted bots' files and
+sessions' hand logs in Cloud Storage: it prints the commands that remove
 those (BOT-STORAGE.md, "Deleting an account"; a
 session's hand logs are under sessions/<id>/ in the hand-log bucket), with
-the buckets' names from --bots-bucket, --records-bucket and --hands-bucket
-(or OBGL_BOTS_BUCKET, OBGL_RECORDS_BUCKET, OBGL_SESSION_HANDS_BUCKET;
-none: the commands name BOTS_BUCKET, RECORDS_BUCKET and HANDS_BUCKET). The
-ranked tables' records and Firestore records are from before the league
-stopped playing them: kept, so an account's are deleted with it.
+the buckets' names from --bots-bucket and --hands-bucket (or
+OBGL_BOTS_BUCKET, OBGL_SESSION_HANDS_BUCKET; none: the commands name
+BOTS_BUCKET and HANDS_BUCKET). The ranked tables' Firestore records are
+from before the league stopped playing them: kept, so an account's are
+deleted with it.
 """
 
 import argparse
@@ -120,8 +119,6 @@ def main():
     ap.add_argument("--project", required=True)
     ap.add_argument("--bots-bucket", default=os.environ.get("OBGL_BOTS_BUCKET", "BOTS_BUCKET"),
                     help="the submitted bots' bucket, for the printed command (default: $OBGL_BOTS_BUCKET)")
-    ap.add_argument("--records-bucket", default=os.environ.get("OBGL_RECORDS_BUCKET", "RECORDS_BUCKET"),
-                    help="the ranked tables' records bucket, for the printed command (default: $OBGL_RECORDS_BUCKET)")
     ap.add_argument("--hands-bucket", default=os.environ.get("OBGL_SESSION_HANDS_BUCKET", "HANDS_BUCKET"),
                     help="the sessions' hand-log bucket, for the printed command (default: $OBGL_SESSION_HANDS_BUCKET)")
     ap.add_argument("--delete", action="store_true", help="delete what is listed (default: list only)")
@@ -141,11 +138,6 @@ def main():
         print(f"and its bots' files: gcloud storage rm -r gs://{args.bots_bucket}/bots/{args.account}/ "
               f"gs://{args.bots_bucket}/uploads/{args.account}/",
               file=sys.stderr)
-    records = [doc_id for c, doc_id in refs if c == "oauth_ranked-tables"]
-    if records:
-        # A ranked table's record names its owner's account (BOT-STORAGE.md, "Deleting an account").
-        print("and its ranked tables' records: gcloud storage rm "
-              + " ".join(f"gs://{args.records_bucket}/{t}.json" for t in records), file=sys.stderr)
     sessions = [doc_id for c, doc_id in refs if c == "oauth_sessions"]
     if sessions:
         print("and its sessions' hand logs: gcloud storage rm -r "

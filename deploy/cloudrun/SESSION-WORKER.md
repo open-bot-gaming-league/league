@@ -9,9 +9,7 @@ the worker scales separately and costs nothing idle
 What it does: the validating subscriber (POST /validate), which files each
 session's tables and, once it closes, its result and after-action boards;
 and the sweep (POST /sweep, mcp/session_sweep.py), called by hand, which
-steps each open session and gives up one that never closes. POST /dead
-stays only until its subscription is deleted (below): it takes a
-delivery and logs it, and does nothing else.
+steps each open session and gives up one that never closes.
 
 ## The cloud resources it needs
 
@@ -159,7 +157,7 @@ Before waves, the server published each plan to a topic and started one
 job to play it. Nothing uses these now; they are deleted once a release
 without that path has served and no rollback past it is planned:
 
-- the push subscription `sessions-plan-dead` (to the worker's `/dead`),
+- the push subscription `sessions-plan-dead` (to the worker's old `/dead`),
   and the plans' dead-letter topic it is on (`session-plans-dead`);
 - the pull subscription `session-plans-job` and the topic `session-plans`;
 - the job `obgl-session` (the one-plan job, not the size classes'
@@ -172,4 +170,4 @@ without that path has served and no rollback past it is planned:
 Keep the account `obgl-session`, the `session-records` topic, its push
 subscription `session-records-validate`, its dead-letter topic
 `session-records-dead` and that topic's hold subscription
-`session-records-dead-hold`: the wave jobs and the worker use them. Once `sessions-plan-dead` is gone, `/dead` goes from the worker.
+`session-records-dead-hold`: the wave jobs and the worker use them.

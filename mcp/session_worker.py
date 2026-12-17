@@ -528,8 +528,7 @@ def push_message(payload: Any) -> tuple[dict, bytes] | None:
 
 def create_app(validator: Validator, sweep: Any = None):
     """The worker's web app: POST /validate takes the validating
-    subscription's pushes, POST /dead the plans' dead-letter subscription's
-    (taken and logged only: see dead), and POST /sweep (if `sweep`, a session_sweep.Sweep) a call to sweep
+    subscription's pushes, and POST /sweep (if `sweep`, a session_sweep.Sweep) a call to sweep
     the sessions left with nothing filed. It is reached only through Cloud Run's own
     check (a private service: the push subscription's account alone may
     invoke it, with an OIDC token Cloud Run verifies), and what it files
@@ -538,20 +537,6 @@ def create_app(validator: Validator, sweep: Any = None):
     from starlette.requests import Request
     from starlette.responses import JSONResponse, Response
     from starlette.routing import Route
-
-    async def dead(request: Request) -> Response:
-        """The plans' dead-letter subscription, kept until it is deleted: a
-        plan of the path before waves, which no job plays any more. Its
-        delivery is taken (204) and logged, and nothing is done with it: a
-        session of that path still open is the sweep's to give up."""
-        try:
-            got = push_message(await request.json())
-        except ValueError:
-            got = None
-        sid = got[0].get("session") if got else None
-        log.warning("session worker: a dead-lettered plan (session %r) taken and not acted on: plans are no longer "
-                    "published, and the sweep gives up any session of them left open", sid)
-        return Response(status_code=204)
 
     async def validate(request: Request) -> Response:
         try:
@@ -581,7 +566,7 @@ def create_app(validator: Validator, sweep: Any = None):
             log.info("session sweep: %s", counts)
         return JSONResponse(counts)
 
-    routes = [Route("/validate", validate, methods=["POST"]), Route("/dead", dead, methods=["POST"])]
+    routes = [Route("/validate", validate, methods=["POST"])]
     if sweep is not None:
         routes.append(Route("/sweep", swept, methods=["POST"]))
     return Starlette(routes=routes)

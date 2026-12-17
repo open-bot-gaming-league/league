@@ -213,11 +213,10 @@ files (`--bots-bucket BOTS_BUCKET`, or `OBGL_BOTS_BUCKET`):
 
     gcloud storage rm -r gs://BOTS_BUCKET/bots/ACCOUNT/ gs://BOTS_BUCKET/uploads/ACCOUNT/
 
-The league no longer plays ranked tables, but what they stored is kept
-(`RECORDS_BUCKET`, the records bucket, and three Firestore collections).
-`delete_account.py` also deletes the account's ranked tables
-(`oauth_ranked-tables`), their list (`oauth_account-ranked`) and its
-badges (`oauth_account-badges`), and prints the command that removes
-their records (`--records-bucket RECORDS_BUCKET`, or
-`OBGL_RECORDS_BUCKET`): a record names its owner's account
-(`seats[0].owner.account`).
+The league no longer plays ranked tables. What they stored in Firestore
+is kept (three collections), and `delete_account.py` also deletes the
+account's ranked tables (`oauth_ranked-tables`), their list
+(`oauth_account-ranked`) and its badges (`oauth_account-badges`). The
+league no longer writes a bucket of ranked tables' records, and
+`delete_account.py` no longer handles one: a project that still has such
+a bucket has it removed by hand.

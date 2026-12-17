@@ -284,26 +284,6 @@ def test_push_endpoint():
     assert w.doc(0)["record"] == json.loads(record(0))
 
 
-def test_the_dead_letter_endpoint_takes_a_plan_and_touches_nothing(caplog):
-    """POST /dead (the plans' dead-letter subscription, until it is
-    deleted): any delivery is taken (204) and logged, and nothing is read
-    or written: a session of that path still open is the sweep's to give up."""
-    from starlette.testclient import TestClient
-
-    class Untouchable:
-        def __getattr__(self, name):
-            raise AssertionError(f"the store was used: {name}")
-
-    client = TestClient(sw.create_app(sw.Validator(Untouchable(), Untouchable())))
-    push = {"message": {"attributes": {"session": SID}, "data": base64.b64encode(PLAN).decode(), "messageId": "1"},
-            "subscription": "projects/p/subscriptions/sessions-plan-dead"}
-    for body in (push, {"nope": 1}):
-        assert client.post("/dead", json=body).status_code == 204
-    assert client.post("/dead", content=b"not json").status_code == 204
-    assert f"a dead-lettered plan (session '{SID}') taken and not acted on" in caplog.text
-    assert "the sweep gives up any session of them left open" in caplog.text
-
-
 def test_the_result_files_the_boards_the_session_pages_read():
     """The stats filed with the result are SessionDir's for the same files."""
     from session_dir import SessionDir
