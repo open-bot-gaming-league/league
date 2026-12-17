@@ -258,15 +258,12 @@ func (w wave) stop(ctx context.Context, log *slog.Logger) func() bool {
 	}
 }
 
-// waveFromEnv is the task the environment describes, and whether it
-// describes one (OBGL_SESSION_ID is set).
-func waveFromEnv(env func(string) string) (wave, bool, error) {
+// waveFromEnv is the task the environment describes; OBGL_SESSION_ID
+// and OBGL_SESSION_RUN_BUCKET are required.
+func waveFromEnv(env func(string) string) (wave, error) {
 	w := wave{session: env("OBGL_SESSION_ID"), bucket: env("OBGL_SESSION_RUN_BUCKET"), execution: env("CLOUD_RUN_EXECUTION")}
-	if w.session == "" {
-		return w, false, nil
-	}
-	if w.bucket == "" || strings.ContainsAny(w.session, "/\n") {
-		return w, true, fmt.Errorf("sessionjob: set OBGL_SESSION_RUN_BUCKET, and an OBGL_SESSION_ID with no / in it")
+	if w.bucket == "" || w.session == "" || strings.ContainsAny(w.session, "/\n") {
+		return w, fmt.Errorf("sessionjob: set OBGL_SESSION_RUN_BUCKET, and an OBGL_SESSION_ID with no / in it")
 	}
 	ints := []struct {
 		name string
@@ -281,7 +278,7 @@ func waveFromEnv(env func(string) string) (wave, bool, error) {
 		}
 		n, err := strconv.Atoi(s)
 		if err != nil || n < v.lo {
-			return w, true, fmt.Errorf("sessionjob: %s must be a whole number from %d, got %q", v.name, v.lo, s)
+			return w, fmt.Errorf("sessionjob: %s must be a whole number from %d, got %q", v.name, v.lo, s)
 		}
 		*v.to = n
 	}
@@ -291,13 +288,13 @@ func waveFromEnv(env func(string) string) (wave, bool, error) {
 	}
 	d, err := strconv.ParseInt(env("OBGL_SESSION_DEADLINE"), 10, 64)
 	if err != nil || d <= 0 {
-		return w, true, fmt.Errorf("sessionjob: OBGL_SESSION_DEADLINE must be a Unix time in seconds, got %q", env("OBGL_SESSION_DEADLINE"))
+		return w, fmt.Errorf("sessionjob: OBGL_SESSION_DEADLINE must be a Unix time in seconds, got %q", env("OBGL_SESSION_DEADLINE"))
 	}
 	w.deadline = time.Unix(d, 0)
 	if s := env("OBGL_SESSION_MEMORY"); s != "" {
 		if err := json.Unmarshal([]byte(s), &w.memory); err != nil {
-			return w, true, fmt.Errorf("sessionjob: OBGL_SESSION_MEMORY must be a JSON object of bot names to bytes: %w", err)
+			return w, fmt.Errorf("sessionjob: OBGL_SESSION_MEMORY must be a JSON object of bot names to bytes: %w", err)
 		}
 	}
-	return w, true, nil
+	return w, nil
 }

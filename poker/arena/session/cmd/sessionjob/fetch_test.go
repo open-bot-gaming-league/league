@@ -56,11 +56,7 @@ func tagged(t *testing.T, tag string) []byte {
 // logged (where a stale artifact is told).
 func fetchWith(t *testing.T, fc fetchCase) (*session.Module, map[string]any, string) {
 	t.Helper()
-	p, b, files := queued(t, 1, 10)
-	var msg planMessage
-	if err := json.Unmarshal(b, &msg); err != nil {
-		t.Fatal(err)
-	}
+	p, msg, files := queued(t, 1, 10)
 	wasm := tagged(t, fc.tag)
 	path := filepath.Join(t.TempDir(), "bot.wasm")
 	if err := os.WriteFile(path, wasm, 0o644); err != nil {

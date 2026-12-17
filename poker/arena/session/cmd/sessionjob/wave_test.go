@@ -61,7 +61,7 @@ func filed(t *testing.T, first, tables, perTask, task int, deadline time.Time) (
 	t.Helper()
 	wasm := tgenWasm(t)
 	files := &fakeFiles{local: map[string]string{}, got: map[string]int{}}
-	msg := planMessage{Modules: map[string]string{}, Data: map[string]map[string]string{}}
+	msg := request{Modules: map[string]string{}, Data: map[string]map[string]string{}}
 	var es []session.Entrant
 	for _, a := range []string{"badger", "jaguar", "cheetah", "anglerfish", "lynx", "orca"} {
 		dir := guests + "tgen/animals/" + a
@@ -486,6 +486,68 @@ func TestWaveRaisedMemory(t *testing.T) {
 	}
 }
 
+// A defender's seat holds it to its reservation (the plan's memory_bytes
+// for it): a real module that grows past its 256 MiB faults there, well
+// under a seat's limit, and its wave table ends on the outgrowth, the
+// entry saying so.
+func TestWaveEndsATableWhenADefenderOutgrowsItsReservation(t *testing.T) {
+	hog, err := session.Build("../../../testdata/guests/membomb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hogPath := filepath.Join(t.TempDir(), "membomb.wasm")
+	if err := os.WriteFile(hogPath, hog, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	files := &fakeFiles{local: map[string]string{}, got: map[string]int{}}
+	req := request{V: 1, Modules: map[string]string{}, Data: map[string]map[string]string{}}
+	var es []session.Entrant
+	for _, b := range []struct{ name, wasm, data string }{
+		{"Badger", tgenWasm(t), guests + "tgen/animals/badger"}, {"Hog", hogPath, ""}, {"Jaguar", tgenWasm(t), guests + "tgen/animals/jaguar"},
+	} {
+		m, err := session.Load(b.name, b.wasm, b.data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		es = append(es, m.Entrant)
+		req.Modules[m.Module] = "gs://bots/modules/" + m.Module
+		files.local["bots/modules/"+m.Module] = b.wasm
+		if m.Data != "" {
+			putData(t, &req, files, m.Data, b.data)
+		}
+	}
+	es[1].Memory = 256 << 20
+	p, err := session.OpenPlan("sess-1", 7, es[0], es[1:], 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Plan, req.PlanSHA = p.JSON(), p.SHA()
+	body, _ := json.Marshal(req)
+	b := &runBucket{fakeFiles: files, objects: map[string][]byte{"run/sessions/sess-1/request.json": body,
+		"run/sessions/sess-1/secret": []byte("s3cret")}, reads: map[string]int{}, fail: map[string]error{}}
+	pub := &published{}
+	w := wave{files: b, records: pub, bucket: "run", session: "sess-1", first: 0, tables: 1, perTask: 1, task: 0,
+		attempt: 1, execution: "exec-a", deadline: time.Now().Add(2 * time.Minute), work: t.TempDir(), now: time.Now,
+		log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	if err := w.play(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	r := lastRecords(t, pub)["0"]
+	hogs := 0
+	for _, e := range r.Entries {
+		if e.Name != "Hog" || e.Fault == "" {
+			continue
+		}
+		hogs++
+		if !e.Outgrew || e.Memory > 256<<20 || e.Memory < 128<<20 {
+			t.Fatalf("Hog: fault %q, outgrew %v, at %d MiB: want a memory fault at its 256 MiB", e.Fault, e.Outgrew, e.Memory>>20)
+		}
+	}
+	if r.Stop != session.StopOutgrowth || hogs == 0 { // each Hog seat may fault in the hand that ends it
+		t.Fatalf("stop %q after %d hands, %d Hog faults in %+v", r.Stop, r.Hands, hogs, r.Entries)
+	}
+}
+
 // A bot with no reservation in its plan is seated with a whole seat, so
 // any raise below that is a lowering.
 func TestRaisedFromNoReservation(t *testing.T) {
@@ -505,20 +567,17 @@ func TestWaveFromEnv(t *testing.T) {
 		"OBGL_SESSION_TABLES": "5", "OBGL_SESSION_PER_TASK": "2", "OBGL_SESSION_DEADLINE": "1800000000",
 		"CLOUD_RUN_TASK_INDEX": "2", "CLOUD_RUN_TASK_ATTEMPT": "0", "CLOUD_RUN_EXECUTION": "obgl-session-c2m4-abc"}
 	env := func(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
-	w, ok, err := waveFromEnv(env(base))
-	if err != nil || !ok || fmt.Sprint(w.numbers()) != "[12]" || w.attempt != 1 || w.deadline.Unix() != 1800000000 ||
+	w, err := waveFromEnv(env(base))
+	if err != nil || fmt.Sprint(w.numbers()) != "[12]" || w.attempt != 1 || w.deadline.Unix() != 1800000000 ||
 		w.execution != "obgl-session-c2m4-abc" || w.bucket != "run" {
-		t.Fatalf("%+v %v %v", w, ok, err)
+		t.Fatalf("%+v %v", w, err)
 	}
 	m := map[string]string{"OBGL_SESSION_MEMORY": `{"Mine v1": 1073741824}`}
 	for a, b := range base {
 		m[a] = b
 	}
-	if w, _, err := waveFromEnv(env(m)); err != nil || w.memory["Mine v1"] != 1<<30 {
+	if w, err := waveFromEnv(env(m)); err != nil || w.memory["Mine v1"] != 1<<30 {
 		t.Fatalf("memory: %v %v", w.memory, err)
-	}
-	if _, ok, err := waveFromEnv(env(map[string]string{})); ok || err != nil {
-		t.Fatalf("no session: %v %v", ok, err)
 	}
 	for k, v := range map[string]string{"OBGL_SESSION_RUN_BUCKET": "", "OBGL_SESSION_ID": "a/b", "OBGL_SESSION_TABLES": "0",
 		"OBGL_SESSION_PER_TASK": "x", "OBGL_SESSION_FIRST": "-1", "OBGL_SESSION_DEADLINE": "", "CLOUD_RUN_TASK_INDEX": "-2",
@@ -528,9 +587,18 @@ func TestWaveFromEnv(t *testing.T) {
 			m[a] = b
 		}
 		m[k] = v
-		if _, ok, err := waveFromEnv(env(m)); !ok || err == nil {
+		if _, err := waveFromEnv(env(m)); err == nil {
 			t.Errorf("%s=%q: no error", k, v)
 		}
+	}
+	// Waves are the only way a session is played: no session named is an error, not a plan to pull.
+	noID := map[string]string{}
+	for a, b := range base {
+		noID[a] = b
+	}
+	delete(noID, "OBGL_SESSION_ID")
+	if _, err := waveFromEnv(env(noID)); err == nil || !strings.Contains(err.Error(), "OBGL_SESSION_ID") {
+		t.Errorf("no session: %v", err)
 	}
 }
 
