@@ -1,6 +1,10 @@
 package main
 
-import "testing"
+import (
+	"io/fs"
+	"syscall"
+	"testing"
+)
 
 func TestTouchEveryPage(t *testing.T) {
 	p := make([]byte, 257*pageStride+1)
@@ -37,5 +41,18 @@ func TestUnknownMode(t *testing.T) {
 	mode = "unknown"
 	if b, err := newBot(); b != nil || err == nil || err.Error() != `limitsbot: unknown mode "unknown"` {
 		t.Fatalf("newBot: got bot=%t, err=%v; want unknown-mode refusal", b != nil, err)
+	}
+}
+
+type unavailableData struct{ err error }
+
+func (d unavailableData) Open(string) (fs.File, error) { return nil, d.err }
+
+func TestUnavailableDataIsEmpty(t *testing.T) {
+	for _, err := range []error{fs.ErrNotExist, syscall.EBADF, fs.ErrPermission} {
+		n, got := dataBytes(unavailableData{err})
+		if n != 0 || got != nil {
+			t.Errorf("data directory error %v: got %d bytes, %v; want no data", err, n, got)
+		}
 	}
 }

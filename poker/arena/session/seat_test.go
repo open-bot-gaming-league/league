@@ -100,6 +100,17 @@ func TestASeatHoldsMemoryAndDataTogether(t *testing.T) {
 	}
 }
 
+func TestLimitsBotStartsWithoutData(t *testing.T) {
+	b, err := SeatWithin(program(t, "limitsbot"), nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	if fault := b.Report().Fault; fault != nil {
+		t.Fatalf("limitsbot without data: %v", fault)
+	}
+}
+
 // The limits bot keeps all its seat leaves it, less the runtime's room,
 // and plays the check's table there without running out: beside no data,
 // and beside 300 MiB, within 32 MiB of the seat less its data.

@@ -2,7 +2,6 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -66,12 +65,13 @@ func retained(data int64) (int, error) {
 	return int(n), nil
 }
 
-// dataBytes is the size of every file in its data (none mounted: 0).
+// dataBytes is the size of every file in its data (absent or unreadable root: 0).
 func dataBytes(data fs.FS) (int64, error) {
 	var n int64
 	err := fs.WalkDir(data, ".", func(name string, d fs.DirEntry, err error) error {
 		if err != nil {
-			if name == "." && errors.Is(err, fs.ErrNotExist) {
+			if name == "." {
+				// An absent or unreadable data root gives the bot no data.
 				return fs.SkipAll
 			}
 			return err
