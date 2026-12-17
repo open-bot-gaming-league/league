@@ -348,7 +348,9 @@ class Boards:
                choice, before the flop: VPIP) and raised before the flop
                (PFR); the hands it played against the challenger (a copy
                and the challenger both put chips in by choice: a call, bet
-               or raise in any round, not a blind alone); its own net, and
+               or raise in any round, not a blind alone); its own net (and
+               net_sq, each seat-hand's net squared and summed, in chips:
+               the spread boards.py ranges bb/100 with), and
                the challenger's net against it: each hand's chips go from
                those who lost them to those who won them, a loser's loss
                shared among the winners as their winnings are, so these
@@ -447,7 +449,7 @@ class Boards:
             if s is me:
                 continue
             o = self.opp.setdefault(s["name"], {"hands": 0, "copies": 0, "seat_hands": 0, "vpip": 0, "pfr": 0,
-                                                "together": 0, "net": 0, "challenger_net": 0, "together_net": 0,
+                                                "together": 0, "net": 0, "net_sq": 0, "challenger_net": 0, "together_net": 0,
                                                 **dict.fromkeys(CBETS, 0)})
             copies[s["name"]] = copies.get(s["name"], 0) + 1
             o["seat_hands"] += 1
@@ -456,6 +458,7 @@ class Boards:
             for k in CBETS:
                 o[k] += s["chair"] in cb[k]
             o["net"] += s["won"] - s["put"]
+            o["net_sq"] += (s["won"] - s["put"]) ** 2  # chips squared, a seat a hand: the boards' spread (boards.py)
             both = s["chair"] in acted and me["chair"] in acted
             if both:
                 together.add(s["name"])

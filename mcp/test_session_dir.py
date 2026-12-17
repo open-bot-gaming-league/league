@@ -327,6 +327,8 @@ def test_the_boards_on_hands_made_by_hand():
     out = b.done(10)
     opp = {o["name"]: o for o in out["opponents"]}
     assert (opp["B"]["hands"], opp["B"]["copies"], opp["B"]["seat_hands"]) == (2, 2, 4)
+    # Each seat-hand's net squared, summed, in chips (the boards' spread): A +100; B -100 twice; C +100.
+    assert (opp["A"]["net_sq"], opp["B"]["net_sq"], opp["C"]["net_sq"]) == (10_000, 20_000, 10_000)
     assert (opp["A"]["vpip"], opp["A"]["pfr"], opp["B"]["vpip"], opp["C"]["vpip"]) == (1, 0, 0, 1)
     # Pots with you: both put chips in by choice. A blind alone is not (B), nor the challenger's checked blind (C).
     assert (opp["A"]["together"], opp["B"]["together"], opp["C"]["together"]) == (1, 0, 0)
