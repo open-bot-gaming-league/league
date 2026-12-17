@@ -26,7 +26,10 @@ answers False), as one gone at the first read is.
                                    added by SessionQueue.add, dropped by
                                    whatever finishes one (drop()), and here
                                    (a sweep's close: one whose drop failed,
-                                   or that is gone)
+                                   or that is gone). A done session leaves
+                                   it only once its boards are filed
+                                   (boards.board): a sweep files them for
+                                   one whose finish could not.
 
 look() is the same reading with nothing done: what a sweep would do now
 (POST /sweep?dry_run=1).
@@ -39,6 +42,7 @@ import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+import boards
 import session_open
 from oauth.store import AuthStore
 
@@ -124,12 +128,16 @@ class Sweep:
                 await self.tick(sid)
                 counts["ticked"] += 1
             elif action == "close":
+                if not await boards.board(self.store, sid):  # a done session's boards first; failed: next sweep
+                    continue
                 await self._drop(sid)
                 counts["closed"] += 1
             else:
                 gone = await self.give_up(sid, last)
                 if gone is None:  # the index kept moving: it is filing after all; look again next sweep
                     continue
+                if gone == "finished" and not await boards.board(self.store, sid):
+                    continue  # its boards are not filed: the next sweep closes it
                 await self._drop(sid)
                 if gone is False:  # the session went meanwhile: closed, as one gone at the first read is
                     counts["closed"] += 1

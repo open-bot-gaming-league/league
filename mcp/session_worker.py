@@ -54,6 +54,7 @@ import anyio.to_thread
 
 from oauth.store import AuthStore
 from session_blobs import Blobs, Differs, chunk_name
+import boards
 import credits
 import session_open
 import session_run
@@ -327,7 +328,10 @@ class Validator:
 
         filed = await self.store.transact(keys, change)
         if filed:
-            await session_sweep.drop(self.store, sid)  # first: it never raises, and needs nothing below
+            # Its boards, then out of the open sessions: neither raises. One whose
+            # boards could not be filed stays open, and a sweep files them (session_sweep).
+            if await boards.board(self.store, sid):
+                await session_sweep.drop(self.store, sid)
             _log_run(sid, filed[ix_key], filed[p_key], docs, now)  # as committed, not as read before
             await self.store.delete(SECRETS, sid)  # nothing more of it is taken
 

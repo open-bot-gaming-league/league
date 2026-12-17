@@ -86,7 +86,7 @@ KINDS = (
     "account-badges",
     "signin-allowlist",
     "session-secrets", "sessions", "account-sessions", "session-sweep", "session-tables", "session-progress", "bot-peaks",
-    "division-pool",
+    "division-pool", "board-log", "board",
     "credits", "credits-reward",
     "feedback", "feedback-rate",
     "live-tables", "live-seats", "ring-visitor-rate", "ring-input",

@@ -90,7 +90,7 @@ COPY poker/arena/cmd/ringtable/static/ ./poker/arena/cmd/ringtable/static/
 COPY mcp/bots.py mcp/bot_web.py mcp/bot_files.py mcp/bot_files_gcs.py ./mcp/
 # The session pages (mcp/session_web.py): off unless OBGL_SESSIONS_DIR or
 # OBGL_SESSION_HANDS_BUCKET is set; the server imports them either way.
-COPY mcp/session_dir.py mcp/session_web.py mcp/session_store.py mcp/session_open.py ./mcp/
+COPY mcp/boards.py mcp/session_dir.py mcp/session_web.py mcp/session_store.py mcp/session_open.py ./mcp/
 # Queuing sessions (mcp/session_queue.py): off unless sessions run in waves
 # (OBGL_SESSION_RUN_BUCKET, below); the server imports it either way. It
 # imports session_sweep.py for the open-sessions record the sweep reads,

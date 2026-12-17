@@ -1,9 +1,10 @@
-"""boards.py: a closed session's leaderboard rows."""
+"""boards.py: a closed session's leaderboard rows, and filing them."""
 import pytest
 
 import boards
+import session_sweep
 import session_open as so
-from test_session_worker import SID, World, backend, chunks, rec, run  # noqa: F401
+from test_session_worker import SID, World, backend, chunks, rec, run, tables_messages  # noqa: F401
 
 ME, YOU = "github:1", "github:2"
 
@@ -117,3 +118,239 @@ def test_a_table_merged_with_its_log_cut_short_gives_its_defenders_no_spread():
     seen = {o["name"]: o["seat_hands"] for o in ix["stats"]["opponents"]}
     assert rows and all(r["hands"] > seen[r["bot"].title()] for r in rows)  # the boards read fewer hands
     assert all((r["n"], r["sum"], r["sumsq"]) == (0, 0, "0") for r in rows)
+
+
+# ---- the log and its window -----------------------------------------------------
+
+def row(hands, sessions=0, **more):
+    return {"hands": hands, "net": hands, "n": hands, "sum": hands, "tables": 1, "points": 1.0, "sumsq": str(hands),
+            "sessions": sessions, **more}
+
+
+def test_the_window_keeps_whole_sessions_newest_first_to_the_one_that_crosses_it(monkeypatch):
+    monkeypatch.setattr(boards, "WINDOW", 100)
+    log = None
+    for k, hands in enumerate((50, 40, 30)):  # oldest first
+        log = boards.logged(log, f"s-{k}", float(k), row(hands, sessions=1))
+    assert [e["sid"] for e in log["entries"]] == ["s-2", "s-1", "s-0"]  # 30 + 40 < 100: the crossing one is kept
+    log = boards.logged(log, "s-3", 3.0, row(30))
+    assert [e["sid"] for e in log["entries"]] == ["s-3", "s-2", "s-1"]  # 30 + 30 + 40 reaches it at s-1
+    assert log["sessions"] == 3  # its own sessions ever, the dropped one too
+    late = boards.logged(log, "s-old", 0.5, row(1))  # filed late, played before: it goes where its time is
+    assert [e["sid"] for e in late["entries"]] == ["s-3", "s-2", "s-1"]
+
+
+def test_past_the_most_entries_the_two_oldest_merge(monkeypatch):
+    monkeypatch.setattr(boards, "ENTRIES_MAX", 3)
+    log = None
+    for k in range(5):
+        log = boards.logged(log, f"s-{k}", float(k), row(10 + k))
+    assert [e["sid"] for e in log["entries"]] == ["s-4", "s-3", "merged"]
+    old = log["entries"][-1]
+    assert (old["at"], old["hands"], old["sumsq"]) == (2.0, 10 + 11 + 12, str(10 + 11 + 12))
+    st = boards.standing({"account": ME, "bot": "b", "version": 1}, log, 9.0)
+    assert (st["hands"], st["sumsq"], st["points"], st["sessions"]) == (sum(range(10, 15)), str(sum(range(10, 15))), 5.0, 0)
+
+
+# ---- filing a closed session -------------------------------------------------------
+
+LEAGUE = {"Jaguar": {"account": "github:1001", "bot": "jaguar", "version": 1},
+          "Badger": {"account": "github:2", "bot": "badger", "version": 3},
+          "Cheetah": {"account": "github:3", "bot": "cheetah", "version": 1}}  # Anglerfish: a house bot
+
+
+def league_world(stop="target", division="league"):
+    """The fixture session (test_session_worker), as a League one, beside
+    another in the sweep's open record."""
+    w = World(stop=stop)
+    store = w.open()
+    run(store.update("sessions", SID, lambda ix: {**ix, "division": division, "seats": LEAGUE}))
+    run(store.put(session_sweep.KIND, session_sweep.OPEN, {SID: {"at": 0.0}, "s-other": {"at": 1.0}}))
+    return w, store
+
+
+def filed(store):
+    return {r["bot"]: (run(store.get(boards.LOG, boards.version_key(r["account"], r["bot"], r["version"]))),
+                       run(store.get(boards.STANDING, boards.version_key(r["account"], r["bot"], r["version"]))))
+            for r in LEAGUE.values()}
+
+
+def test_a_done_league_session_files_each_versions_log_and_standing_once():
+    w, store = league_world()
+    for m in tables_messages():
+        w.send(m)
+    ix = w.index()
+    assert ix["state"] == "done" and ix["boarded"] is True
+    assert run(store.get(session_sweep.KIND, session_sweep.OPEN)) == {"s-other": {"at": 1.0}}
+    got = filed(store)
+    rows = {r["bot"]: r for r in boards.contributions(ix, [w.doc(t)["record"] for t in range(2)], ix["stats"])}
+    assert set(rows) == {"jaguar", "badger", "cheetah"}
+    for bot, (log, st) in got.items():
+        r = rows[bot]
+        assert log["entries"] == [{"sid": SID, "at": ix["updated"], **{k: r[k] for k in boards.SUMS}, "sumsq": r["sumsq"]}]
+        assert log["sessions"] == r["sessions"] == (bot == "jaguar")
+        assert st == {"account": r["account"], "bot": bot, "version": r["version"], "sessions": r["sessions"],
+                      **{k: r[k] for k in boards.SUMS}, "sumsq": r["sumsq"], "updated": ix["updated"]}
+    # A defender's sample is its seat-hands and chips (two Cheetahs a table), exact: as its boards count them.
+    cheetah = next(o for o in ix["stats"]["opponents"] if o["name"] == "Cheetah")
+    assert (rows["cheetah"]["n"], rows["cheetah"]["sum"]) == (cheetah["seat_hands"], round(cheetah["net"] * 100))
+    assert rows["jaguar"]["n"] == ix["result"]["hands"] and rows["jaguar"]["sumsq"] == ix["result"]["sumsq"]
+    assert run(boards.board(store, SID)) is True and filed(store) == got  # again: nothing more
+
+
+def test_boards_that_fail_to_file_keep_it_open_and_a_sweep_files_them(monkeypatch, caplog):
+    w, store = league_world()
+    real = type(store).transact
+
+    async def transact(self, keys, change):
+        if any(k[0] == boards.LOG for k in keys):
+            raise RuntimeError("the store went away")
+        return await real(self, keys, change)
+
+    monkeypatch.setattr(type(store), "transact", transact)
+    for m in tables_messages():
+        w.send(m)
+    assert w.index()["state"] == "done" and "boarded" not in w.index()  # the close stands
+    assert SID in run(store.get(session_sweep.KIND, session_sweep.OPEN))
+    assert f"session {SID} done, but its boards were not filed" in caplog.text
+    sweep = session_sweep.Sweep(store, w.v.fail, w.v.tick, clock=lambda: 1000.0)
+    assert run(sweep.run())["closed"] == 1  # s-other (gone); it stays
+    assert SID in run(store.get(session_sweep.KIND, session_sweep.OPEN))
+    monkeypatch.setattr(type(store), "transact", real)
+    assert run(sweep.run())["closed"] == 1
+    assert run(store.get(session_sweep.KIND, session_sweep.OPEN)) == {} and w.index()["boarded"] is True
+    assert all(log and st for log, st in filed(store).values())
+
+
+def test_a_session_given_up_files_no_boards():
+    """Its stats are partial (a table never sent its last record): nothing
+    of it boards."""
+    w, store = league_world()
+    for m in tables_messages()[:4]:
+        w.send(m)
+    assert run(w.v.fail(SID)) is True
+    assert w.index()["state"] == "failed" and w.index().get("stats") is not None
+    assert run(boards.board(store, SID)) is True
+    assert all(log is None and st is None for log, st in filed(store).values())
+
+
+def test_a_practice_session_files_its_defenses_only():
+    w, store = league_world(division="practice")
+    for m in tables_messages():
+        w.send(m)
+    got = filed(store)
+    assert got["jaguar"] == (None, None) and all(log and st for b, (log, st) in got.items() if b != "jaguar")
+
+
+def test_a_session_finished_as_the_sweep_gives_it_up_leaves_only_once_boarded(monkeypatch):
+    """The sweep goes to give it up, and its close lands first ("finished"):
+    if that close's boards failed, the sweep leaves it open for the next."""
+    w, store = league_world()
+    real = type(store).transact
+    broken = [True]
+
+    async def transact(self, keys, change):
+        if broken[0] and any(k[0] == boards.LOG for k in keys):
+            raise RuntimeError("the store went away")
+        return await real(self, keys, change)
+
+    async def give_up(sid, last):
+        for m in tables_messages():
+            await w.v.handle(*m)
+        return "finished"
+
+    monkeypatch.setattr(type(store), "transact", transact)
+    sweep = session_sweep.Sweep(store, give_up, w.v.tick, clock=lambda: 5000.0)
+    assert run(sweep.run())["finished"] == 0 and SID in run(store.get(session_sweep.KIND, session_sweep.OPEN))
+    broken[0] = False
+    assert run(sweep.run())["closed"] == 1 and w.index()["boarded"] is True
+    assert run(store.get(session_sweep.KIND, session_sweep.OPEN)) == {}
+
+
+def test_only_the_tables_its_result_merged_board():
+    """A table that sent part of its log and no record (its wave ended
+    long ago) is not merged: the session closes with table 0's hands, and
+    the boards are table 0's."""
+    w, store = league_world()
+    for m in chunks(0, 7) + [rec(0)] + chunks(1, 7)[:1]:
+        w.send(m)
+    key = (so.PROGRESS, SID)
+    run(store.transact([key], lambda got: {key: {**got[key], "launches": [{**got[key]["launches"][0],
+                                                                            "ended": 1000.0 - so.DELIVERY_GRACE}]}}))
+    run(w.v.close(SID))
+    ix = w.index()
+    assert ix["state"] == "done" and [t["table"] for t in ix["result"]["table"]] == [0] and ix["boarded"] is True
+    assert w.doc(1) is not None and w.doc(1).get("record") is None
+    _, st = filed(store)["jaguar"]
+    assert st["hands"] == ix["result"]["hands"] == st["n"] and st["tables"] == 1
+
+
+def test_a_table_of_its_result_that_cannot_be_read_files_nothing_and_a_later_sweep_files_it_whole(monkeypatch, caplog):
+    """The close's board write fails; the next sweep can't read one of the
+    tables its result merged: it files nothing (part of the hands beside
+    the whole spread), keeps the session open, and a sweep that reads
+    every table files the complete rows, once."""
+    w, store = league_world()
+    real_transact, real_get = type(store).transact, type(store).get
+    broken, hidden = [True], [False]
+
+    async def transact(self, keys, change):
+        if broken[0] and any(k[0] == boards.LOG for k in keys):
+            raise RuntimeError("the store went away")
+        return await real_transact(self, keys, change)
+
+    async def get(self, kind, key):
+        if hidden[0] and (kind, key) == so.table_key(SID, 1):
+            return None
+        return await real_get(self, kind, key)
+
+    monkeypatch.setattr(type(store), "transact", transact)
+    monkeypatch.setattr(type(store), "get", get)
+    for m in tables_messages():
+        w.send(m)
+    broken[0], hidden[0] = False, True
+    sweep = session_sweep.Sweep(store, w.v.fail, w.v.tick, clock=lambda: 1000.0)
+    run(sweep.run())
+    assert "boarded" not in w.index() and SID in run(store.get(session_sweep.KIND, session_sweep.OPEN))
+    assert all(log is None and st is None for log, st in filed(store).values())
+    assert "tables [1] of its result could not be read" in caplog.text
+    hidden[0] = False
+    run(sweep.run())
+    ix = w.index()
+    assert ix["boarded"] is True and run(store.get(session_sweep.KIND, session_sweep.OPEN)) == {}
+    log, st = filed(store)["jaguar"]
+    assert len(log["entries"]) == 1 and st["hands"] == st["n"] == ix["result"]["hands"] and st["sumsq"] == ix["result"]["sumsq"]
+
+
+def test_a_table_its_result_did_not_merge_is_never_read(monkeypatch):
+    """Only the tables the result merged are read: one it left out (lost
+    with no record) can't block the boards, even if reading it fails."""
+    w, store = league_world()
+    for m in chunks(0, 7) + [rec(0)] + chunks(1, 7)[:1]:
+        w.send(m)
+    key = (so.PROGRESS, SID)
+    run(store.transact([key], lambda got: {key: {**got[key], "launches": [{**got[key]["launches"][0],
+                                                                            "ended": 1000.0 - so.DELIVERY_GRACE}]}}))
+    real = type(store).get
+
+    async def get(self, kind, k):
+        if (kind, k) in (so.table_key(SID, 1), key) and broken[0]:
+            raise TimeoutError("the store timed out")
+        return await real(self, kind, k)
+
+    broken = [False]
+    monkeypatch.setattr(type(store), "get", get)
+    real_transact = type(store).transact
+
+    async def transact(self, keys, change):  # the close's own board write fails, so the sweep files them
+        if any(k[0] == boards.LOG for k in keys) and not broken[0]:
+            raise RuntimeError("the store went away")
+        return await real_transact(self, keys, change)
+
+    monkeypatch.setattr(type(store), "transact", transact)
+    run(w.v.close(SID))
+    ix = w.index()
+    assert ix["state"] == "done" and [t["table"] for t in ix["result"]["table"]] == [0] and "boarded" not in ix
+    broken[0] = True  # table 1 (not merged) and the progress now time out
+    assert run(boards.board(store, SID)) is True and w.index()["boarded"] is True
+    assert filed(store)["jaguar"][1]["tables"] == 1

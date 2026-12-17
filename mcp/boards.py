@@ -1,9 +1,8 @@
 """boards.py: what a closed session gives the leaderboards.
 
 A session's rows, one per coach's version that played in it
-(contributions): the challenger's, and each defending version's. The
-boards sum them over a window (24 hours, 7 days, lifetime), per version
-and per coach. Each row carries what every board reads:
+(contributions): the challenger's, and each defending version's. Each
+row carries what every board reads:
 
     account, bot, version   which version (the index's seats)
     role                    "challenger" (its own session) or "defense"
@@ -23,6 +22,25 @@ defenses. A Practice session's challenger never boards; whether the League
 versions defending in it do is PRACTICE_DEFENSES_COUNT. A Beginner session,
 and one filed before the index named its division and seats, gives none.
 House bots take places at a table and have no row.
+
+Once a session is done its rows are filed (board()), each version's in
+two records, in one transaction with the session's index (marked
+"boarded", so a session is filed once):
+
+    store "board-log" <version>   {sessions, entries}: the version's own
+                                  sessions ever, and its rows newest first
+                                  (each with its session id and when the
+                                  session closed, "at"), as many as reach
+                                  WINDOW hands (whole sessions: the one
+                                  that crosses it is kept); past
+                                  ENTRIES_MAX the two oldest are merged
+                                  into one (session "merged")
+    store "board"     <version>   its standing: account, bot, version,
+                                  sessions, and its log's entries summed
+                                  (hands is the hands sampled)
+
+<version> is version_key(). The log keeps when each entry was played, so
+a board over a time window can be read from it too.
 """
 
 from __future__ import annotations
@@ -30,8 +48,22 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+import logging
+
 import division_pool
+import session_open
 from session_dir import BIG_BLIND
+from oauth.store import AuthStore
+
+log = logging.getLogger("obgl.sessions")
+
+LOG, STANDING, SESSIONS = "board-log", "board", "sessions"
+# A version's sample: its latest hands, whole sessions, until they reach this.
+WINDOW = 1_000_000
+# The most entries a version's log keeps: past it the two oldest merge.
+ENTRIES_MAX = 400
+# What an entry, and a standing, sums (sumsq too, as a decimal string).
+SUMS = ("hands", "net", "n", "sum", "tables", "points")
 
 # 10/6/4/3/2/1 for first to sixth by chips won at a table; 0 below sixth.
 POINTS = (10, 6, 4, 3, 2, 1)
@@ -79,12 +111,13 @@ def placements(records: Iterable[Mapping[str, Any]]) -> dict[str, tuple[int, flo
 def contributions(index: Mapping[str, Any], records: list[Mapping[str, Any]],
                   stats: Mapping[str, Any] | None) -> list[dict]:
     """A closed session's rows (module docstring): `records` its tables'
-    records as merged into its result, `stats` its boards (the defenders'
-    spread: each opponent's seat_hands, net (in big blinds, as the
-    boards give it) and net_sq (chips squared); None: not known). [] if it counts for none.
-    A row's n, sum and sumsq are its spread: n 0 when not known (no
-    boards, or boards that read other hands than its records), so its
-    hands and net still count and its spread is left out."""
+    records as merged into its result, `stats` its boards (a defender's
+    spread: its seat_hands, net in big blinds, and net_sq in chips squared;
+    None: not known). [] if it counts for none. n and sum are a version's
+    seat-hands and chips from the records, exact. Its spread is known only
+    when the boards read the same hands and net as its records (a table
+    merged with its log cut short, lost, reads fewer); else n, sum and
+    sumsq are 0, and its hands and net still count."""
     own, defenses = counts(index)
     if not (own or defenses):
         return []
@@ -97,11 +130,11 @@ def contributions(index: Mapping[str, Any], records: list[Mapping[str, Any]],
                 net[e["name"]] = net.get(e["name"], 0) + e["net"]
     placed = placements(records)
     # A defender's spread from its boards, only when they read the same hands
-    # as its records: a table merged with its log cut short (lost) reads fewer,
-    # and a spread of some of its hands is not one of all of them.
-    spread = {o["name"]: (o["seat_hands"], round(o["net"] * BIG_BLIND), str(o["net_sq"]))
-              for o in (stats or {}).get("opponents", []) if "net_sq" in o}
-    spread = {name: s for name, s in spread.items() if s[:2] == (hands.get(name), net.get(name))}
+    # and chips as its records: a spread of some of its hands is not one of all.
+    # (The boards' net is in big blinds to 2 places: exact in chips while a big
+    # blind is 100; at another a spread can only fail to match, never mismatch.)
+    spread = {o["name"]: str(o["net_sq"]) for o in (stats or {}).get("opponents", [])
+              if "net_sq" in o and (o["seat_hands"], round(o["net"] * BIG_BLIND)) == (hands.get(o["name"]), net.get(o["name"]))}
     result = index.get("result") or {}
     challenger = index["plan"].get("challenger", {}).get("name")
     rows = []
@@ -109,13 +142,91 @@ def contributions(index: Mapping[str, Any], records: list[Mapping[str, Any]],
         mine = name == challenger
         if not hands.get(name) or not (own if mine else defenses):
             continue
-        if mine and result.get("sumsq") is not None:
-            n, total, sumsq = result["hands"], result["net"], str(result["sumsq"])
+        # Its spread: the challenger's from its result, a defender's from the boards.
+        if mine:
+            sumsq = str(result["sumsq"]) if result.get("sumsq") is not None else None
         else:
-            n, total, sumsq = spread.get(name, (0, 0, "0"))
+            sumsq = spread.get(name)
+        n, total, sumsq = (hands[name], net[name], sumsq) if sumsq is not None else (0, 0, "0")
         tables, points = placed.get(name, (0, 0.0))
         rows.append({"account": who["account"], "bot": who["bot"], "version": who["version"],
                      "role": "challenger" if mine else "defense", "sessions": 1 if mine else 0,
                      "hands": hands[name], "net": net[name], "n": n, "sum": total, "sumsq": sumsq,
                      "tables": tables, "points": points})
     return rows
+
+
+def version_key(account: str, bot: str, version: int) -> str:
+    """A version's key in the boards' records: account~bot~version (a
+    bot's name has no "~", bots.NAME)."""
+    return f"{account}~{bot}~{version}"
+
+
+def logged(log: Mapping[str, Any] | None, sid: str, at: float, row: Mapping[str, Any]) -> dict:
+    """A version's log (module docstring) with session `sid`'s row added,
+    closed at `at`."""
+    entries = [{"sid": sid, "at": at, **{k: row[k] for k in SUMS}, "sumsq": row["sumsq"]},
+               *(log or {}).get("entries", [])]
+    entries.sort(key=lambda e: e["at"], reverse=True)
+    kept, hands = [], 0
+    for e in entries:
+        if hands >= WINDOW:
+            break
+        kept.append(e)
+        hands += e["hands"]
+    while len(kept) > ENTRIES_MAX:
+        newer, older = kept[-2], kept[-1]
+        kept[-2:] = [{"sid": "merged", "at": newer["at"], **{k: newer[k] + older[k] for k in SUMS},
+                      "sumsq": str(int(newer["sumsq"]) + int(older["sumsq"]))}]
+    return {"sessions": (log or {}).get("sessions", 0) + row["sessions"], "entries": kept}
+
+
+def standing(row: Mapping[str, Any], log: Mapping[str, Any], at: float) -> dict:
+    """A version's standing (module docstring) from its log."""
+    entries = log["entries"]
+    return {"account": row["account"], "bot": row["bot"], "version": row["version"], "sessions": log["sessions"],
+            **{k: sum(e[k] for e in entries) for k in SUMS},
+            "sumsq": str(sum(int(e["sumsq"]) for e in entries)), "updated": at}
+
+
+async def board(store: AuthStore, sid: str) -> bool:
+    """File a done session's rows (module docstring), once: its index
+    marked boarded with them. Its records are its merged tables' (its
+    result's: every one of them read, else nothing is filed and it waits
+    for a sweep), its spread its stats; a session not done (a failed one's
+    stats are partial) files none. True when nothing is left to do (done
+    now or before, or nothing to file); False if it could not be filed
+    (logged, never raised): its sweep entry should stay, so a sweep files
+    it (session_sweep)."""
+    try:
+        index = await store.get(SESSIONS, sid)
+        if index is None or index.get("state") != "done" or index.get("boarded") or not any(counts(index)):
+            return True
+        merged = {t["table"] for t in index["result"]["table"]}
+        docs = {t: await store.get(*session_open.table_key(sid, t)) for t in sorted(merged)}  # its tables only
+        records = {t: d["record"] for t, d in docs.items() if d is not None and d.get("record") is not None}
+        if set(records) != merged:  # a table read short would board part of its hands with all of its spread
+            log.warning("session %s done, but tables %s of its result could not be read: its boards wait for a sweep",
+                        sid, sorted(merged - set(records)))
+            return False
+        rows = contributions(index, [records[t] for t in sorted(records)], index.get("stats"))
+        at = index.get("updated", 0)
+        keys = {version_key(r["account"], r["bot"], r["version"]) for r in rows}
+        ix_key = (SESSIONS, sid)
+
+        def change(got):
+            ix = got[ix_key]
+            if ix is None or ix.get("boarded"):  # filed before (a retry, a sweep)
+                return None
+            out = {ix_key: {**ix, "boarded": True}}
+            for r in rows:
+                k = version_key(r["account"], r["bot"], r["version"])
+                log_ = logged(got[(LOG, k)], sid, at, r)  # a version has one row a session (its seats)
+                out[(LOG, k)], out[(STANDING, k)] = log_, standing(r, log_, at)
+            return out
+
+        await store.transact([ix_key, *((kind, k) for k in sorted(keys) for kind in (LOG, STANDING))], change)
+        return True
+    except Exception:
+        log.exception("session %s done, but its boards were not filed (a sweep will)", sid)
+        return False
