@@ -33,7 +33,8 @@ RUN go build -ldflags "-X github.com/open-bot-gaming-league/league/poker/arena/s
 RUN go build -ldflags "-X github.com/open-bot-gaming-league/league/poker/arena/session.stampedRevision=${OBGL_GIT_SHA}" -o /out/ringtable ./cmd/ringtable
 # sessionplan draws a session's plan for the server (mcp/session_queue.py).
 RUN go build -ldflags "-X github.com/open-bot-gaming-league/league/poker/arena/session.stampedRevision=${OBGL_GIT_SHA}" -o /out/sessionplan ./session/cmd/sessionplan
-# sessionjob plays a queued session: the session job (session-job.yaml).
+# sessionjob plays a session's tables, one wave task at a time: the wave jobs
+# (mcp/session_jobs.py writes them).
 RUN go build -ldflags "-X github.com/open-bot-gaming-league/league/poker/arena/session.stampedRevision=${OBGL_GIT_SHA}" -o /out/sessionjob ./session/cmd/sessionjob
 
 # ---- stage 1b: the six-seat house bots as wasm modules ------------------
@@ -90,8 +91,8 @@ COPY mcp/bots.py mcp/bot_web.py mcp/bot_files.py mcp/bot_files_gcs.py ./mcp/
 # The session pages (mcp/session_web.py): off unless OBGL_SESSIONS_DIR or
 # OBGL_SESSION_HANDS_BUCKET is set; the server imports them either way.
 COPY mcp/session_dir.py mcp/session_web.py mcp/session_store.py mcp/session_open.py ./mcp/
-# Queuing sessions for the session job (mcp/session_queue.py): off unless
-# OBGL_SESSION_PLANS_TOPIC is set; the server imports it either way. It
+# Queuing sessions (mcp/session_queue.py): off unless sessions run in waves
+# (OBGL_SESSION_RUN_BUCKET, below); the server imports it either way. It
 # imports session_sweep.py for the open-sessions record the sweep reads,
 # credits.py for the balance a session is paid from, and division_pool.py
 # for the divisions and pools (bots.py files versions into a pool too).
@@ -183,12 +184,12 @@ ENV OBGL_BOTCHECK=/app/arena/bin/botcheck
 # the server's folder's (/app), as the ring table's pool is (entrypoint.sh).
 ENV OBGL_BOTCHECK_HOUSE="Badger=./arena/ring/tgen.wasm@./arena/ring/animals/badger Anglerfish=./arena/ring/tgen.wasm@./arena/ring/animals/anglerfish Jaguar=./arena/ring/tgen.wasm@./arena/ring/animals/jaguar Cheetah=./arena/ring/tgen.wasm@./arena/ring/animals/cheetah"
 ENV OBGL_BOTCHECK_NATIVE=./arena/ring/native
-# Sessions: how the server draws a plan, and the house pool. Where plans
-# go (OBGL_SESSION_PLANS_TOPIC) and the job it starts (OBGL_SESSION_JOB)
-# are the deploy's to set; until they are, no session is queued.
+# Sessions: how the server draws a plan, and the house pool. Where they
+# run (OBGL_SESSION_RUN_BUCKET, OBGL_SESSION_WAVES) is the deploy's to set;
+# until it is, no session is queued.
 ENV OBGL_SESSIONPLAN=/app/arena/bin/sessionplan
 ENV OBGL_SESSION_POOL=/app/session-pool.json
-# The session job (the same image) loads the pool's modules from the
+# The wave jobs (the same image) load the pool's modules from the
 # artifacts compiled above, rather than compiling them at every table.
 ENV OBGL_SESSION_NATIVE=/app/arena/ring/native
 # The git sha this image was built from, served at GET /version on the
