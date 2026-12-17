@@ -439,7 +439,8 @@ class Validator:
         sweep found nothing filed): in one write, state failed and its
         boards: whole ones if its run is in fact complete, else from
         whatever each table's chunks hold without a gap, marked partial.
-        True when given up; "finished" if a result is filed (before the
+        A session whose run never began, and whose index records the price
+        taken for it, is given that price back in that write, once. True when given up; "finished" if a result is filed (before the
         call, or while it ran: nothing was given up); False if there is no
         such session; None if the index kept moving
         while the boards were read (the dead letter is then delivered
@@ -463,6 +464,7 @@ class Validator:
                 # Nothing to build: failed alone, if the index is still as read (no run begun, or
                 # these whole boards); else read again.
                 key, run, whole = (SESSIONS, sid), _run(index), _whole(index.get("stats"))
+                c_key = (credits.KIND, index["owner"])
                 filed = []
 
                 def mark(got, run=run, whole=whole):
@@ -472,9 +474,19 @@ class Validator:
                             or _whole(ix.get("stats")) != whole or not quiet(ix)):
                         return None
                     filed.append(True)
-                    return {key: {**ix, "state": "failed", "updated": self.clock()}}
+                    out = {key: {**ix, "state": "failed", "updated": self.clock()}}
+                    if not ix.get("attempt") and not ix.get("refunded") and ix.get("price"):
+                        # Its run never began: nothing played, so its owner's price is given back, as an
+                        # open session's that never came up is (_close_unplayed). Only a price the index
+                        # records was taken: an index with none may be from before sessions were paid for,
+                        # never charged.
+                        back = credits.refunded(got[c_key], ix["price"])
+                        if back is not None:  # else the balance was deleted (the account is going)
+                            out[key]["refunded"] = ix["price"]
+                            out[c_key] = back
+                    return out
 
-                await self.store.transact([key], mark)
+                await self.store.transact([key, c_key], mark)
                 if filed:
                     await session_sweep.drop(self.store, sid)
                     return True

@@ -10,7 +10,8 @@ done or failed and, if nothing has been filed for it for STALE seconds
 (its index's updated, or its queued_at, or the sweep's own last restart
 of it), starts one more execution of the session job, which takes any
 plan waiting. After RESTARTS restarts with still nothing filed, it gives
-the session up: give_up(session id, quiet since), the session worker's
+the session up (at once, with no session job configured to start: one
+can never be restarted): give_up(session id, quiet since), the session worker's
 fail() (state failed, with the boards of whatever was filed, marked
 partial), as a dead-lettered plan is. quiet since is the time the sweep
 found nothing filed after; fail() checks it inside its own write, so a
@@ -125,7 +126,10 @@ class Sweep:
             last = max(index.get("queued_at", 0), index.get("updated", 0), entry.get("at", 0))
             if now - last < self.stale:
                 continue
-            out.append((sid, entry, "give_up" if entry.get("restarts", 0) >= self.restarts else "restart", last))
+            # With no session job to start (fixed sessions are no longer run), one quiet this long is given
+            # up at once: restarting it is not possible, and waiting would keep it, and its price, forever.
+            done_trying = self.starter is None or entry.get("restarts", 0) >= self.restarts
+            out.append((sid, entry, "give_up" if done_trying else "restart", last))
         return out
 
     async def run(self) -> dict[str, int]:
@@ -153,10 +157,9 @@ class Sweep:
                 elif gone == "finished":  # its result was filed meanwhile: nothing was given up
                     counts["finished"] += 1
                 else:
-                    log.warning("session %s given up after %d restarts with nothing filed", sid, entry.get("restarts", 0))
+                    log.warning("session %s given up after %d restarts with nothing filed for %d s", sid,
+                                entry.get("restarts", 0), int(now - last))
                     counts["given_up"] += 1
-            elif self.starter is None:
-                log.warning("session %s has had nothing filed for %d s, and there is no session job to start", sid, int(now - last))
             elif await self._claim(sid, entry, now):  # else another sweep took it
                 counts["restarted"] += 1
                 await jobs.start(self.starter, log, f"session {sid} restarted ({entry.get('restarts', 0) + 1} of {self.restarts}), "

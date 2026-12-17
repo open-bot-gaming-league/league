@@ -791,7 +791,7 @@ def test_a_dead_letter_with_nothing_to_build_rereads_if_a_run_began_meanwhile():
     async def transact(keys, change):
         if not staged:  # the first attempt's plan echo lands between the read and the write
             staged.append(1)
-            await real(keys, lambda got: {k: {**v, "attempt": 1, "started": 1000, "state": "playing", "echo": True, "tables": {}, "chunks": {}} for k, v in got.items()})
+            await real([("sessions", SID)], lambda got: {k: {**v, "attempt": 1, "started": 1000, "state": "playing", "echo": True, "tables": {}, "chunks": {}} for k, v in got.items()})
         return await real(keys, change)
 
     store.transact = transact
@@ -847,6 +847,37 @@ def test_the_sweep_gives_up_only_a_session_still_quiet_when_it_writes():
     assert w.index()["state"] == "playing" and w.index().get("stats") is None
     assert run(w.v.fail(SID, quiet_since=1000.0)) is True  # quiet since its last filing
     assert w.index()["state"] == "failed"
+
+
+def test_a_session_given_up_before_its_run_began_has_its_price_given_back():
+    """Nothing played (no run began): failed, and its owner's price given
+    back in the same write, as an open session's that never came up is.
+    One whose run began (partly played, or wholly with no result), or
+    whose index records no price (filed before sessions were paid for, so
+    never charged), is failed with no refund."""
+    import credits
+    for begun in (False, "partly", "wholly", "unpriced"):
+        w = World()
+        store = w.open()
+        owner = w.index()["owner"]
+        if begun == "unpriced":  # filed before sessions were paid for: no price taken, none given back
+            run(store.update("sessions", SID, lambda ix: {k: v for k, v in ix.items() if k != "price"}))
+        else:
+            run(store.update("sessions", SID, lambda ix: {**ix, "price": 137}))
+        run(store.put(credits.KIND, owner, {"balance": 50, "day": "2026-12-16"}))
+        if begun == "partly":
+            assert w.send(msg("plan", PLAN)).status == "filed"
+        elif begun == "wholly":  # every table's boards, and no result
+            for m in everything()[:-1]:
+                w.send(m)
+        assert run(w.v.fail(SID)) is True
+        ix, bal = w.index(), run(store.get(credits.KIND, owner))["balance"]
+        if begun:
+            assert ix["state"] == "failed" and "refunded" not in ix and bal == 50, begun
+        else:
+            assert ix["state"] == "failed" and ix["refunded"] == 137 and bal == 50 + 137
+            run(w.v.fail(SID))  # a second give-up (a dead letter delivered again): given back once
+            assert run(store.get(credits.KIND, owner))["balance"] == bal
 
 
 def test_a_dead_letter_fails_a_session_however_recently_filed():

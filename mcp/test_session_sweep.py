@@ -89,6 +89,24 @@ async def test_a_session_that_never_files_is_given_up_after_its_restarts():
 
 
 @pytest.mark.asyncio
+async def test_a_stale_session_with_no_job_to_start_is_given_up_at_once():
+    """No session job (fixed sessions are no longer run): a session quiet
+    for STALE is given up then, with no restarts, not logged forever."""
+    store, clock = MemoryStore(), Clock()
+    await queued(store, "s-1", clock.t)
+    gave = []
+    s, _, _ = sweep(store, clock, gave)
+    s.starter = None
+    clock.t += STALE - 1
+    assert await s.run() == {"restarted": 0, "given_up": 0, "closed": 0, "finished": 0, "ticked": 0}
+    clock.t += 1
+    assert (await s.look())[0]["action"] == "give_up"
+    assert await s.run() == {"restarted": 0, "given_up": 1, "closed": 0, "finished": 0, "ticked": 0}
+    assert gave == [("s-1", 1000.0)] and (await store.get("sessions", "s-1"))["state"] == "failed"
+    assert await store.get(KIND, OPEN) == {}
+
+
+@pytest.mark.asyncio
 async def test_a_give_up_that_finds_the_index_moving_is_tried_again():
     store, clock = MemoryStore(), Clock()
     await queued(store, "s-1", clock.t)
