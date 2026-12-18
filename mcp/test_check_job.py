@@ -5,6 +5,7 @@ one asked for, signed with that check's secret."""
 import hashlib
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -233,9 +234,21 @@ def test_the_check_job_imports_no_store_and_refuses_one(tmp_path, botcheck):
     probe = ("import sys, runpy; sys.argv = ['check_job.py']; runpy.run_path('check_job.py', run_name='__main__'); "
              "bad = sorted(m for m in sys.modules if m.split('.')[0] in ('oauth', 'bots', 'credits', 'session_queue') "
              "or m.startswith('google.cloud.firestore')); print('STORE', bad)")
+    env["OBGL_AUTH_STORE"] = ""  # as check-job.yaml blanks the image's
     done = subprocess.run([sys.executable, "-c", probe], cwd=HERE, env=env, capture_output=True, text=True, timeout=60)
     assert done.returncode == 0 and "STORE []" in done.stdout, (done.stdout, done.stderr)
     assert LocalBlobs(str(tmp_path / "checks")).get("checks/s/1-x/verdict.json") is not None
     for k in check_job.STORE_ENV:
         held = subprocess.run([sys.executable, "check_job.py"], cwd=HERE, env={**env, k: "x"}, capture_output=True, text=True, timeout=60)
         assert held.returncode != 0 and "must not reach the store" in held.stderr, (k, held.stderr)
+
+
+def test_the_check_jobs_deploy_sets_no_store():
+    """check-job.yaml: its own account, the image's store setting blanked,
+    no other store env, and the command the image runs."""
+    with open(os.path.join(HERE, "..", "deploy", "cloudrun", "check-job.yaml"), encoding="utf-8") as f:
+        text = f.read()
+    names = dict(re.findall(r'- name: (\w+)\n\s+value: (.*)', text))
+    assert names["OBGL_AUTH_STORE"] == '""' and not set(check_job.STORE_ENV) - {"OBGL_AUTH_STORE"} & set(names), names
+    assert "serviceAccountName: obgl-check@PROJECT.iam.gserviceaccount.com" in text
+    assert 'command: ["python", "./mcp/check_job.py"]' in text

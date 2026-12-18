@@ -44,6 +44,7 @@ print("\n".join(r + ";" + m for r, m in grants) if grants else ";")' ;;
     [ "${STUB_EXISTS:-0}" = 1 ] || exit 1
     case "$all" in
       *" buckets describe "*-bots" "*) echo "${STUB_BOTS-123456,US-WEST1,STANDARD,True,enforced,0,1,Delete,8,uploads/}" ;;
+      *" buckets describe "*-checks" "*) echo "${STUB_CHECKS-123456,US-WEST1,STANDARD,True,enforced,0,1,Delete,1}" ;;
       *" databases describe "*) echo "${STUB_DATABASE-FIRESTORE_NATIVE,us-west1,DELETE_PROTECTION_ENABLED}" ;;
       *" repositories describe "*) echo "${STUB_REGISTRY-DOCKER}" ;;
       *" run services describe "*) echo "${STUB_RING-obgl-ring@example-staging.iam.gserviceaccount.com,90}" ;;
@@ -114,6 +115,9 @@ wrong "bots bucket with soft delete" "-bots " STUB_BOTS=123456,US-WEST1,STANDARD
 wrong "bots bucket without the lifecycle rule" "-bots " STUB_BOTS=123456,US-WEST1,STANDARD,True,enforced,0,0,,,
 wrong "bots bucket of another project" "-bots " STUB_BOTS=654321,US-WEST1,STANDARD,True,enforced,0,1,Delete,8,uploads/
 wrong "bots bucket in another region" "-bots " STUB_BOTS=123456,US-EAST1,STANDARD,True,enforced,0,1,Delete,8,uploads/
+wrong "checks bucket with soft delete" "-checks " STUB_CHECKS=123456,US-WEST1,STANDARD,True,enforced,604800,1,Delete,1
+wrong "checks bucket whose answers outlive a day" "-checks " STUB_CHECKS=123456,US-WEST1,STANDARD,True,enforced,0,1,Delete,30
+wrong "checks bucket without public access prevention" "-checks " STUB_CHECKS=123456,US-WEST1,STANDARD,True,inherited,0,1,Delete,1
 wrong "registry of another format" " repositories describe " STUB_REGISTRY=MAVEN
 wrong "database without delete protection" " databases describe " STUB_DATABASE=FIRESTORE_NATIVE,us-west1,DELETE_PROTECTION_DISABLED
 wrong "database in Datastore mode" " databases describe " STUB_DATABASE=DATASTORE_MODE,us-west1,DELETE_PROTECTION_ENABLED
@@ -236,7 +240,15 @@ STUB_EXISTS=1 PATH="$T/nopy" "$T/nopy/bash" "$HERE/setup.sh" "${ARGS[@]}" > /dev
 [ "$rc" = 4 ] || fail "a python3 that fails: expected exit 4, got $rc"
 grep -q -E 'S[0-9]+ python3 could not read the policy \(exit 1\)' "$T/nopy.err" || fail "a python3 that fails: the message does not say so"
 
-# 6. Refuses other projects and missing arguments, calling nothing.
+# 6. The check job's account, where coaches' code runs, gets no project
+# role (so no store) and exactly its two bucket grants.
+grants=$(grep -F 'serviceAccount:obgl-check@' "$T/dry" | sed -E 's/^S[0-9]+ [a-z]+ +//')
+! grep -q 'projects add-iam-policy-binding' <<< "$grants" || fail "the check job's account got a project role"
+[ "$(grep -c 'add-iam-policy-binding' <<< "$grants")" = 2 ] || fail "the check job's account has grants beyond its two buckets"
+grep -q 'gs://example-staging-bots .*roles/storage.objectViewer' <<< "$grants" || fail "the check job can't read the bots"
+grep -q 'gs://example-staging-checks .*roles/storage.objectCreator' <<< "$grants" || fail "the check job can't write its answers"
+
+# 7. Refuses other projects and missing arguments, calling nothing.
 : > "$STUB_CALLS"
 for bad in example example-staging-2 staging; do
   rc=0

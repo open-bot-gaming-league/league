@@ -56,10 +56,14 @@ same data uploads only its module, and no account can name another's files.
 
 ## Names
 
-The job and its account are named in its file only: `finalize-job.yaml`
+Each job and its account are named in its file only: `finalize-job.yaml`
 (`FINALIZE_JOB`, its `metadata.name`; `FINALIZE_ACCOUNT`, its
-`serviceAccountName`), and the code finds the job by its environment
-variable (`OBGL_FINALIZE_JOB`). `SERVICE_ACCOUNT` is the service's
+`serviceAccountName`) and `check-job.yaml` (`CHECK_JOB`, `obgl-check`;
+`CHECK_ACCOUNT`, `obgl-check`). The code finds them by environment
+variables: the service, the finalize job (`OBGL_FINALIZE_JOB`); the
+finalize job, the check job and its bucket (`OBGL_CHECK_JOB`,
+`OBGL_CHECK_BUCKET`: `CHECKS_BUCKET`, `PROJECT-checks`, made by
+`deploy/staging/setup.sh`). `SERVICE_ACCOUNT` is the service's
 (CLOUDRUN.md).
 
 ## IAM
@@ -73,8 +77,12 @@ no signed URLs (no `iam.serviceAccountTokenCreator`). It gets
 The finalize job's account, `FINALIZE_ACCOUNT`, gets:
 
 - `roles/storage.objectUser` on the bucket: it reads uploads back, copies
-  them to `bots/` (rewrite) and deletes them, and writes each module's
-  machine code beside it (`bots/<account>/<sha256>.native`);
+  them to `bots/` (rewrite) and deletes them, and keeps each module's
+  machine code beside it (`bots/<account>/<sha256>.native`), as the check
+  job made it;
+- `roles/storage.objectViewer` on `CHECKS_BUCKET` (the check job's
+  answers), and, on `CHECK_JOB`, `run.jobs.runWithOverrides` and
+  `run.executions.get` (one execution per check, read until it ends);
 - `roles/datastore.user` on the project (the submissions, the queue, the
   account's versions: Firestore);
 - what the service has for sessions, since it files each version's
@@ -89,6 +97,17 @@ The finalize job's account, `FINALIZE_ACCOUNT`, gets:
 
     gcloud run jobs add-iam-policy-binding FINALIZE_JOB --project PROJECT --region REGION \
         --member serviceAccount:SERVICE_ACCOUNT --role roles/run.invoker
+
+The check job's account, `CHECK_ACCOUNT`, runs coaches' code and gets
+nothing else: `roles/storage.objectViewer` on the bots' bucket (it reads
+a submission's uploads at the generations the finalize job names, and the
+account's earlier files) and `roles/storage.objectCreator` on
+`CHECKS_BUCKET` (it writes each answer once; it can't overwrite or
+delete). No project role: it can't reach the store. Nothing else may be
+granted to it, or to any account a job or service that runs coaches' code
+runs as (the check job, the session jobs, the ring table service): that
+is what keeps a module that breaks out of its sandbox away from the
+accounts (CLOUDRUN.md, "No coach's code near the store").
 
 ## Turning it on
 
@@ -121,6 +140,24 @@ the finalize job's (`finalize-job.yaml`, `python ./mcp/finalize.py run`):
 1 vCPU and 4 GiB, scaled to zero between submissions. It checks the
 queue's head under a 2-minute lease it renews every 40 s, one submission
 at a time, and exits when the queue is empty.
+
+The finalize job holds the store, so it runs no coach's code. It reads
+every file back and checks sizes and sha256 itself; the module is checked
+in the check job (`check-job.yaml`, `python ./mcp/check_job.py`), one
+execution per check, which the finalize job starts and waits for, holding
+its lease. The execution gets the check's request, a place in
+`CHECKS_BUCKET` to answer (`checks/<submission>/<start>-<random>/`) and a
+secret made for that check (its env). It runs every botcheck step below
+and writes the native artifact and a verdict signed with that secret
+(HMAC-SHA256). The finalize job takes the verdict only if the execution
+succeeded, the MAC is its secret's, and the verdict names that
+submission, start and place, is of a verdict's shape, and names the
+native artifact found beside it. Anything else is a check the league
+could not finish, as a botcheck failure is: the start counts, and after 3
+the submission is rejected. A module that breaks out of its sandbox there
+holds only its own check's secret, so it can lie only about itself, and
+every table still bounds it. A check job adds a cold start (unmeasured)
+to each submission.
 
 Every six-seat bot that passes is first asked whether its module fits
 beside its data (`botcheck -data-bytes`, every bot, measured or not: it
@@ -175,7 +212,7 @@ small one. The worst case the limits allow is about that module keeping
 all of its seat: about 2.0 GB for botcheck, plus up to 0.13 GB of data
 on the in-memory disk and about 0.1 GB of the runner's Python, about 2.2
 GB, past a 2 GiB job's 2.15 GB. That 2.2 GB is an estimate added up from
-the measurements above, not a measured peak; the job has 4 GiB (the most
+the measurements above, not a measured peak; the check job has 4 GiB (the most
 1 vCPU takes), headroom over it. The neural
 house bot, a 5.7 MB module using 43 MiB, measures at 0.54 GB.
 
@@ -184,14 +221,15 @@ when a coach's program asks after a submission still waiting that no
 runner holds, if none was started in the last 2 minutes: a start that
 failed, or a runner that died, is made up by the next ask. The longest
 check (1 GiB read back at the 100 MB/s or more a single stream from Cloud
-Storage should give, the module check, the measurement, the copy to
-`bots/`) is a minute or two; the task's timeout is an hour, and the runner takes no new
-submission after 50 minutes (`OBGL_FINALIZE_STOP_AFTER=3000`). A runner
+Storage should give, the check job's execution, at most 10 minutes and 2 for its start,
+the copy to `bots/`) is under 15 minutes; the task's timeout is an hour, and the runner takes no new
+submission after 40 minutes (`OBGL_FINALIZE_STOP_AFTER=2400`). A runner
 stopped part way loses nothing: the next one checks the submission again,
 and after 3 starts it is rejected as interrupted.
 
-Create the job (IMAGE the service's image, the same tag):
+Create the jobs (IMAGE the service's image, the same tag), the check job first:
 
+    gcloud run jobs replace deploy/cloudrun/check-job.yaml --project PROJECT --region REGION
     gcloud run jobs replace deploy/cloudrun/finalize-job.yaml --project PROJECT --region REGION
 
 By hand, for a submission that waits:

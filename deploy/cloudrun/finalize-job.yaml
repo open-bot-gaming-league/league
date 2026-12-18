@@ -26,11 +26,11 @@ spec:
           # execution (the service starts one when the coach's program asks
           # after it) checks it again, up to finalize.py's MAX_STARTS starts.
           maxRetries: 0
-          # The longest check: 16 GB read back at 100 MB/s (160 s), the module
-          # check (botcheck: 17 s for a 64 MB module on one vCPU; its own
-          # limit is 120 s) and the promotion, about 5 minutes; 10 with
-          # margin. The runner takes no new submission after
-          # OBGL_FINALIZE_STOP_AFTER (the timeout less those 10 minutes); one
+          # The longest check: 16 GB read back at 100 MB/s (160 s), the check
+          # job's execution (its task timeout, 10 minutes, and 2 for its
+          # start: check-job.yaml) and the promotion, about 15 minutes; 20
+          # with margin. The runner takes no new submission after
+          # OBGL_FINALIZE_STOP_AFTER (the timeout less those 20 minutes); one
           # left queued is started by the next ask after it.
           timeoutSeconds: 3600
           serviceAccountName: obgl-finalize@PROJECT.iam.gserviceaccount.com
@@ -39,10 +39,9 @@ spec:
               command: ["python", "./mcp/finalize.py", "run"]
               resources:
                 limits:
-                  # The check's peak for the largest bot the limits allow is
-                  # about 2.2 GB, estimated from measured parts
-                  # (BOT-STORAGE.md); 4Gi, the most 1 vCPU takes, gives
-                  # headroom over it.
+                  # Sized when this job ran the module check (a peak of about
+                  # 2.2 GB for the largest bot, BOT-STORAGE.md); the check job
+                  # runs it now, and this job's own peak is unmeasured.
                   cpu: "1"
                   memory: 4Gi
               env:
@@ -53,7 +52,14 @@ spec:
                 - name: OBGL_BOT_STORE
                   value: gcs:tmg-obgl-bots
                 - name: OBGL_FINALIZE_STOP_AFTER
-                  value: "3000"
+                  value: "2400"
+                # Each module is checked in the check job (check-job.yaml),
+                # never here: this job holds the store. Its answers come back
+                # in the checks bucket.
+                - name: OBGL_CHECK_JOB
+                  value: projects/PROJECT/locations/REGION/jobs/obgl-check
+                - name: OBGL_CHECK_BUCKET
+                  value: gcs:PROJECT-checks
                 # Each version's session is filed with it, and its
                 # first wave started here (the service's values; without them
                 # the job refuses to start: BOT-STORAGE.md).
@@ -61,4 +67,3 @@ spec:
                   value: PROJECT-session-run
                 - name: OBGL_SESSION_WAVES
                   value: projects/PROJECT/locations/REGION
-                # OBGL_BOTCHECK is the image's (Dockerfile).

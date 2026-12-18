@@ -149,6 +149,44 @@ this order:
   an older service, which doesn't know a key started it, so no point is
   known to be safe for an older job: don't put one back.
 
+The check job and the finalize job: the finalize job no longer runs a
+coach's module; it starts the check job for each one (BOT-STORAGE.md),
+and refuses to start unless `OBGL_CHECK_JOB` and `OBGL_CHECK_BUCKET` name
+it (a development setup aside: bots kept locally, a memory or file store
+or a Firestore emulator on this machine). A check it cannot start or read counts as a
+start, and three reject the submission, so keep this order:
+
+- Releasing: first the checks bucket, the check job's account and its two
+  bucket grants (`deploy/staging/setup.sh`, or by hand as it does); then
+  the check job (`check-job.yaml`, the same tag); then the finalize
+  account's `run.jobs.runWithOverrides` and `run.executions.get` on the
+  check job and its objectViewer on the checks bucket; then the finalize
+  job (`finalize-job.yaml`); then wait until no execution of the older
+  finalize job is running (below); and then the service. Run the checks
+  in "No coach's code near the store" before the service takes traffic.
+- No older finalize execution: replacing the job changes its template,
+  not an execution already running, and an older execution runs coaches'
+  modules under the finalize account, which holds the store. List them:
+
+      gcloud run jobs executions list --job obgl-finalize --project PROJECT --region REGION
+
+  Each one still running that was started before the replacement: wait
+  for it to end, or stop it (`gcloud run jobs executions cancel NAME`; its
+  lease lapses and the new job takes the submission up). Until none is
+  left, the store is not isolated from coaches' code, whatever the
+  checks below say.
+- Going back: never put back a finalize job older than this one. Moving
+  the service back (any outage rollback included) keeps this finalize job
+  and the check job, as submit keys keep the key-aware finalize job
+  (above): it files an older service's submissions as before. If this
+  finalize job itself fails, stop it and let submissions wait in the
+  queue; an older one would run coaches' modules under an account that
+  holds the store.
+- A version filed before versions recorded their ABI can no longer start a
+  session or sit at the Live Table: the service no longer checks its
+  module to find out. Its coach submits it again. Count such versions
+  before the release (`account-bots` versions with no `abi`).
+
 ## Access
 
 `--allow-unauthenticated` turns off Cloud Run's IAM check: claude.ai and
@@ -662,6 +700,57 @@ a client that cannot reach GitHub still learns to play:
   first.
 
 None of it touches the ring table, so it also works while that is down.
+
+## No coach's code near the store
+
+A coach's module runs in three places, each as an account that must
+reach no store: the check job (`obgl-check`), the session jobs
+(`obgl-session`) and the ring table service (`obgl-ring`). Neither the
+service, the session worker nor the finalize job runs one: the tests
+check that on every change (`mcp/test_no_coach_code.py`,
+`mcp/test_check_job.py`). On a deployed project, after every release that
+changes a job or service's account, IAM or command, and before the
+service takes traffic, check the project itself:
+
+0. **No older finalize execution is running** ("The check job and the
+   finalize job" in "Build and deploy"). Until none is, stop here: nothing below can show
+   isolation.
+1. **Who can reach the store, from IAM.** List every identity that can
+   get, list, create, update or delete documents (the five asks the live
+   probe makes), inherited and conditional grants and groups included:
+
+       gcloud asset analyze-iam-policy --project PROJECT \
+           --full-resource-name=//firestore.googleapis.com/projects/PROJECT/databases/(default) \
+           --permissions=datastore.entities.get,datastore.entities.list,datastore.entities.create,datastore.entities.update,datastore.entities.delete \
+           --expand-groups --expand-roles
+
+   None of `obgl-check@`, `obgl-session@` and `obgl-ring@` may appear.
+   Then list every service and job with its account and command
+   (`gcloud run services list`, `gcloud run jobs list`, and `describe` on
+   each). Anything that runs a coach's module (any command but the
+   service's, the worker's and `finalize.py run`) must run as one of the
+   three. A service or job you can't place stops the release.
+2. **The store refuses each of them, live.** For each of the three
+   accounts, create a job from the release's image that runs as it and
+   runs `mcp/store_probe.py`, execute it once and read its log, then
+   delete the job:
+
+       gcloud run jobs create obgl-store-probe --project PROJECT --region REGION \
+           --image IMAGE --service-account ACCOUNT@PROJECT.iam.gserviceaccount.com \
+           --command python --args ./mcp/store_probe.py --max-retries 0 \
+           --set-env-vars GOOGLE_CLOUD_PROJECT=PROJECT,OBGL_AUTH_STORE=
+       gcloud run jobs execute obgl-store-probe --project PROJECT --region REGION --wait
+       gcloud run jobs delete obgl-store-probe --project PROJECT --region REGION
+
+   The probe asks Firestore, with the job's own token from the metadata
+   server (as any code in the job could), to get, list, create, update
+   and delete documents, each in its own collection `oauth_store-probe`,
+   which holds no league record. It succeeds only if every ask answers
+   403; its log prints each ask's status and nothing else. Any other
+   answer stops the release; a create or update that went through leaves
+   `oauth_store-probe/canary`: delete it.
+
+Keep each output with the release's record.
 
 ## Post-deploy check
 

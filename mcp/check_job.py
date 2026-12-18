@@ -120,7 +120,7 @@ class JobCheck:
     runs: Runs
     job: str
     out: Blobs
-    timeout: float = 15 * 60  # the execution's task timeout: the longest check
+    timeout: float = 600  # the execution's task timeout (check-job.yaml's): the longest check
     poll: float = 5
     clock: Callable[[], float] = time.monotonic
 

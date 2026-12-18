@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # One-time setup of a staging project for the league's Cloud Run deploy:
-# everything the service and its finalize job need that can exist before
+# everything the service, its finalize job and its check job need that can exist before
 # the first image. What each piece is for: ../cloudrun/CLOUDRUN.md and
 # BOT-STORAGE.md. A real run with --image also needs python3.
 #
@@ -33,8 +33,9 @@
 # PROJECT must already exist with billing linked, and its id must end in
 # "-staging": the script refuses any other project.
 #
-# Not done here: the two jobs, the site's service, roles/run.invoker on
-# the jobs (all three are deployed with each image), the site's env that
+# Not done here: the jobs (finalize, check), the site's service,
+# roles/run.invoker on the finalize job and the finalize account's run
+# grants on the check job (all deployed with each image: BOT-STORAGE.md), the site's env that
 # names obgl-ring (OBGL_RING_URL and OBGL_RING_AUDIENCE, its URL), the
 # OAuth apps, and the secret values (the four secrets are created empty
 # when missing). obgl-ring is made once and not deployed again here: a
@@ -89,12 +90,14 @@ APIS=(
 REPOSITORY=obgl
 SERVICE_ACCOUNT=obgl-run
 FINALIZE_ACCOUNT=obgl-finalize
+CHECK_ACCOUNT=obgl-check
 RING_ACCOUNT=obgl-ring
 RING_SERVICE=obgl-ring
 # The ring table service's request timeout: the site waits as long for a
 # ring call (a cold instance, then a restore there), and no longer.
 RING_TIMEOUT=90
 BOTS_BUCKET=$PROJECT-bots
+CHECKS_BUCKET=$PROJECT-checks
 SECRETS=(obgl-github-client-id obgl-github-client-secret obgl-google-client-id obgl-google-client-secret)
 TTL_COLLECTIONS=(oauth_pending oauth_codes oauth_access oauth_refresh oauth_feedback-rate oauth_ring-visitor-rate oauth_ring-input oauth_submit-keys)
 
@@ -239,6 +242,10 @@ account() {  # account NAME DISPLAY-NAME
 account "$SERVICE_ACCOUNT" "OBGL Cloud Run runtime"
 account "$FINALIZE_ACCOUNT" "OBGL finalize job"
 account "$RING_ACCOUNT" "OBGL ring table service"  # it is granted nothing: coaches' code runs there
+# The check job's: coaches' code runs there too. It reads the bots and
+# writes its answers (two bucket grants below), and holds nothing else:
+# no project role, so no store.
+account "$CHECK_ACCOUNT" "OBGL check job"
 
 # A bucket's settings as the storage API names them (--raw), in the
 # order the create line sets them.
@@ -247,6 +254,9 @@ BUCKET_EXPECT=$PROJECT_NUMBER,$LOCATION,STANDARD,True,enforced
 # The one rule of bots-lifecycle.json.
 LIFECYCLE_FIELDS='lifecycle.rule.len(),lifecycle.rule[0].action.type,lifecycle.rule[0].condition.age,lifecycle.rule[0].condition.matchesPrefix.list()'
 LIFECYCLE_EXPECT=1,Delete,8,uploads/
+# The one rule of checks-lifecycle.json: every object a day old.
+CHECKS_LIFECYCLE_FIELDS='lifecycle.rule.len(),lifecycle.rule[0].action.type,lifecycle.rule[0].condition.age'
+CHECKS_LIFECYCLE_EXPECT=1,Delete,1
 
 # Bots: nothing public, a deleted file is gone at once, abandoned uploads expire.
 missing "$BUCKET_EXPECT,0,$LIFECYCLE_EXPECT" "${G[@]}" storage buckets describe "gs://$BOTS_BUCKET" --raw \
@@ -254,6 +264,15 @@ missing "$BUCKET_EXPECT,0,$LIFECYCLE_EXPECT" "${G[@]}" storage buckets describe 
   create "${G[@]}" storage buckets create "gs://$BOTS_BUCKET" --project="$PROJECT" --location="$REGION" \
     --default-storage-class=STANDARD --uniform-bucket-level-access --public-access-prevention \
     --soft-delete-duration=0 --lifecycle-file="$HERE/bots-lifecycle.json"
+
+# The check job's answers (verdicts and native artifacts, check_job.py):
+# nothing public, no soft delete, gone after a day. The finalize job reads
+# each once, at once.
+missing "$BUCKET_EXPECT,0,$CHECKS_LIFECYCLE_EXPECT" "${G[@]}" storage buckets describe "gs://$CHECKS_BUCKET" --raw \
+  --format="value[separator=\",\"]($BUCKET_FIELDS,softDeletePolicy.retentionDurationSeconds,$CHECKS_LIFECYCLE_FIELDS)" &&
+  create "${G[@]}" storage buckets create "gs://$CHECKS_BUCKET" --project="$PROJECT" --location="$REGION" \
+    --default-storage-class=STANDARD --uniform-bucket-level-access --public-access-prevention \
+    --soft-delete-duration=0 --lifecycle-file="$HERE/checks-lifecycle.json"
 
 for s in "${SECRETS[@]}"; do
   missing "" "${G[@]}" secrets describe "$s" --project="$PROJECT" &&
@@ -295,6 +314,12 @@ project_role "$FINALIZE_ACCOUNT" roles/datastore.user
 
 bucket_role "$BOTS_BUCKET" "$SERVICE_ACCOUNT" roles/storage.objectUser
 bucket_role "$BOTS_BUCKET" "$FINALIZE_ACCOUNT" roles/storage.objectUser
+# The check job reads the bots (a submission's uploads, and its earlier
+# files) and creates its answers, which it can't overwrite or delete; the
+# finalize job reads them.
+bucket_role "$BOTS_BUCKET" "$CHECK_ACCOUNT" roles/storage.objectViewer
+bucket_role "$CHECKS_BUCKET" "$CHECK_ACCOUNT" roles/storage.objectCreator
+bucket_role "$CHECKS_BUCKET" "$FINALIZE_ACCOUNT" roles/storage.objectViewer
 
 for s in "${SECRETS[@]}"; do
   run "${G[@]}" secrets add-iam-policy-binding "$s" --project="$PROJECT" \

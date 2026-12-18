@@ -14,7 +14,7 @@ import shlex
 
 MCP = os.path.dirname(os.path.abspath(__file__))
 DOCKERFILE = os.path.join(MCP, "..", "deploy", "cloudrun", "Dockerfile")
-ENTRY = ("server", "finalize", "session_worker")  # the services' commands, and the jobs' (finalize-job.yaml)
+ENTRY = ("server", "finalize", "check_job", "session_worker")  # the services' commands, and the jobs' (*-job.yaml)
 
 
 def _local_imports(name):

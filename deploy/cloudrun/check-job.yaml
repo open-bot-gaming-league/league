@@ -1,0 +1,52 @@
+# check-job.yaml: the Cloud Run job that checks a submitted bot's module
+# (mcp/check_job.py), from the service's own image. The finalize job starts
+# one execution per check, with the check's request in its env
+# (BOT-STORAGE.md). Not deployed.
+#
+#   gcloud run jobs replace deploy/cloudrun/check-job.yaml --project PROJECT --region REGION
+#
+# Fill in IMAGE (the service's image, the same tag), PROJECT and REGION.
+apiVersion: run.googleapis.com/v1
+kind: Job
+metadata:
+  name: obgl-check
+  annotations:
+    run.googleapis.com/launch-stage: GA
+spec:
+  template:
+    spec:
+      taskCount: 1
+      parallelism: 1
+      template:
+        spec:
+          # A failed check is not retried by Cloud Run: the finalize job
+          # counts the start and starts another (finalize.py, MAX_STARTS).
+          maxRetries: 0
+          # The module check's four botcheck calls (each limited to 120 s)
+          # and staging its data (at most 128 MB) for the measurement. The
+          # finalize job sets the same timeout on each execution.
+          timeoutSeconds: 600
+          # Coaches' code runs here. The account holds no project role (no
+          # store, no secrets): objectViewer on the bots' bucket and
+          # objectCreator on the checks bucket, nothing else (setup.sh).
+          serviceAccountName: obgl-check@PROJECT.iam.gserviceaccount.com
+          containers:
+            - image: IMAGE
+              command: ["python", "./mcp/check_job.py"]
+              resources:
+                limits:
+                  # What the finalize job had when it ran the check: a peak of
+                  # about 2.2 GB for the largest bot (BOT-STORAGE.md).
+                  cpu: "1"
+                  memory: 4Gi
+              env:
+                - name: OBGL_BOT_STORE
+                  value: gcs:tmg-obgl-bots
+                - name: OBGL_CHECK_BUCKET
+                  value: gcs:PROJECT-checks
+                # The image sets the store to Firestore for the service; the
+                # check job refuses to start with any store set.
+                - name: OBGL_AUTH_STORE
+                  value: ""
+                # OBGL_BOTCHECK, OBGL_BOTCHECK_HOUSE and OBGL_BOTCHECK_NATIVE
+                # are the image's (Dockerfile).
