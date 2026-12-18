@@ -340,10 +340,12 @@ def main():
   const inside = (b, o) => b.left >= o.left - 0.5 && b.right <= o.right + 0.5 && b.top >= o.top - 0.5 && b.bottom <= o.bottom + 0.5;
   const meet = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
   const se = document.scrollingElement;
+  // A move is any dock button but the keys' (?), which counts only while it shows: a bare page or a touch screen hides it.
+  const shown = e => !e.closest('#keys-help') || e.checkVisibility();
   const got = {
     docked: getComputedStyle(document.getElementById('dock')).position === 'absolute',
     scrolls: se.scrollHeight > innerHeight + 1 || se.scrollWidth > innerWidth + 1,
-    dock: inView(d), moves: [...document.querySelectorAll('#dock button, #dock input')].filter(e => !(inside(r(e), d) && inView(r(e)))).map(e => e.id || e.textContent.trim()),
+    dock: inView(d), moves: [...document.querySelectorAll('#dock button, #dock input')].filter(shown).filter(e => !(inside(r(e), d) && inView(r(e)))).map(e => e.id || e.textContent.trim()),
     table: inView(t),
     lowerRight: d.left >= t.left + t.width / 2 && d.top >= t.top + t.height / 2 && d.right <= t.right + 0.5 && d.bottom <= t.bottom + 0.5,
     under: d.top >= t.bottom - 0.5,
@@ -361,7 +363,8 @@ def main():
                     else:  # under the table: the page may scroll to them, but they cover nothing and none spills out
                         got = {k: got[k] for k in ("docked", "under", "seats", "spills")} | {"moves": page.evaluate("""() => {
   const d = document.getElementById('dock').getBoundingClientRect();
-  return [...document.querySelectorAll('#dock button, #dock input')].every(e => { const b = e.getBoundingClientRect();
+  const shown = e => !e.closest('#keys-help') || e.checkVisibility();  // the keys' (?): hidden on a bare page or a touch screen
+  return [...document.querySelectorAll('#dock button, #dock input')].filter(shown).every(e => { const b = e.getBoundingClientRect();
     return b.width > 0 && b.left >= d.left - 0.5 && b.right <= d.right + 0.5 && b.right <= innerWidth + 0.5; }); }""")}
                         if got != {"docked": False, "under": True, "seats": [], "spills": [], "moves": True}:
                             missed.append((w, h, got))
