@@ -1158,8 +1158,9 @@ def main():
             assert got["rows"] and all(len(r) == 7 and r[0] != "You" for r in got["rows"]), got
             assert "bb/100" not in got["note"] and not got["ends"] and not got["made"], got
 
-        @step("CHARTORDER: the chips chart says what its board's order is: hands in the order they ended (all tables), "
-              "or by hand number (each table's), for boards saved before they said an order too")
+        @step("CHARTORDER: the chips chart says what its board's x is: time (0:00 to the session's length, each table's line from "
+              "its first hand, at 1280 and 390), or for boards saved before: hands in the order they ended (all tables), or by hand "
+              "number (each table's)")
         def _():
             stats = "**/table/sessions/api/s/alices/stats"
             seen = {}
@@ -1175,9 +1176,14 @@ def main():
                     page.goto(base + "/table/sessions/alices")
                     page.wait_for_selector("svg.chart", timeout=10000)
                     return page.evaluate("""() => {
-  const panel = [...document.querySelectorAll('.panel')].find(p => (p.querySelector('h2') || {}).textContent === 'Your chips over hands');
+  const panel = [...document.querySelectorAll('.panel')].find(p => ((p.querySelector('h2') || {}).textContent || '').startsWith('Your chips over'));
   const texts = [...panel.querySelectorAll('svg.chart text')].map(e => e.textContent);
-  return {axis: texts[texts.length - 1], note: panel.querySelector('p.note').textContent};
+  const svg = panel.querySelector('svg.chart'), box = svg.getBoundingClientRect();
+  const starts = [...svg.querySelectorAll('path')].map(p => +p.getAttribute('d').slice(1).split(' ')[0]);
+  const ends = [...svg.querySelectorAll('path')].map(p => +p.getAttribute('d').split('L').pop().split(' ')[0]);
+  return {axis: texts[texts.length - 1], first: texts[texts.length - 2], note: panel.querySelector('p.note').textContent,
+          head: panel.querySelector('h2').textContent, starts, ends,
+          wide: box.right > document.documentElement.clientWidth || document.documentElement.scrollWidth > document.documentElement.clientWidth};
 }""")
                 finally:
                     unroute(stats)
@@ -1186,7 +1192,7 @@ def main():
                 chips.pop("order", None)
                 chips.update(tables={"0": [[1, 1.0], [2, 2.0]], "1": [[1, -1.0], [2, 0.5]]}, total=[[1, 0.0], [2, 2.5]])
 
-            def timed(chips):  # the same four hands in the order they ended
+            def ended(chips):  # saved in "ended" order: the same four hands in the order they ended
                 chips.update(order="ended", tables={"0": [[1, 1.0], [3, 2.0]], "1": [[2, -1.0], [4, 0.5]]},
                              total=[[1, 1.0], [2, 0.0], [3, 1.0], [4, 2.5]])
             by_hand = ("hand 2 of each table", "The bold line is your total at each table\u2019s hand 1, 2, 3\u2026; "
@@ -1195,9 +1201,31 @@ def main():
             assert seen["order"] == "hand" and got["axis"].endswith(" of each table") and got["note"] == by_hand[1], (seen, got)
             got = chart_with(legacy)
             assert (got["axis"], got["note"]) == by_hand, got
-            got = chart_with(timed)
+            got = chart_with(ended)
             assert (got["axis"], got["note"]) == ("hand 4, all tables", "The bold line is your total as the hands ended, all tables "
                                                   "together; the faint lines are the tables, which ran at different speeds."), got
+            assert got["head"] == "Your chips over hands", got
+
+            def in_time(chips):  # today's boards: seconds from the first hand, table 1 starting 60 s in, the session 1:05:05 long
+                chips.update(order="time", tables={"0": [[0, 0.0], [30, 1.0], [3905, 2.0]], "1": [[60, 0.0], [90, -1.0], [3900, 0.5]]},
+                             total=[[0, 0.0], [30, 1.0], [90, 0.0], [3900, 1.5], [3905, 2.5]])
+            for width in (1280, 390):
+                page.set_viewport_size({"width": width, "height": 844})
+                got = chart_with(in_time)
+                assert (got["head"], got["first"], got["axis"]) == ("Your chips over time", "0:00", "1:05:05 played"), got
+                assert got["note"] == ("The bold line is your total over the session, all tables together; "
+                                       "the faint lines are the tables, each from its first hand."), got
+                # Table 0 and the total start at 0:00 (the left edge); table 1 a minute in, shifted right.
+                # Paths: table 0, table 1, the total. Table 0 and the total start at 0:00 (x 84, the left edge of the
+                # 900 wide plot); table 1 a minute in: 84 + 60 / 3905 * 900.
+                assert got["starts"][0] == got["starts"][2] == 84 and abs(got["starts"][1] - 97.8) < 0.1, got
+                assert not got["wide"], (width, got)
+            page.set_viewport_size({"width": 1280, "height": 800})
+
+            def short(chips):  # a run 0.2 s long: its own span fills the plot, said in tenths of a second
+                chips.update(order="time", tables={"0": [[0, 0.0], [0.1, -1.0], [0.2, 1.0]]}, total=[[0, 0.0], [0.1, -1.0], [0.2, 1.0]])
+            got = chart_with(short)
+            assert (got["first"], got["axis"]) == ("0:00", "0.2 s played") and got["ends"] == [984, 984], got
 
         @step("NOTOGETHER: on new boards an opponent never played together shows a dash, and every row fills the columns")
         def _():

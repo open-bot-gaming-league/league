@@ -282,9 +282,10 @@ def _hand1(table, at):
     return {"table": table, "entries": [{"challenger": True}, {}], "wall": {"times": {"hand1": at}}}
 
 
-def test_the_total_chips_line_is_in_the_order_the_hands_ended():
-    """A fast table and a slow one (dealt 2 s later): the total counts each
-    hand when it ended, and so does each table's line; a session that says
+def test_the_chips_lines_are_in_time():
+    """A fast table and a slow one (dealt 2.5 s later): the total counts each
+    hand when it ended, in seconds from the first hand dealt, and so does
+    each table's line, from its own hand 1; a session that says
     no time is in hand order."""
     recs = [_hand1(0, "2026-12-15T08:00:00Z"), _hand1(1, "2026-12-15T08:00:02.5Z")]
     slow = [_timed(0, k, 100, 1000 * k) for k in (1, 2, 3)]                                  # 1, 2, 3 s
@@ -293,10 +294,18 @@ def test_the_total_chips_line_is_in_the_order_the_hands_ended():
     for h in slow + fast:  # one table's whole log, then the other's, as the pages read them
         b.add(h)
     chips = b.done(100)["chips"]
-    assert chips.pop("order") == "ended"
-    # Ended: slow 1 (1 s), slow 2 (2 s), fast 1-4 (2.6-2.9 s), slow 3 (3 s), fast 5 (3.0 s, after slow 3: same time, table 0 first).
-    assert chips["total"] == [[1, 1.0], [2, 2.0], [3, 1.0], [4, 0.0], [5, -1.0], [6, -2.0], [7, -1.0], [8, 4.0]]
-    assert chips["tables"] == {"0": [[1, 1.0], [2, 2.0], [7, 3.0]], "1": [[3, -1.0], [4, -2.0], [5, -3.0], [6, -4.0], [8, 1.0]]}
+    assert chips.pop("order") == "time"
+    # In seconds from the first hand 1 dealt (table 0's): slow 1 (1 s), slow 2 (2 s), fast 1-4 (2.6-2.9 s),
+    # slow 3 (3 s), fast 5 (3.0 s, after slow 3: same time, table 0 first). Each line starts at 0 bb where
+    # it starts: the total at 0 s, table 1 at its hand 1, 2.5 s in.
+    assert chips["total"] == [[0, 0.0], [1.0, 1.0], [2.0, 2.0], [2.6, 1.0], [2.7, 0.0], [2.8, -1.0], [2.9, -2.0],
+                              [3.0, -1.0], [3.0, 4.0]]
+    assert chips["tables"] == {"0": [[0.0, 0.0], [1.0, 1.0], [2.0, 2.0], [3.0, 3.0]],
+                               "1": [[2.5, 0.0], [2.6, -1.0], [2.7, -2.0], [2.8, -3.0], [2.9, -4.0], [3.0, 1.0]]}
+    # Thinned, each line keeps its start and its last hand.
+    thin = b.done(2)["chips"]
+    assert thin == {"order": "time", "tables": {"0": [[0.0, 0.0], [2.0, 2.0], [3.0, 3.0]], "1": [[2.5, 0.0], [2.8, -3.0], [3.0, 1.0]]},
+                    "total": [[0, 0.0], [2.7, 0.0], [3.0, 4.0]]}, thin
     # A mix of lines with and without a time (one without is enough) is by hand number, as boards were
     # before they said an order: each table at its own hand k, the total at hand k of every table.
     untimed = session_dir.Boards(recs)

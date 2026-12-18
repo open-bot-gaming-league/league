@@ -154,7 +154,7 @@
   function sparkline(pts, w, h) {
     if (!pts.length) return "";
     var ys = [0].concat(pts.map(function (p) { return p[1]; }));
-    var lo = Math.min.apply(null, ys), hi = Math.max.apply(null, ys), span = (hi - lo) || 1, last = pts[pts.length - 1][0];
+    var lo = Math.min.apply(null, ys), hi = Math.max.apply(null, ys), span = (hi - lo) || 1, last = pts[pts.length - 1][0] || 1;
     var y = function (v) { return (h - 2 - (v - lo) / span * (h - 4)).toFixed(1); };
     var line = ["0," + y(0)].concat(pts.map(function (p) { return (p[0] / last * w).toFixed(1) + "," + y(p[1]); }));
     return '<svg class="spark" width="' + w + '" height="' + h + '" viewBox="0 0 ' + w + " " + h + '">' +
@@ -163,26 +163,35 @@
       '" stroke-width="1.5" points="' + line.join(" ") + '"/></svg>';
   }
 
-  // The challenger's net over hands: the total and a faint line a table. Boards in "ended" order put the
-  // session's hands in the order they ended; others (and boards saved before they said an order) are by
-  // hand number, the total at hand k of every table.
+  // The challenger's net: the total and a faint line a table. On boards in "time" order x is seconds since
+  // the session's first hand was dealt, each table's line from its own hand 1; boards saved in "ended" order
+  // put the hands in the order they ended; others (and boards saved before they said an order) are by hand
+  // number, the total at hand k of every table.
   function ended(chips) { return chips.order === "ended"; }
-  var CHIPS_NOTE = { ended: "The bold line is your total as the hands ended, all tables together",
-                     hand: "The bold line is your total at each table\u2019s hand 1, 2, 3\u2026" };
+  function timed(chips) { return chips.order === "time"; }
+  var CHIPS_NOTE = { time: "The bold line is your total over the session, all tables together; the faint lines are the tables, each from its first hand.",
+                     ended: "The bold line is your total as the hands ended, all tables together; the faint lines are the tables, which ran at different speeds.",
+                     hand: "The bold line is your total at each table\u2019s hand 1, 2, 3\u2026; the faint lines are the tables, which ran at different speeds." };
   function chipsNote(chips) {
-    return '<p class="note">' + CHIPS_NOTE[ended(chips) ? "ended" : "hand"] + "; the faint lines are the tables, which ran at different speeds.</p>";
+    return '<p class="note">' + CHIPS_NOTE[timed(chips) ? "time" : ended(chips) ? "ended" : "hand"] + "</p>";
+  }
+  function clock(s) {  // 0:00, 4:05, 1:02:03
+    s = Math.round(s);
+    var h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, ss = String(s % 60).padStart(2, "0");
+    return h ? h + ":" + String(m).padStart(2, "0") + ":" + ss : m + ":" + ss;
   }
 
   function chart(chips) {
     var W = 1000, H = 320, P = { l: 84, r: 16, t: 14, b: 30 };
     var tables = Object.keys(chips.tables).map(function (t) { return chips.tables[t]; });
-    var all = [chips.total].concat(tables), ys = [0], last = 1;
+    var all = [chips.total].concat(tables), ys = [0], last = timed(chips) ? 0 : 1;  // hands count from 1; time from 0 s
     all.forEach(function (L) { L.forEach(function (p) { ys.push(p[1]); last = Math.max(last, p[0]); }); });
     var lo = Math.min.apply(null, ys), hi = Math.max.apply(null, ys);
-    var x = function (k) { return P.l + k / last * (W - P.l - P.r); };
+    var x = function (k) { return P.l + k / (last || 1) * (W - P.l - P.r); };  // the span is the data's own; || 1 only when it is 0
     var y = function (v) { return P.t + (hi - v) / ((hi - lo) || 1) * (H - P.t - P.b); };
-    var path = function (L) {
-      return "M" + x(0).toFixed(1) + " " + y(0).toFixed(1) + L.map(function (p) { return "L" + x(p[0]).toFixed(1) + " " + y(p[1]).toFixed(1); }).join("");
+    var path = function (L) {  // a line in time starts where its first point is; in hands, at hand 0
+      var pts = timed(chips) ? L : [[0, 0]].concat(L);
+      return pts.map(function (p, i) { return (i ? "L" : "M") + x(p[0]).toFixed(1) + " " + y(p[1]).toFixed(1); }).join("");
     };
     var svg = '<svg class="chart" viewBox="0 0 ' + W + " " + H + '" preserveAspectRatio="none">';
     for (var g = 0; g <= 4; g++) {
@@ -194,8 +203,9 @@
     tables.forEach(function (L) { svg += '<path d="' + path(L) + '" fill="none" stroke="var(--accent)" stroke-opacity=".3" stroke-width="1"/>'; });
     var end = chips.total.length ? chips.total[chips.total.length - 1][1] : 0;
     svg += '<path d="' + path(chips.total) + '" fill="none" stroke="' + (end >= 0 ? "var(--win)" : "var(--loss)") + '" stroke-width="2.5"/>';
-    svg += '<text x="' + P.l + '" y="' + (H - 8) + '" fill="var(--dim)" font-size="11">hand 0</text><text x="' + (W - P.r) +
-      '" y="' + (H - 8) + '" fill="var(--dim)" font-size="11" text-anchor="end">hand ' + num(last) + (ended(chips) ? ", all tables" : " of each table") + "</text></svg>";
+    svg += '<text x="' + P.l + '" y="' + (H - 8) + '" fill="var(--dim)" font-size="11">' + (timed(chips) ? "0:00" : "hand 0") + '</text><text x="' + (W - P.r) +
+      '" y="' + (H - 8) + '" fill="var(--dim)" font-size="11" text-anchor="end">' +
+      (timed(chips) ? (last < 1 ? num(last, 1) + " s" : clock(last)) + " played" : "hand " + num(last) + (ended(chips) ? ", all tables" : " of each table")) + "</text></svg>";
     return svg;
   }
 
@@ -402,7 +412,7 @@
           : st.partial ? (s.state === "failed" ? " The boards cover the hand logs received before the session was given up."
           : " The live boards stop at the hands read so far; the whole boards come with the result.") : "") + "</p>" +
         (live ? '<div class="panel"><h2>Tables</h2><div class="tgrid">' + s.tables.map(function (r, i) { return tableCard(r, s.table_progress[i], focus); }).join("") + "</div></div>" : "") +
-        '<div class="panel"><h2>Your chips over hands</h2>' + (st.hands ? chart(st.chips) + chipsNote(st.chips) : '<p class="empty">No hands yet.</p>') + "</div>" +
+        '<div class="panel"><h2>Your chips over ' + (timed(st.chips) ? "time" : "hands") + "</h2>" + (st.hands ? chart(st.chips) + chipsNote(st.chips) : '<p class="empty">No hands yet.</p>') + "</div>" +
         computePanel(s.compute, live) +
         (live ? "" : boards(s, st, focus)) +
         logPanel(one.log, live));

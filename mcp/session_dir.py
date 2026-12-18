@@ -335,12 +335,15 @@ class Boards:
 
     chips      the challenger's net in big blinds after each hand, a line a
                table and their total, each at most `points` long (the last
-               hand always kept), and the order they are in: "ended" when
-               every hand line and record says its time (each point [n, net]
-               at the session's n-th hand to end, so the total is the
-               challenger's net at that moment: _ended), else "hand" (each
-               point at its table's hand k, the total hand k of every
-               table, as boards were before they said an order);
+               hand always kept), and what x is: "time" when every hand
+               line and record says its time (each point [s, net] at s
+               seconds after the session's first hand was dealt, as each
+               hand ended, so the total is the challenger's net at that
+               moment; each line starts at 0 bb where it starts, a table at
+               its own hand 1: _ended), else "hand" (each point at its
+               table's hand k, the total hand k of every table, as boards
+               were before they said an order). Boards saved between the
+               two say "ended": [n, net] at the session's n-th hand to end;
     opponents  each defender by name: the hands it sat in at the
                challenger's table, and the most copies of it seated at once
                (a bot can fill more than one chair); per chair it sat in a
@@ -477,25 +480,32 @@ class Boards:
     def done(self, points: int) -> dict:
         ended = _ended(self.nets, self.walls, self.hand1)
         if ended is not None:
-            order = "ended"
-            tables: dict[int, list[tuple[int, int]]] = {t: [] for t in sorted(self.nets)}
+            order = "time"
+            t0 = min((self.hand1[t] for t in self.nets), default=0)  # the session's first hand dealt: 0 s
+            tables: dict[int, list[tuple[float, int]]] = {t: [] for t in sorted(self.nets)}
             total, now, sum_now = [], dict.fromkeys(self.nets, 0), 0
-            for n, (t, k) in enumerate(ended, start=1):
+            for t, k in ended:
+                at = round(self.hand1[t] + self.walls[t][k] / 1000 - t0, 1)
                 sum_now += self.nets[t][k] - now[t]
                 now[t] = self.nets[t][k]
-                tables[t].append((n, now[t]))
-                total.append((n, sum_now))
+                tables[t].append((at, now[t]))
+                total.append((at, sum_now))
+            # Each line from where it starts at 0 bb: a table from its own hand 1 dealt, the total from 0 s.
+            starts = {t: round(self.hand1[t] - t0, 1) for t in tables}
+            tables = {t: [(starts[t], 0)] + _thin(pts, points) for t, pts in tables.items()}
+            total = [(0, 0)] + _thin(total, points)
         else:
             order = "hand"
             tables = {t: list(enumerate(run, start=1)) for t, run in sorted(self.nets.items())}
             longest = max((len(run) for run in self.nets.values()), default=0)
             total = [(k + 1, sum(run[min(k, len(run) - 1)] for run in self.nets.values() if run)) for k in range(longest)]
-        tables = {t: _thin(pts, points) for t, pts in tables.items()}
+            tables = {t: _thin(pts, points) for t, pts in tables.items()}
+            total = _thin(total, points)
         bb = lambda pts: [[k, _bb(v)] for k, v in pts]  # noqa: E731
         opponents = [{"name": n, **{k: (_bb(v) if k.endswith("net") else v) for k, v in o.items()}}
                      for n, o in sorted(self.opp.items())]
         return {"chips": {"order": order, "tables": {str(t): bb(pts) for t, pts in tables.items()},
-                          "total": bb(_thin(total, points))},
+                          "total": bb(total)},
                 "hands": sum(len(run) for run in self.nets.values()),
                 "opponents": opponents,
                 "positions": [{"position": p, "hands": v["hands"], "net_bb": _bb(v["net"])}
