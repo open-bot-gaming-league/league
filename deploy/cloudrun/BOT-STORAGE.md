@@ -125,7 +125,9 @@ anywhere else, because a check runs the coach's module and the service
 holds the accounts' store. Only a development setup checks in the
 service: bots kept locally (`OBGL_BOT_STORE=local:`) with a memory or
 file store, or a Firestore emulator on this machine
-(`FIRESTORE_EMULATOR_HOST` on loopback). In production the
+(`FIRESTORE_EMULATOR_HOST` on loopback), and never on Cloud Run
+(`K_SERVICE` or `CLOUD_RUN_JOB` set: there the account's token is a
+metadata-server call away, whatever store the env names). In production the
 service does no checking, and runs no coach's module at all; the finalize
 job does the checking.
 

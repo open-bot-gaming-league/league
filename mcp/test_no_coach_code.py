@@ -62,6 +62,24 @@ def test_anything_else_refuses_to_start_without_a_finalize_job(bots, store):
     assert not finalizer_in_process({**env, **JOB})
 
 
+CLOUD_RUN = [{"K_SERVICE": "obgl-run"}, {"CLOUD_RUN_JOB": "obgl-finalize"}]
+
+
+@pytest.mark.parametrize("cloud", CLOUD_RUN)
+@pytest.mark.parametrize("store", DEV)
+def test_nothing_on_cloud_run_checks_in_process(store, cloud, tmp_path):
+    """A development setup's env on a Cloud Run service or job (a
+    misconfiguration) still refuses: the server to start without a
+    finalize job, the finalize job to check without the check job."""
+    env = {**LOCAL, **store, **cloud}
+    assert not local_check_allowed(env)
+    with pytest.raises(ValueError, match="set OBGL_FINALIZE_JOB"):
+        finalizer_in_process(env)
+    job = {**env, "OBGL_BOT_STORE": f"local:{tmp_path}", "OBGL_BOTCHECK": "/x"}
+    with pytest.raises(ValueError, match="checked in the check job, never in a process that holds the store"):
+        bots_from_env(job, MemoryStore(), "http://league.test", checks=True)
+
+
 def test_a_server_that_keeps_no_bots_checks_none():
     for store in NOT_DEV + DEV:
         assert not finalizer_in_process(store)
@@ -113,6 +131,8 @@ MAIN_CASES = [
     (GCS, {}, "refused"),
     (GCS, {"FIRESTORE_EMULATOR_HOST": "127.0.0.1:8187"}, "refused"),
     (GCS, FILE, "refused"),
+    # A development setup's env on Cloud Run (here CLOUD_RUN_JOB: the dev sign-in these runs use already refuses K_SERVICE).
+    (LOCAL, {**FILE, "CLOUD_RUN_JOB": "obgl-run"}, "refused"),
 ]
 
 @pytest.mark.parametrize("bots, store, outcome", MAIN_CASES)
@@ -120,7 +140,7 @@ def test_main_runs_the_finalizer_in_process_only_in_development(bots, store, out
     env = {**bots, **store}
     if bots is LOCAL:
         env["OBGL_BOT_STORE"] = f"local:{tmp_path / 'bots'}"
-    if store is FILE:
+    if store.get("OBGL_AUTH_STORE") == "file":
         env["OBGL_AUTH_FILE"] = str(tmp_path / "auth.json")
     got = _main(env)
     if outcome == "dev":

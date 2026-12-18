@@ -86,11 +86,14 @@ def local_check_allowed(env: Mapping[str, str]) -> bool:
     """Whether a process with this env may check submitted bots itself,
     running coaches' modules: only a development one, whose bots are kept
     locally (OBGL_BOT_STORE=local:) and whose store is no real league's
-    (memory, a file, or a Firestore emulator on this machine). Anywhere
-    else the store can be a deployed league's: there the check runs in
-    the check job, which holds none."""
+    (memory, a file, or a Firestore emulator on this machine), and that is
+    not on Cloud Run (K_SERVICE or CLOUD_RUN_JOB set). Anywhere else the
+    store, or the account's token, can be a deployed league's: there the
+    check runs in the check job, which holds none."""
     if not env.get("OBGL_BOT_STORE", "").startswith("local:"):
         return False
+    if env.get("K_SERVICE") or env.get("CLOUD_RUN_JOB"):
+        return False  # on Cloud Run: its account's token is a metadata-server call away, whatever store it names
     kind = store_kind(env)
     if kind in ("memory", "file"):
         return True
