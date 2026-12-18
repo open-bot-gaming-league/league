@@ -80,7 +80,8 @@ def main():
             # The owner stands up, so the table plays on by itself, bots only.
             page.locator(".seat .ai button.link").nth(0).click()
             wait(page.locator("#chair").is_visible, 5, "no Change Player dialog for chair 0")
-            page.locator('#chair-choices button[data-to="bot"]').click()
+            page.locator("#chair-bot").select_option("")  # An SDK bot, Random
+            page.locator("#chair-bot-go").click()
             wait(lambda: "mybot v1" in page.locator("#score tbody").inner_text(), 90,
                  "mybot v1 never sat down: " + page.locator("#score tbody").inner_text())
             row = [r for r in page.locator("#score tbody tr").all_inner_texts() if r.startswith("mybot v1")][0]
@@ -107,6 +108,14 @@ def main():
             tos = [b.get_attribute("data-to") for b in vpage.locator("#chair-choices button").all()]
             assert "agent" not in tos and "both" not in tos, tos
             assert vpage.locator("#chair-yours").is_hidden() and vpage.locator("#chair-compile").is_hidden()
+            # Sitting down, then their own seat: nothing to choose above the bots; the dialog opens on the bot picker.
+            vpage.locator('#chair-choices button[data-to="me"]').click()
+            wait(lambda: vpage.locator(".seat.you").count() == 1, 60, "the visitor never sat down")
+            vpage.locator(".seat.you .ai button.link").click()
+            wait(vpage.locator("#chair").is_visible, 5, "no Change Player dialog on the visitor's own seat")
+            assert vpage.locator("#chair-choices button").count() == 0
+            assert vpage.evaluate("() => document.activeElement && document.activeElement.id") == "chair-bot"
+            vpage.keyboard.press("Escape")
 
         @step("ERRORS: no script errors")
         def _():

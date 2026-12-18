@@ -138,10 +138,14 @@ def main():
             return add
 
         def change(i, to):
-            """Chair i's Change Player dialog, and the choice to."""
+            """Chair i's Change Player dialog, and the choice to ("bot": An SDK bot, Random)."""
             plate(i).locator(".ai button", has_text="Change Player").click()
             wait(lambda: page.locator("#chair").is_visible(), 10, f"no Change Player dialog for chair {i}")
-            page.locator(f'#chair-choices button[data-to="{to}"]').click()
+            if to == "bot":
+                page.locator("#chair-bot").select_option("")
+                page.locator("#chair-bot-go").click()
+            else:
+                page.locator(f'#chair-choices button[data-to="{to}"]').click()
 
         def link_code(i):
             """The code in the link the page gives for chair i's agent; the dialog closed."""
@@ -262,7 +266,7 @@ def main():
             wait(lambda: said in plate(2).locator(".said").inner_text() or not turn().startswith("Waiting for Claude"), 10,
                  "the page did not play out the AI's move")
 
-        @step("TO A BOT: at the AI's turn, Any bot for chair 2 moves the table on and a bot sits down at the next hand")
+        @step("TO A BOT: at the AI's turn, a Random SDK bot for chair 2 moves the table on and a bot sits down at the next hand")
         def _():
             def ais_turn():
                 owner_moves()
@@ -288,7 +292,7 @@ def main():
             return page.locator("#actions button").count() > 0
 
         @step("STAND UP: at the owner's turn, Change Player on their chair warns of the check or fold and keeps the "
-              "table's keys; Cancel changes nothing; a house bot picked by name checks or folds for them and plays "
+              "table's keys; Cancel changes nothing; an SDK bot picked by name checks or folds for them and plays "
               "their chair next hand")
         def _():
             wait(my_turn, 60, "the owner never came to act")
@@ -305,7 +309,7 @@ def main():
             page.locator("#chair-close").click()
             assert my_turn() and plate(0).locator(".n").inner_text() == "You", "Cancel changed the chair"
             plate(0).locator(".ai button", has_text="Change Player").click()
-            pick = page.locator("#chair-bot option").first.inner_text()
+            pick = page.locator("#chair-bot option").nth(1).inner_text()  # the first by name: Random comes before them
             page.locator("#chair-bot").select_option(pick)
             page.locator("#chair-bot-go").click()
             wait(lambda: not my_turn() and "You st" in plate(0).locator(".ai").inner_text(), 10,

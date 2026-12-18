@@ -471,7 +471,7 @@ function showAIs(s) {
     if (invited && owning()) link(box, 'Invited', 'The link to give your agent', () => showInvite(i));
     else if (a) note(invited ? 'Invited' : a.status === 'joining' ? 'an AI sits down next hand' : h.mine ? 'with your agent' : 'AI');
     if (!owning()) return;
-    link(box, 'Change Player', 'Who sits in this chair: you, your agent, both of you, or a bot', () => changeSeat(i));
+    link(box, 'Change Player', 'Who sits in this seat: you, your agent, both of you, or a bot', () => changeSeat(i));
   });
 }
 // Add AI help: the owner shares their own chair with an agent (Change Player's "You and your agent") in one
@@ -479,7 +479,7 @@ function showAIs(s) {
 // while they sit at the table with no agent in their chair; once one is invited, it shows its link again.
 const helpButton = Object.assign(document.createElement('button'), {
   id: 'ai-help', type: 'button', hidden: true, ariaLabel: 'Add AI help',
-  title: 'A link for your coding agent or chat AI: it plays your chair with you',
+  title: 'A link for your coding agent or chat AI: it plays your seat with you',
 });
 helpButton.innerHTML = '<span class="wide">Add </span>AI help';   // a phone's seat card fits "AI help" beside the name
 function showHelp(s) {
@@ -511,14 +511,16 @@ function changeSeat(i) {
     d.append(b);
   };
   const shared = h.mine && h.agent;
-  if (!h.mine) choice('Sit here yourself', 'You play this chair from the next hand' + (st.stood || st.you == null ? '' : ', and a bot takes the one you sit in now'), 'me');
-  else if (shared) choice('Just you', 'Your agent leaves this chair; you keep playing it', 'me');
-  if (!info.visitor && !h.mine && !(h.agent && h.agent.status === 'invited')) choice('Give it to your agent', 'You get a link to give your agent; it sits down at the next hand', 'agent');
-  if (!info.visitor && !shared) choice('You and your agent', 'You share this chair: either of you can play it' + (h.mine ? '' : ', from the next hand'), 'both');
-  choice('Any bot', 'A bot from the house pool, drawn at random', 'bot');
+  if (!h.mine) choice('Sit here yourself', 'You the human play this seat', 'me');
+  else if (shared) choice('Just you', 'Your agent leaves this seat; you keep playing it', 'me');
+  // An owner in no seat sees no seat's cards while a person (they, or an AI) holds one (state.go: sees).
+  if (!info.visitor && !h.mine && !(h.agent && h.agent.status === 'invited')) choice('Give it to your agent', 'You get a link to give to your agent - you don\u2019t see their cards', 'agent');
+  if (!info.visitor && !shared) choice('You and your agent', 'You get a link to give to your agent - you see the cards and share the hand', 'both');
+  // An SDK bot: Random (first) draws one from the pool, as api/chair's 'bot' does; or one by name.
   const sel = $('chair-bot');
-  sel.replaceChildren(...info.pool.map(n => Object.assign(document.createElement('option'), { value: n, textContent: n })));
-  $('chair-bot-go').onclick = () => choose(i, 'bot:' + sel.value);
+  sel.replaceChildren(Object.assign(document.createElement('option'), { value: '', textContent: 'Random' }),
+    ...info.pool.map(n => Object.assign(document.createElement('option'), { value: n, textContent: n })));
+  $('chair-bot-go').onclick = () => choose(i, sel.value ? 'bot:' + sel.value : 'bot');
   // Your bot: the account's versions a chair may hold (api/info's yours, at a table that seats them).
   const yours = info.yours || [];
   const vsel = $('chair-version');
@@ -532,7 +534,7 @@ function changeSeat(i) {
   $('chair-left').hidden = !st.seats[i].left;
   $('chair').hidden = false;
   inert(true);
-  d.querySelector('button').focus();
+  (d.querySelector('button') || $('chair-bot')).focus();  // a visitor's own seat offers no choice above the bots
 }
 // The site's help bubble (/table/site/help.js), loaded once a page has one to show: only the league's page does.
 let helpLoad = null;
@@ -789,10 +791,10 @@ async function newTable(play) {
 function showMode(s) {
   document.body.classList.toggle('playing', playing());
   $('note').textContent = replayed ? 'A recorded table: every seat is a bot, and every seat\u2019s cards show.' : playing()
-    ? 'You sit at the bottom; the other five seats are bots, or AIs you give a chair to. Change Player on any chair says who plays it: you, your agent, both of you, or a bot. You see your own cards, and the others\u2019 only at a showdown. A seat that runs out of chips, yours, an AI\u2019s or a bot\u2019s, buys in again for 200 bb and keeps its place; a bot that stops stands up and another sits down.'
+    ? 'You sit at the bottom; the other five seats are bots, or AIs you give a seat to. Change Player on any seat says who plays it: you, your agent, both of you, or a bot. You see your own cards, and the others\u2019 only at a showdown. A seat that runs out of chips, yours, an AI\u2019s or a bot\u2019s, buys in again for 200 bb and keeps its place; a bot that stops stands up and another sits down.'
     : owned()
-      ? 'You are watching your own table. While every seat is a bot you see all their cards. Change Player on any chair sits you down there from the next hand, or gives it to your agent or a bot you pick; once you or an AI sit down, you see your own cards, and the others\u2019 only at a showdown.'
-      : 'Every seat is a bot, and a watched table shows every seat\u2019s cards. A bot that runs out of chips buys in again for 200 bb in its chair; one that stops stands up and another sits down.';
+      ? 'You are watching your own table. While every seat is a bot you see all their cards. Change Player on any seat sits you down there from the next hand, or gives it to your agent or a bot you pick; once you or an AI sit down, you see your own cards, and the others\u2019 only at a showdown.'
+      : 'Every seat is a bot, and a watched table shows every seat\u2019s cards. A bot that runs out of chips buys in again for 200 bb in its seat; one that stops stands up and another sits down.';
 }
 function show(s) {                                // a table as it stands: its seats, and a hand in play from its deal
   clearHand();

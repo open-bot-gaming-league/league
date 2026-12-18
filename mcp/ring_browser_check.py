@@ -21,6 +21,7 @@ Chrome: $OBGL_BROWSER_CHROME, else Playwright's own.
 import collections
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -444,18 +445,41 @@ def main():
             assert page.locator("#pause").text_content() == "Play", "Resume took the pause off"
             page.locator("#pause").click()
 
-        @step("PLAYER: at a table played, each chair's link, its dialog's title and the help beside the table say Change Player")
+        @step("PLAYER: at a table played, each seat's link says Change Player; its dialog is 'Seat N', changes next hand, the choices "
+              "in the words ruled, an SDK bot picked from a list with Random first (no Any bot), and the SDK docs linked")
         def _():
             links = page.locator(".seat .ai button.link")
             wait_nudged(lambda: links.count() == 6, 6, "no Change Player link on each chair")
             assert set(links.all_inner_texts()) == {"Change Player"}, links.all_inner_texts()
             links.nth(3).click()
             wait(page.locator("#chair").is_visible, 3, "no dialog from Change Player")
-            assert page.locator("#chair-title").inner_text() == "Change Player: chair 3", page.locator("#chair-title").inner_text()
+            assert page.locator("#chair-title").inner_text() == "Seat 3", page.locator("#chair-title").inner_text()
+            assert "Changes take effect next hand." in page.locator("#chair").inner_text()
+            choices = page.evaluate("() => [...document.querySelectorAll('#chair-choices button')].map(b => [b.dataset.to, "
+                                    "b.querySelector('b').textContent, b.querySelector('span').textContent])")
+            assert choices == [["me", "Sit here yourself", "You the human play this seat"],
+                               ["agent", "Give it to your agent", "You get a link to give to your agent - you don\u2019t see their cards"],
+                               ["both", "You and your agent", "You get a link to give to your agent - you see the cards and share the hand"]], choices
+            assert page.locator("label[for=chair-bot]").inner_text() == "An SDK bot"
+            options = page.locator("#chair-bot option").all_inner_texts()
+            assert options[0] == "Random" and len(options) > 2 and "Random" not in options[1:], options
+            assert page.locator("#chair-sdk").inner_text() == "Check out how these bots are built in the SDK docs."
+            assert page.locator("#chair-sdk a").get_attribute("href") == "/docs/sdk"
+            dialog = page.locator("#chair").inner_text()
+            assert not re.search(r"\bchairs?\b", dialog, re.I) and "Any bot" not in dialog and "house bot" not in dialog, dialog
+            was = page.viewport_size
+            for width in (1280, 390):  # the dialog whole on screen, its lines wrapped, nothing wider than the window
+                page.set_viewport_size({"width": width, "height": 844})
+                page.wait_for_timeout(200)
+                fit = page.evaluate("""() => { const d = document.querySelector('#chair > div'), r = d.getBoundingClientRect();
+                  return {left: r.left, right: r.right, page: document.documentElement.scrollWidth, wide: [...d.querySelectorAll('*')]
+                    .filter(e => e.offsetParent && e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).overflowX !== 'visible').map(e => e.id || e.tagName)}; }""")
+                assert fit["left"] >= 0 and fit["right"] <= width and fit["page"] <= width and not fit["wide"], (width, fit)
+                if os.environ.get("OBGL_BROWSER_SHOTS"):
+                    page.screenshot(path=os.path.join(os.environ["OBGL_BROWSER_SHOTS"], "seat-dialog-%d.png" % width))
+            page.set_viewport_size(was)
             page.keyboard.press("Escape")
             wait(page.locator("#chair").is_hidden, 3, "the dialog stayed open after Escape")
-            note = page.locator("#note").inner_text()
-            assert "Change Player on any chair says who plays it" in note and "Change seat" not in note, note
 
         @step("HELP-CARD: Add AI help is a small button, not growing the card, beside the person's name on their own seat card, wholly in it "
               "and wholly visible at 1280, 1100, 640 and 390 wide, with a long name too (the name gives way, not the button); "

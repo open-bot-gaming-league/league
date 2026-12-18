@@ -477,3 +477,51 @@ func TestASharedChairsAgentSeesNoCodes(t *testing.T) {
 	}
 	noCodes("the agent's act", j)
 }
+
+// An owner who sits in no chair, with an agent in one: they see no seat's
+// cards but at a showdown (the agent's neither); with no person at the
+// table they would see every seat's.
+func TestAnOwnerWatchingTheirAgentSeesNoCards(t *testing.T) {
+	_, ts, _ := seatServer(t, 40)
+	owner := "github:1"
+	st := openPlay(t, ts, owner)
+	if c := call(t, ts, "POST", "/api/chair", map[string]any{"table": st.Table, "owner": owner, "chair": 0, "to": "bot"}, fresh(&st)); c != 200 || !st.Stood {
+		t.Fatalf("stand: %d, stood %v", c, st.Stood)
+	}
+	code := invite(t, ts, st, owner, 2)
+	var j state
+	if c := call(t, ts, "POST", "/api/join", map[string]any{"seat": code, "name": "Claude"}, fresh(&j)); c != 200 {
+		t.Fatalf("join: %d", c)
+	}
+	seen := 0
+	for range 6 {
+		if c := call(t, ts, "POST", "/api/next", map[string]any{"table": st.Table, "owner": owner, "hand": st.Hand}, fresh(&st)); c != 200 {
+			t.Fatalf("next: %d", c)
+		}
+		for !st.Over { // the agent's turn: the owner sees the hand in play
+			for _, x := range st.Seats {
+				if len(x.Cards) != 0 {
+					t.Fatalf("hand %d in play: the owner sees chair %d's %v", st.Hand, x.Chair, x.Cards)
+				}
+			}
+			seen++
+			var a state
+			call(t, ts, "GET", "/api/state?table="+st.Table+"&seat="+code, nil, fresh(&a))
+			if len(a.Seats[2].Cards) != 2 {
+				t.Fatalf("the agent doesn't see its own cards: %v", a.Seats[2].Cards)
+			}
+			mv := pick(rand.New(rand.NewPCG(uint64(st.Hand), 1)), a.Legal)
+			mv["table"], mv["seat"], mv["hand"], mv["step"] = a.Table, code, a.Hand, a.Step
+			call(t, ts, "POST", "/api/act", mv, fresh(&st))
+			call(t, ts, "GET", "/api/state?table="+st.Table+"&owner="+owner, nil, fresh(&st))
+		}
+		for _, x := range st.Seats {
+			if len(x.Cards) != 0 && !(st.Showdown && !x.Folded) {
+				t.Fatalf("hand %d over: the owner sees chair %d's %v", st.Hand, x.Chair, x.Cards)
+			}
+		}
+	}
+	if seen == 0 {
+		t.Fatal("no hand waited on the agent")
+	}
+}
