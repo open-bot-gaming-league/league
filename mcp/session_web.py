@@ -268,7 +268,8 @@ class SessionWeb:
         or with a program token. make(sid) gives the response, None for no
         such session; raises Expired once its hand logs are gone, or
         hands_db.Broken for logs that don't read whole (410 both). With a
-        slot, make runs holding it; a TempFile it gives keeps it until its
+        slot, make runs holding it (waiting at most SLOT_WAIT for it, else
+        a 503 with Retry-After); a TempFile it gives keeps it until its
         send ends (TempFile.done); any other answer gives it back here."""
         headers = {"Cache-Control": "no-store"}
         try:
@@ -283,7 +284,14 @@ class SessionWeb:
                 return make(sid) if self._seats(account, sid) else None
             made = None
             if slot is not None:
-                await slot.acquire()
+                taken = False
+                with anyio.move_on_after(SLOT_WAIT):
+                    await slot.acquire()
+                    taken = True
+                if not taken:
+                    return self.web._finish(Response(
+                        "the league's server is busy sending other databases: try again in a minute",
+                        status_code=503, headers={**headers, "Retry-After": str(SLOT_RETRY)}), fresh)
             try:
                 # Not cut short by a cancel: the thread runs on and its answer comes back (the cancel
                 # lands at the next await, in the TempFile's send, which then cleans up).
@@ -367,6 +375,8 @@ def register_session_routes(server, sessions: SessionWeb) -> None:
 
 
 HELD = 2  # hand databases built or being sent at once (SessionWeb.database); a third waits
+SLOT_WAIT = 10  # seconds a third waits for one of them before a 503
+SLOT_RETRY = 30  # its Retry-After, in seconds
 
 SEEDS = ("seed", "table_seed")  # the plan's, each table's in the plan (table[]), each table record's
 

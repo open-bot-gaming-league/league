@@ -332,6 +332,26 @@ async def test_a_chunk_cut_short_is_no_database(serve_asgi, free_port, monkeypat
 
 
 @pytest.mark.asyncio
+async def test_an_empty_chunk_is_no_database(serve_asgi, free_port, monkeypatch, tmp_path):
+    """A chunk filed empty reads as no lines: its table is then short of
+    the hands its record counts, a 410, not a shorter database."""
+    import session_blobs
+    from session_blobs import chunk_name
+    from test_session_store import directory, file_all
+
+    store, blobs = MemoryStore(), session_blobs.MemoryBlobs()
+    await asyncio.to_thread(file_all, asyncio.run, store, blobs, directory(tmp_path, "alices", f"github:{USER_A['id']}"))
+    blobs.objects[chunk_name("alices", (1, 5), 1, 2)] = b""
+    monkeypatch.delenv("OBGL_SESSIONS_DIR", raising=False)
+    monkeypatch.setenv("OBGL_SESSION_HANDS_BUCKET", "hands")
+    monkeypatch.setattr(session_blobs, "GcsBlobs", lambda bucket: blobs)
+    with _site(serve_asgi, free_port, store) as site:
+        async with site.browser(USER_A) as alice:
+            r = await alice.get("/table/sessions/api/s/alices/hands.sqlite")
+            assert r.status_code == 410 and r.text == "this session's hand logs can't be read whole", (r.status_code, r.text)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("fail", [None, BrokenPipeError, RuntimeError])
 async def test_a_sent_file_goes_whatever_ends_its_send(tmp_path, fail):
     """All sent, the client gone mid-send, an error: the file's folder is
@@ -430,6 +450,41 @@ async def test_a_database_holds_its_slot_until_it_is_sent(sessions_site, monkeyp
         assert not second.done() and len(calls) == 1  # waiting for the slot the first one's send holds
         gate.set()
         assert (await first).status_code == 200 and (await second).status_code == 200 and len(calls) == 2
+
+
+
+@pytest.mark.asyncio
+async def test_a_download_waits_a_while_for_a_slot_then_is_told_to_come_back(sessions_site, monkeypatch):
+    """Slow clients holding every slot don't make others wait for ever:
+    past SLOT_WAIT, a 503 with Retry-After; once a slot is free, a 200."""
+    import threading
+
+    import anyio
+
+    import session_web
+
+    gate, sending, calls = threading.Event(), threading.Event(), []
+    real = session_web.TempFile.__call__
+
+    async def first_waits(self, scope, receive, send):
+        calls.append(1)
+        if len(calls) == 1:
+            sending.set()
+            await anyio.to_thread.run_sync(gate.wait, 10)
+        await real(self, scope, receive, send)
+
+    monkeypatch.setattr(session_web, "HELD", 1)
+    monkeypatch.setattr(session_web, "SLOT_WAIT", 0.5)
+    monkeypatch.setattr(session_web.TempFile, "__call__", first_waits)
+    path = "/table/sessions/api/s/alices/hands.sqlite"
+    async with sessions_site.browser(USER_A) as alice:
+        first = asyncio.create_task(alice.get(path))
+        assert await asyncio.to_thread(sending.wait, 10)
+        r = await alice.get(path)
+        assert r.status_code == 503 and r.headers["retry-after"] == str(session_web.SLOT_RETRY), (r.status_code, r.headers)
+        assert r.headers["cache-control"] == "no-store" and "busy" in r.text
+        gate.set()
+        assert (await first).status_code == 200 and (await alice.get(path)).status_code == 200
 
 
 def test_a_sessions_page_reads_it_once_for_its_view_and_its_row():

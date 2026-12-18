@@ -100,7 +100,9 @@ def lines(chunks: Iterable[bytes]) -> Iterator[dict]:
 def build(path: Path, session: dict, hand_lines: Iterable[dict]) -> int:
     """Write the database to path (which must not exist) from the session
     (session_dir's: its plan and its tables' records) and its hand lines;
-    the number of hands written."""
+    the number of hands written. Raises Broken if a table's lines are
+    fewer than its record's hands (a record counts hands already in the
+    log: more lines, of hands still to be counted, are fine)."""
     db = sqlite3.connect(path)
     try:
         db.executescript(SCHEMA)
@@ -110,7 +112,9 @@ def build(path: Path, session: dict, hand_lines: Iterable[dict]) -> int:
                 (rec["table"], i, e.get("name", ""), e.get("chair"), e.get("from"), e.get("to"), int(bool(e.get("challenger"))))
                 for i, e in enumerate(rec.get("entries", []))])
         hands = skipped = 0
+        seen: dict[int, int] = {}  # lines read, a table
         for h in hand_lines:
+            seen[h.get("table")] = seen.get(h.get("table"), 0) + 1
             if h.get("v") != VERSION:
                 skipped += 1
                 continue
@@ -128,6 +132,10 @@ def build(path: Path, session: dict, hand_lines: Iterable[dict]) -> int:
             db.executemany("INSERT INTO pots VALUES (?, ?, ?, ?, ?)", [
                 (t, k, n, p["amount"], " ".join(map(str, p["eligible"]))) for n, p in enumerate(h["pots"])])
             hands += 1
+        for rec in session.get("tables", []):
+            if seen.get(rec["table"], 0) < rec.get("hands", 0):
+                raise Broken(f"table {rec['table']}'s hand log has {seen.get(rec['table'], 0)} hands; "
+                             f"its record says {rec['hands']}")
         db.executemany("INSERT INTO info VALUES (?, ?)", [
             ("schema", str(SCHEMA_VERSION)), ("session", str(session.get("id", plan.get("session", "")))),
             ("challenger", plan.get("challenger", {}).get("name", "")), ("big_blind", str(BIG_BLIND)),

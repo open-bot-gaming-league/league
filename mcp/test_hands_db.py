@@ -72,3 +72,12 @@ def test_a_hand_in_rows(tmp_path):
     assert db.execute("SELECT name FROM entries WHERE challenger = 1").fetchall() == [("Me",)]
     # Every seat's net, summed, is zero: what one put another won (or was given back).
     assert db.execute("SELECT sum(net) FROM seats WHERE hand = 1").fetchone()[0] == 0
+
+
+def test_a_table_short_of_its_records_hands_is_broken(tmp_path):
+    """A record counts hands already in the log: fewer lines (a chunk that
+    came back empty) is no database; more (lines still to be counted) is."""
+    session = {"plan": {}, "tables": [{"table": 0, "hands": 2, "entries": []}]}
+    with pytest.raises(hands_db.Broken, match="table 0's hand log has 1 hands; its record says 2"):
+        hands_db.build(tmp_path / "a.sqlite", session, [_line()])
+    assert hands_db.build(tmp_path / "b.sqlite", session, [_line(hand=k) for k in (1, 2, 3)]) == 3
