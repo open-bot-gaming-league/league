@@ -947,7 +947,9 @@ def main() -> None:
         # What server.run("streamable-http") does, with the app in hand.
         import uvicorn
 
-        config = uvicorn.Config(app, host=host, port=port, log_level=server.settings.log_level.lower())
+        import serving
+
+        config = serving.config(app, host=host, port=port, log_level=server.settings.log_level.lower())
         # OBGL_LISTEN_FD: a socket already bound and listening, handed down by whoever started this process
         # (the tests, which hold their ports from the moment they pick them); then HOST and PORT are not used.
         listen = os.environ.get("OBGL_LISTEN_FD")

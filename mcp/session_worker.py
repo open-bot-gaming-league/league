@@ -622,6 +622,9 @@ if __name__ == "__main__":
 
     import uvicorn
 
+    import serving
+
     logging.basicConfig(level=logging.INFO)
     validator = from_env(os.environ)
-    uvicorn.run(create_app(validator, sweep_from_env(os.environ, validator)), host="0.0.0.0", port=int(os.environ.get("PORT", "8080")))
+    app = create_app(validator, sweep_from_env(os.environ, validator))
+    uvicorn.Server(serving.config(app, host="0.0.0.0", port=int(os.environ.get("PORT", "8080")))).run()
