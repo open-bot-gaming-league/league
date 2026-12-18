@@ -33,3 +33,11 @@ table.list .num { text-align: right; font-variant-numeric: tabular-nums; }
 table.list td.division.league { color: #b9794c; }
 table.list td.division.beginner { color: var(--dim); }
 @media (max-width: 640px) { table.list .wide { display: none; } table.list td, table.list th { padding: 8px 6px; } }
+/* New Bot Version (new.html): the prompt for the coach's coding agent, its key in it. */
+#prompt-box { display: flex; align-items: stretch; background: #0b0e10; border: 1px solid #2d3a44; border-radius: .5rem; overflow: hidden; }
+#prompt { flex: 1; min-width: 0; margin: 0; font: .85rem/1.45 "Liberation Mono", Menlo, Consolas, monospace; color: #e8eef3; padding: .5rem .6rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+#prompt-copy { border: 0; border-left: 1px solid #2d3a44; border-radius: 0; min-width: 5rem; font-weight: 700; }
+#prompt-copy.ok { background: #2e6a45; }
+#prompt-error { color: var(--bad); }
+#newbot-docs ul { margin: 0; padding-left: 1.2rem; line-height: 1.7; }
+@media (max-width: 640px) { #prompt-box { flex-direction: column; } #prompt-copy { border-left: 0; border-top: 1px solid #2d3a44; padding: .5rem; } }

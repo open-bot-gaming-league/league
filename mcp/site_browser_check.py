@@ -444,6 +444,54 @@ def main():
                 unroute(listed)
             assert "HTTP 500" in said and "Try again" in said and "JSON" not in said and "token" not in said, said
 
+        @step("NEWBOT: New Bot Version: the prompt for the agent, with a submit key of its own (one that works, a new one each load) "
+              "and this server's address; Copy; the docs and starter bots linked; Sessions next; a failed mint said in the server's words; "
+              "at 1280 and 390 px no wider than the screen")
+        def _():
+            def prompt():
+                page.goto(base + "/table/bots/new")
+                page.wait_for_function("() => document.getElementById('prompt').textContent.includes('obgl_sk_')", timeout=10000)
+                return page.locator("#prompt").text_content()
+            page.set_viewport_size({"width": 1280, "height": 800})
+            text = prompt()
+            keys = re.findall(r"obgl_sk_[A-Za-z0-9_-]+", text)
+            assert len(keys) == 2 and keys[0] == keys[1] and len(keys[0]) == 8 + 43, keys
+            key = keys[0]
+            assert f"OBGL_TABLE={base}/table/ OBGL_TOKEN={key} go run ./sdk/cmd/bot submit" in text and f"{base}/docs/SDK.md" in text, text
+            assert "{" not in text and "}" not in text, text  # every slot filled
+            # The key is a key here: the submission routes take it (this server keeps no bots: 503), the rest refuse it.
+            said = page.evaluate("""k => Promise.all(['/table/api/bots/submissions/' + '0'.repeat(32), '/table/api/bots'].map(p =>
+              fetch(p, {headers: {Authorization: 'Bearer ' + k}, credentials: 'omit'}).then(r => r.status)))""", key)
+            assert said == [503, 403], said
+            assert copy_works(page, base, "#prompt-copy", "#prompt") == text.strip()
+            links = page.evaluate("() => [...document.querySelectorAll('#newbot-docs a, #newbot-next a')].map(a => a.getAttribute('href'))")
+            assert links[0] == "/docs/sdk" and links[1].endswith("/sdk/rules/example") and links[2].endswith("/sdk/bots/perch") \
+                and links[3:] == ["/docs/coding-agent", "/docs/agents", "/table/sessions/"], links
+            assert page.locator("#newbot-next").inner_text() == "When your agent submits, your bot plays its first session. Watch it on Sessions."
+            if shots:
+                page.screenshot(path=os.path.join(shots, "newbot-1280.png"), full_page=True)
+            page.set_viewport_size({"width": 390, "height": 844})
+            again = re.findall(r"obgl_sk_[A-Za-z0-9_-]+", prompt())
+            assert again[0] != key, "a reload gave the same key"
+            wide = page.evaluate(PHONE_PAGE)
+            assert wide["width"] <= 390 and not wide["wide"], wide
+            if shots:
+                page.screenshot(path=os.path.join(shots, "newbot-390.png"), full_page=True)
+            mint = "**/table/api/submit-key"
+
+            def busy(route):
+                route.fulfill(status=429, json={"error": "too many submit keys at once: wait 30 s"})
+
+            route(mint, busy)
+            try:
+                page.reload()
+                page.wait_for_function("() => document.getElementById('prompt-error').textContent !== ''", timeout=10000)
+                assert page.locator("#prompt-error").inner_text() == "too many submit keys at once: wait 30 s"
+                assert page.locator("#prompt").text_content() == "" and page.locator("#prompt-copy").is_disabled()
+            finally:
+                unroute(mint, busy)
+                page.set_viewport_size({"width": 1280, "height": 800})
+
         @step("LEADERBOARDS: Boards, from the header: both boards a row a bot version (no coach), bb/100 with its hands and its "
               "range only when known, points a table; each board's help bubble on screen; the top of how many; at 1280 and 390 px "
               "no wider than the screen; why a row has no range, in a row under its own, in view at once and wholly unobscured, on a full board, by a press at 390 px and by the keyboard at 1280; the real API's empty boards "

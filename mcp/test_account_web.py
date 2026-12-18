@@ -36,12 +36,13 @@ async def test_the_recorded_table_to_replay_is_public_and_framed_by_this_site_on
 @pytest.mark.asyncio
 async def test_your_bots_needs_sign_in_but_its_files_do_not(site):
     async with httpx2.AsyncClient(base_url=site.base, timeout=10) as http:
-        for path in ("/table/bots", "/table/bots/"):
+        for path in ("/table/bots", "/table/bots/", "/table/bots/new"):
             r = await http.get(path)
             assert r.status_code == 303 and r.headers["location"] == "/table/signin?next=" + path.replace("/", "%2F"), path
-        for name in ("bots.js", "bots.css"):
+        for name in ("bots.js", "bots.css", "new.js"):
             assert (await http.get(f"/table/bots/static/{name}")).status_code == 200, name
-        for path in ("/table/bots/static/index.html", "/table/bots/static/..%2Faccount_web.py", "/table/bots/static/nothing.js"):
+        for path in ("/table/bots/static/index.html", "/table/bots/static/new.html", "/table/bots/static/..%2Faccount_web.py",
+                     "/table/bots/static/nothing.js"):
             assert (await http.get(path)).status_code == 404, path
     async with site.browser(USER_A) as browser:
         page = await browser.get("/table/bots/")
@@ -55,6 +56,11 @@ async def test_your_bots_needs_sign_in_but_its_files_do_not(site):
                      "until enough other coaches have League bots", "A League entry can't be withdrawn"):
             assert said in bubble, said
         assert "frame-ancestors 'none'" in page.headers["content-security-policy"]
+        # New Bot Version: its own page; the key is minted by its script, never in the page itself.
+        page = await browser.get("/table/bots/new")
+        assert page.status_code == 200 and page.headers["cache-control"] == "no-store" and "obgl_sk_" not in page.text
+        assert '<script src="/table/bots/static/new.js" defer></script>' in page.text and 'data-here="bots"' in page.text
+        assert "When your agent submits, your bot plays its first session. Watch it on" in page.text
 
 
 @pytest.mark.asyncio

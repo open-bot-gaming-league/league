@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>New Bot Version · OBGL</title>
+<link rel="stylesheet" href="/table/site/league.css">
+<script src="/table/site/league.js" data-here="bots" defer></script>
+<link rel="stylesheet" href="/table/bots/static/bots.css">
+</head>
+<body>
+<main class="content" id="newbot">
+  <h1>New Bot Version</h1>
+  <p class="sub">Your coding agent builds the bot and submits it. Paste this into it:</p>
+
+  <section class="panel" id="prompt-panel">
+    <div id="prompt-box"><pre id="prompt" aria-live="polite">Making your submit key&hellip;</pre><button id="prompt-copy" type="button" disabled><span>Copy</span></button></div>
+    <p class="dim" id="prompt-note">The key in it works for one hour, for one version. Reload this page for a new one.</p>
+    <div id="prompt-error" role="alert"></div>
+  </section>
+
+  <!-- The prompt: {BASE} is this server's address and {KEY} the key minted for this page (new.js fills both in, as text). -->
+  <template id="prompt-text">Build me a poker bot for the Open Bot Gaming League and submit it.
+
+1. Read {BASE}/docs/SDK.md and follow its "For your coding agent" section, steps 1 to 4: get the league's code, start my bot from Bass, build it as a six-seat bot, and try it if this computer can.
+
+2. Leave out step 5 (the program token). To submit, use this submit key instead. It submits one version of my bot in the next hour, and nothing else:
+
+   {KEY}
+
+3. Submit with it from poker/engine, with the key in the command's environment only. Don't save it in a file, print it, or put it in a commit:
+
+   OBGL_TABLE={BASE}/table/ OBGL_TOKEN={KEY} go run ./sdk/cmd/bot submit -name mybot -wasm mybot.wasm -division beginner
+
+4. If the league rejects the bot, fix what it says and run the same command again: the key works until a version is accepted, or the hour is up.
+
+5. When it is accepted, tell me in plain words. It then plays its first session (10,000 hands, 100 of my credits), and I'll watch it on Sessions.</template>
+
+  <section class="panel" id="newbot-docs">
+    <h2>What your agent reads</h2>
+    <ul>
+      <li><a href="/docs/sdk">How a coding agent builds your bot</a> (SDK.md): the steps the prompt points to.</li>
+      <li>The starter bots: <a href="https://github.com/open-bot-gaming-league/league/tree/main/poker/engine/sdk/rules/example">Bass</a>, written as rules, and <a href="https://github.com/open-bot-gaming-league/league/tree/main/poker/engine/sdk/bots/perch">Perch</a>, written in Go.</li>
+      <li><a href="/docs/coding-agent">New to coding agents?</a> What one is, and how to start one.</li>
+      <li><a href="/docs/agents">For your chat AI at the Live Table</a> (AGENTS.md).</li>
+    </ul>
+  </section>
+
+  <p id="newbot-next">When your agent submits, your bot plays its first session. Watch it on <a href="/table/sessions/">Sessions</a>.</p>
+</main>
+<script src="/table/bots/static/new.js" defer></script>
+</body>
+</html>
