@@ -13,7 +13,7 @@
 # data (piranha/, sturgeon/) before this build runs.
 
 # ---- stage 1: build botcheck, the check of a submitted bot's module ------
-# (mcp/bots.py runs it on every submission: arena.Compile, the arena's own
+# (mcp/bot_check.py runs it on every submission: arena.Compile, the arena's own
 # check against the guest ABI.) The arena module needs the engine's (a
 # replace directive: ../engine), and downloads wasmtime-go, checked against
 # go.sum; wasmtime-go links its bundled wasmtime library with cgo (the
@@ -87,7 +87,7 @@ COPY mcp/site/ ./mcp/site/
 # path it has in the repo, played back with no server.
 COPY poker/arena/cmd/ringtable/static/ ./poker/arena/cmd/ringtable/static/
 # Submitted bots (mcp/bots.py; BOT-STORAGE.md): off until OBGL_BOT_STORE is set.
-COPY mcp/bots.py mcp/bot_web.py mcp/bot_files.py mcp/bot_files_gcs.py ./mcp/
+COPY mcp/bots.py mcp/bot_check.py mcp/bot_web.py mcp/bot_files.py mcp/bot_files_gcs.py ./mcp/
 # The session pages (mcp/session_web.py): off unless OBGL_SESSIONS_DIR or
 # OBGL_SESSION_HANDS_BUCKET is set; the server imports them either way.
 COPY mcp/boards.py mcp/session_dir.py mcp/session_web.py mcp/session_store.py mcp/session_open.py ./mcp/

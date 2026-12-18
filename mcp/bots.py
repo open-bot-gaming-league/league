@@ -82,10 +82,8 @@ import logging
 import os
 import re
 import secrets
-import subprocess
-import tempfile
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -95,6 +93,7 @@ import anyio.to_thread
 import credits
 import division_pool
 import submit_keys
+from bot_check import HEADS_UP, RING, Checker, CheckFile, CheckRequest
 from bot_files import BotFiles, Changed, bot_key, native_key, upload_key
 from jobs import JobStarter, kick, taken
 from oauth.store import AuthStore
@@ -110,6 +109,7 @@ SHA256 = re.compile(r"[0-9a-f]{64}")
 WASM_MAGIC = b"\0asm"
 NOT_SIX_SEAT = ("the league takes six-seat bots only: build it with -tags obgl_ring (a heads-up bot, or one whose "
                 "module does not say, plays nowhere in the league)")
+CHANGED = "a file was uploaded again while the league checked it: submit the bot again"
 BUSY_CHECKING = "your last submission is still being checked: wait for its answer, then submit again"
 
 
@@ -136,44 +136,8 @@ class Refused(Exception):
         self.problems = problems
 
 
-# The wasm check: a str is why the module cannot run as a bot; an int, the
-# ABI version of one that can (1 heads-up only, 2 at a ring table too);
-# None, one that can, its version not said.
-WasmCheck = Callable[[bytes], "str | int | None"]
-HEADS_UP = 1  # the ABI version of a heads-up bot (abi.VersionHeadsUp)
-RING = 2  # the ABI version of a bot that plays at a ring table (abi.Version)
 HEADS_UP_NOTE = ("a heads-up bot: the league no longer plays heads-up tables, and sessions and the Live Table "
                   "need a bot built for six seats (a Go bot: build it with -tags obgl_ring)")
-
-
-# The memory measurement: a module and its data's folder (None: no data)
-# -> the most memory it used at the check's table (bytes), or why it has
-# no measurement (str); BotRefused for a module that would not start.
-Measure = Callable[[bytes, "str | None"], "int | str"]
-# A bot whose data is larger than this is not measured: its data is staged
-# on the checker's disk, which on Cloud Run is memory.
-MEASURE_DATA_MAX = 128 << 20
-# Whether a module can start beside its data, by its size (GoBotCheck.fits):
-# BotRefused if its module starts with more memory than the data leaves.
-# Every six-seat bot is asked, before (and apart from) its measurement.
-# botcheck compiles the module and runs none of it: no data staged, no
-# ABI preflight (the ordinary check has done that), no table.
-Fits = Callable[[bytes, int], None]
-# botcheck -data-bytes's exit when the module does not fit (its own code,
-# so no other failure is taken for that refusal).
-FITS_NOT = 3
-
-
-class BotRefused(Exception):
-    """A module that passed the load-time check but cannot be seated: it
-    would not start (botcheck's measurement, exit 1). args[0] is botcheck's
-    reason, every line of it."""
-
-
-# Why a submission is rejected when the league could not check, MAX_STARTS
-# times (finalize.py), whether its module fits beside its data: the league's
-# failure, not the bot's (not TooLittleMemory, which says it does not fit).
-FIT_UNCHECKED = "the league could not check whether its module fits beside its data: submit it again"
 
 
 class CheckUnfinished(Exception):
@@ -182,76 +146,6 @@ class CheckUnfinished(Exception):
     without it. The runner counts the start (finalize.py), so the check is
     tried again, and after MAX_STARTS starts the submission is rejected
     with args[0]: no version, no charge."""
-
-
-class GoBotCheck:
-    """The wasm check as the arena does it: `botcheck` (poker/arena/cmd/botcheck)
-    reads the module on stdin and exits 0 if it can run as a bot, saying its
-    ABI version on stdout ("abi 2"), 1 with the
-    reason on stderr if not. Any other ending is the checker's own failure,
-    raised rather than blamed on the module.
-    house (botcheck's -house specs) and native (its -native) are what
-    measure() measures against; with no house, measure() is not set up."""
-
-    def __init__(self, command: str, timeout: float = 120, house: Sequence[str] = (), native: str = "") -> None:
-        self.command, self.timeout, self.house, self.native = command, timeout, list(house), native
-
-    def measure(self, wasm: bytes, data: str | None) -> int | str:
-        """The module's memory at botcheck's table against the house bots,
-        with its data (a folder): its peak in bytes, or why it has none.
-        BotRefused if the module would not start there; RuntimeError if
-        botcheck could not measure."""
-        if not self.house:
-            raise RuntimeError("no house bots to measure against")
-        args = [self.command] + [a for spec in self.house for a in ("-house", spec)]
-        args += (["-native", self.native] if self.native else []) + (["-data", data] if data else []) + ["-"]
-        done = subprocess.run(args, input=wasm, capture_output=True, timeout=self.timeout)
-        if done.returncode == 1 and done.stderr.strip():
-            raise BotRefused(done.stderr.decode(errors="replace").strip())
-        lines = done.stdout.decode(errors="replace").splitlines()
-        said = re.fullmatch(r"memory (\d+)|memory unmeasured: (.+)", lines[1]) if done.returncode == 0 and len(lines) == 2 else None
-        if said is None:
-            reason = done.stderr.decode(errors="replace").strip()
-            raise RuntimeError(f"botcheck could not measure (exit {done.returncode}): {reason[-500:]}")
-        return int(said.group(1)) if said.group(1) else said.group(2)
-
-    def fits(self, wasm: bytes, data_bytes: int) -> None:
-        """BotRefused if the module, a six-seat bot the ordinary check has
-        passed, starts with more memory than data_bytes of data leave it
-        (botcheck -data-bytes, exit 3: it compiles the module and runs none
-        of it); None if it fits (exit 0). Anything else, a timeout included,
-        is botcheck's failure, not the bot's: RuntimeError (or
-        subprocess.TimeoutExpired), which the caller does not take for a
-        refusal."""
-        done = subprocess.run([self.command, "-data-bytes", str(data_bytes), "-"], input=wasm,
-                              capture_output=True, timeout=self.timeout)
-        if done.returncode == FITS_NOT and done.stderr.strip():
-            raise BotRefused(done.stderr.decode(errors="replace").strip())
-        if done.returncode != 0:
-            reason = done.stderr.decode(errors="replace").strip()
-            raise RuntimeError(f"botcheck -data-bytes failed (exit {done.returncode}): {reason[-500:]}")
-
-    def precompile(self, wasm: bytes) -> bytes:
-        """The module's native artifact (botcheck -precompile), for a module
-        the check passes; RuntimeError if botcheck did not make one."""
-        with tempfile.TemporaryDirectory(prefix="obgl-native-") as folder:
-            out = os.path.join(folder, "bot.native")
-            done = subprocess.run([self.command, "-precompile", out, "-"], input=wasm, capture_output=True, timeout=self.timeout)
-            if done.returncode != 0 or not os.path.exists(out):
-                reason = done.stderr.decode(errors="replace").strip()
-                raise RuntimeError(f"botcheck -precompile failed (exit {done.returncode}): {reason[-500:]}")
-            with open(out, "rb") as f:
-                return f.read()
-
-    def __call__(self, wasm: bytes) -> str | int | None:
-        done = subprocess.run([self.command, "-"], input=wasm, capture_output=True, timeout=self.timeout)
-        if done.returncode == 0:
-            said = re.fullmatch(r"abi (\d+)\s*", done.stdout.decode(errors="replace"))
-            return int(said.group(1)) if said else None
-        reason = done.stderr.decode(errors="replace").strip()
-        if done.returncode == 1 and reason:
-            return reason
-        raise RuntimeError(f"botcheck failed (exit {done.returncode}): {reason[-500:]}")
 
 
 def _native_key_lines(artifact: bytes) -> list[bytes]:
@@ -338,22 +232,15 @@ class FinalizeQueue:
 
 
 class Bots:
-    def __init__(self, store: AuthStore, files: BotFiles, check: WasmCheck,
+    def __init__(self, store: AuthStore, files: BotFiles, checker: Checker | None,
                  limits: Limits = Limits(), clock: Callable[[], float] = time.time,
-                 queue: FinalizeQueue | None = None, measure: Measure | None = None,
-                 precompile: Callable[[bytes], bytes] | None = None, fits: Fits | None = None) -> None:
-        """queue: where submissions wait to be checked (default: one in the
-        store that starts no job: a runner in this process checks them).
-        measure: how a checked module's memory is measured (GoBotCheck.measure);
-        None: versions are not measured.
-        fits: how every checked six-seat module, measured or not, is checked
-        against the memory its data leaves, before its measurement
-        (GoBotCheck.fits); None: it is not.
-        precompile: how a checked six-seat module is compiled to its native
-        artifact (GoBotCheck.precompile), kept at native_key for session
-        jobs; None: none is made, and sessions compile the coach's module."""
-        self.store, self.files, self.wasm_check, self.limits, self.clock = store, files, check, limits, clock
-        self.measure, self.precompile, self.fits = measure, precompile, fits
+                 queue: FinalizeQueue | None = None) -> None:
+        """checker: what checks a submission's module (bot_check.py: in this
+        process, or in the check job); None: this process checks none (a
+        server whose finalize job does: it runs no coach's module).
+        queue: where submissions wait to be checked (default: one in the
+        store that starts no job: a runner in this process checks them)."""
+        self.store, self.files, self.checker, self.limits, self.clock = store, files, checker, limits, clock
         self.queue = queue if queue is not None else FinalizeQueue(store, clock)
         # Where each six-seat version's session is drawn (session_start.SessionStarter, which reads
         # versions here, so it is set after both are made); None: versions file with no session and
@@ -556,23 +443,33 @@ class Bots:
         sub = await self.store.get("bot-submissions", sid)
         if not self.pending(sub):
             return
+        if self.checker is None:
+            raise RuntimeError("this process checks no submissions (its finalize job does)")
         account = sub["account"]
-        problems, abi = await anyio.to_thread.run_sync(lambda: self._verify(account, sid, sub))
+        problems, request = await anyio.to_thread.run_sync(lambda: self._verify(account, sid, sub))
         if problems:
             await self.reject(sid, sub, problems)
             return
-        if abi != RING:  # a heads-up bot, or one the check would not say: nothing in the league could seat it
+        try:
+            verdict = await self.checker.run(self.files, request)
+        except Changed:
+            await self.reject(sid, sub, [CHANGED])
+            return
+        if verdict.unfinished is not None:
+            raise CheckUnfinished(verdict.unfinished)
+        if verdict.problems:
+            await self.reject(sid, sub, list(verdict.problems))
+            return
+        if verdict.abi != RING:  # a heads-up bot, or one the check would not say: nothing in the league could seat it
             await self.reject(sid, sub, [NOT_SIX_SEAT])
             return
-        unfit = await anyio.to_thread.run_sync(lambda: self._fit(account, sid, sub))
-        if unfit:
-            await self.reject(sid, sub, unfit)
+        try:
+            await anyio.to_thread.run_sync(lambda: self._promote(account, request))
+        except Changed:
+            await self.reject(sid, sub, [CHANGED])
             return
-        memory = await anyio.to_thread.run_sync(lambda: self._memory(account, sid, sub))
-        if "refused" in memory:
-            await self.reject(sid, sub, memory["refused"])
-            return
-        await anyio.to_thread.run_sync(lambda: self._native(account, sid, sub))
+        await anyio.to_thread.run_sync(lambda: self._keep_native(account, sid, sub, verdict.native))
+        abi, memory = verdict.abi, verdict.memory
         keys = [("account-bots", account), ("bot-submissions", sid), FINALIZE_QUEUE, division_pool.KEY]
         key = sub.get("key")  # the submit key it came by, which filing it spends (submit_keys.py)
         if key is not None:
@@ -744,25 +641,26 @@ class Bots:
             out["note"] = HEADS_UP_NOTE
         return out
 
-    def _verify(self, account: str, sid: str, sub: dict) -> tuple[list[str], int | None]:
-        """Read back every uploaded file (sizes first, then the module, then
-        the data); promote them if all is well. The problems, or [], and the
-        module's ABI version if the check said it. Each
-        upload is read and promoted as the generation its size was checked
-        at, so bytes written to it since (another upload session) are not
-        what is kept."""
+    def _verify(self, account: str, sid: str, sub: dict) -> tuple[list[str], CheckRequest | None]:
+        """Read back every uploaded file: sizes first, then each one's
+        sha256 (the module's, and that it is a WebAssembly module, first).
+        The problems, or [] and the check's request, which names each
+        upload at the generation its size was read at, so bytes written to
+        it since (another upload session) are not what is checked or kept.
+        Nothing here runs the module."""
         try:
             return self._verify_pinned(account, sid, sub)
         except Changed:
-            return ["a file was uploaded again while the league checked it: submit the bot again"], None
+            return [CHANGED], None
 
-    def _verify_pinned(self, account: str, sid: str, sub: dict) -> tuple[list[str], int | None]:
+    def _verify_pinned(self, account: str, sid: str, sub: dict) -> tuple[list[str], CheckRequest | None]:
         names = {sub["wasm"]["sha256"]: "wasm"}
         for f in sub["data"]:
             names.setdefault(f["sha256"], f"data file {f['path']!r}")
-        todo, problems = [], []  # todo: (sha256, upload key, generation)
+        where, todo, problems = {}, [], []  # where: sha256 -> (key, generation); todo: the uploads, (sha256, key, generation)
         for sha, size in self._blobs(sub).items():
             if self.files.size(bot_key(account, sha)) == size:
+                where[sha] = (bot_key(account, sha), None)
                 continue
             key = upload_key(account, sid, sha)
             got = self.files.stat(key)
@@ -772,19 +670,15 @@ class Bots:
                 problems.append(f"{names[sha]}: {got[0]:,} bytes uploaded, {size:,} declared")
             else:
                 todo.append((sha, key, got[1]))
+                where[sha] = (key, got[1])
         if problems:
             return problems, None
         wasm_sha = sub["wasm"]["sha256"]
-        upload = next((t for t in todo if t[0] == wasm_sha), None)
-        module = b"".join(self.files.read(upload[1], upload[2]) if upload else self.files.read(bot_key(account, wasm_sha)))
+        module = b"".join(self.files.read(*where[wasm_sha]))
         if hashlib.sha256(module).hexdigest() != wasm_sha:
             return ["wasm: its sha256 is not the one declared (the file changed, or the upload was damaged)"], None
         if not module.startswith(WASM_MAGIC):
             return ["wasm: not a WebAssembly module (it does not start with \\0asm)"], None
-        checked = self.wasm_check(module)
-        if isinstance(checked, str):
-            return [f"wasm: {checked}"], None
-        abi = checked
         for sha, key, generation in todo:
             if sha == wasm_sha:
                 continue
@@ -795,86 +689,30 @@ class Bots:
                 problems.append(f"{names[sha]}: its sha256 is not the one declared (the file changed, or the upload was damaged)")
         if problems:
             return problems, None
-        for sha, key, generation in todo:
-            self.files.promote(key, bot_key(account, sha), generation)
-        return [], abi
+        request = CheckRequest(sid, sub.get("attempts", 0), CheckFile(*where[wasm_sha], wasm_sha, sub["wasm"]["size"]),
+                               tuple(CheckFile(*where[f["sha256"]], f["sha256"], f["size"], f["path"]) for f in sub["data"]))
+        return [], request
 
-    def _fit(self, account: str, sid: str, sub: dict) -> list[str]:
-        """Whether a checked six-seat submission's module can start beside its
-        data (fits), every bot, measured or not: [] if it can (or fits is not
-        wired), its problems if not. CheckUnfinished if the league could not
-        say (the checker failed or timed out): nothing is filed without it."""
-        if self.fits is None:
-            return []
-        module = b"".join(self.files.read(bot_key(account, sub["wasm"]["sha256"])))
-        try:
-            self.fits(module, sum(f["size"] for f in sub["data"]))
-        except BotRefused as refused:
-            log.info("submission %s: refused at the check (its module starts with more memory than its data leaves)", sid)
-            return str(refused).splitlines()
-        except Exception as e:
-            log.warning("submission %s: whether its module fits beside its data could not be checked: %r", sid, e)
-            raise CheckUnfinished(FIT_UNCHECKED) from e
-        return []
+    def _promote(self, account: str, request: CheckRequest) -> None:
+        """Keep a checked submission's uploads as the account's (bot_key), each at its generation as read back."""
+        uploads = {f.sha256: f for f in (request.module, *request.data) if f.generation is not None}
+        for f in uploads.values():  # each distinct file once (two data files can be the same bytes)
+            self.files.promote(f.key, bot_key(account, f.sha256), f.generation)
 
-    def _memory(self, account: str, sid: str, sub: dict) -> dict:
-        """A checked submission's memory, for its version: {"memory_bytes":
-        its peak at the check's table}, or {"memory_unmeasured": why not}
-        (each logged, so how often bots go unmeasured can be counted); {}
-        where versions are not measured; {"refused": problems} for a bot
-        that would not start, which gets no version. Its files are the account's by now:
-        the module is read from there, and its data staged in a folder. A bot
-        whose data is too big to stage is not measured (_fit has checked it
-        fits beside its data, as it has every bot)."""
-        if self.measure is None:
-            return {}
-        data = sub["data"]
-        size = sum(f["size"] for f in data)
-        why: int | str
-        if size > MEASURE_DATA_MAX:
-            why = f"its data, {size >> 20} MiB, is more than the {MEASURE_DATA_MAX >> 20} MiB a check stages"
-        else:
-            try:
-                module = b"".join(self.files.read(bot_key(account, sub["wasm"]["sha256"])))
-                with tempfile.TemporaryDirectory(prefix="obgl-measure-") as folder:
-                    for f in data:
-                        path = os.path.join(folder, *f["path"].split("/"))
-                        os.makedirs(os.path.dirname(path), exist_ok=True)
-                        with open(path, "wb") as out:
-                            for piece in self.files.read(bot_key(account, f["sha256"])):
-                                out.write(piece)
-                    why = self.measure(module, folder if data else None)
-            except BotRefused as refused:
-                log.info("submission %s: refused at the check (it would not start, or ran out of memory)", sid)
-                return {"refused": str(refused).splitlines()}
-            except subprocess.TimeoutExpired:
-                log.warning("submission %s: its memory measurement timed out", sid)
-                why = "its measurement timed out"
-            except Exception:
-                log.exception("submission %s: its memory could not be measured", sid)
-                why = "the league could not measure it"
-        if isinstance(why, int):
-            log.info("submission %s: bot memory measured, %d MiB", sid, why >> 20)
-            return {"memory_bytes": why}
-        log.info("submission %s: bot memory unmeasured: %s", sid, why)
-        return {"memory_unmeasured": why}
-
-    def _native(self, account: str, sid: str, sub: dict) -> None:
-        """Compile a checked module to its native artifact and keep it at
-        native_key, beside the module: a session job then loads the coach's
-        bot from it rather than compiling it (several seconds on one vCPU).
-        Only the league writes there. An artifact already there is kept if
-        it is the one this checker makes (its header, the module's sha and
-        the wasmtime and target, says so), and replaced if not (made by an
-        older wasmtime): so resubmitting the same module after an upgrade
-        refreshes it. A module that cannot be made one is logged, and filed
-        all the same: its sessions compile it."""
-        if self.precompile is None:
+    def _keep_native(self, account: str, sid: str, sub: dict, artifact: bytes | None) -> None:
+        """Keep a checked module's native artifact at native_key, beside
+        the module: a session job then loads the coach's bot from it rather
+        than compiling it (several seconds on one vCPU). Only the league
+        writes there. An artifact already there is kept if it is the one
+        this check made (its header, the module's sha and the wasmtime and
+        target, says so), and replaced if not (made by an older wasmtime):
+        so resubmitting the same module after an upgrade refreshes it. None
+        (no artifact made) keeps nothing, and the version is filed all the
+        same: its sessions compile it."""
+        if artifact is None:
             return
-        sha = sub["wasm"]["sha256"]
-        key = native_key(account, sha)
+        key = native_key(account, sub["wasm"]["sha256"])
         try:
-            artifact = self.precompile(b"".join(self.files.read(bot_key(account, sha))))
             if self.files.size(key) is not None:
                 if _native_key_lines(b"".join(self.files.read(key))) == _native_key_lines(artifact):
                     return  # made when this module was checked before, by this wasmtime
@@ -883,7 +721,7 @@ class Bots:
             if self.files.create(key, artifact):
                 log.info("submission %s: native artifact made, %d KiB", sid, len(artifact) >> 10)
         except Exception:
-            log.exception("submission %s: no native artifact was made; its sessions compile it", sid)
+            log.exception("submission %s: its native artifact was not kept; its sessions compile it", sid)
 
     async def _drop(self, sid: str, sub: dict | None, state: str) -> None:
         """End an open submission: its uploads removed, its record kept as `state`."""

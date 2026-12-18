@@ -18,7 +18,8 @@ import pytest
 
 import oauth_testing as ot
 from bot_files import LocalFiles, native_key
-from bots import HEADS_UP, RING, Bots, Limits
+from bot_check import HEADS_UP, RING, LocalCheck
+from bots import Bots, Limits
 from conftest import USER_A, USER_B, Wiring, _site
 from oauth.store import MemoryStore
 from session_queue import Conflict, GoPlanner, QueueError, Seat, SessionQueue, data_sha
@@ -64,7 +65,7 @@ async def submit(*args, division="beginner", **kw):
     return await _submit(*args, division=division, **kw)
 
 def _bots(store, tmp_path, said):
-    return Bots(store, LocalFiles(str(tmp_path / "bots"), "http://league.test"), lambda wasm: said, Limits())
+    return Bots(store, LocalFiles(str(tmp_path / "bots"), "http://league.test"), LocalCheck(lambda wasm: said), Limits())
 
 
 async def _filed_before(store, tmp_path, abi="absent"):
@@ -142,7 +143,7 @@ async def test_the_challengers_artifact_is_given_when_the_league_made_one(sessio
     house bots have none there (the image has theirs)."""
     store, ran = MemoryStore(), Ran()
     bots = _bots(store, tmp_path, 2)
-    bots.precompile = lambda wasm: b"native " + wasm
+    bots.checker.precompile = lambda wasm: b"native " + wasm
     await submit(bots, ME, data=DATA)
     await _starter(sessionplan, store, bots, pool_file(), ran).start(ME, "mybot")
     msg = ran.requests[0]
@@ -157,7 +158,7 @@ async def test_a_failed_look_for_the_artifact_queues_the_session_without_it(sess
     bot), and that is logged."""
     store, ran = MemoryStore(), Ran()
     bots = _bots(store, tmp_path, 2)
-    bots.precompile = lambda wasm: b"native " + wasm
+    bots.checker.precompile = lambda wasm: b"native " + wasm
     await submit(bots, ME, data=DATA)
     size = bots.files.size
     bots.files.size = lambda key: (_ for _ in ()).throw(OSError("storage said 503")) if key.endswith(".native") else size(key)
@@ -195,8 +196,8 @@ async def test_a_version_measured_at_its_check_is_reserved_from_its_peak(session
         return measured
 
     store, ran = MemoryStore(), Ran()
-    bots = Bots(store, LocalFiles(str(tmp_path / "bots"), "http://league.test"), lambda wasm: 2, Limits(),
-                measure=None if measured is None else measure)
+    bots = Bots(store, LocalFiles(str(tmp_path / "bots"), "http://league.test"), LocalCheck(lambda wasm: 2, measure=None if measured is None else measure),
+                Limits())
     await submit(bots, ME, data=DATA)
     v = (await bots.list(ME))["bots"][0]
     started = await _starter(sessionplan, store, bots, pool_file(), ran).start(ME, "mybot")
@@ -215,8 +216,8 @@ async def test_a_bot_seen_to_outgrow_its_peak_is_reserved_from_what_it_used(sess
     """bot-peaks (a session saw it outgrow its seat) raises the peak its
     reservation is made from; a lower one there does not lower it."""
     store, ran = MemoryStore(), Ran()
-    bots = Bots(store, LocalFiles(str(tmp_path / "bots"), "http://league.test"), lambda wasm: 2, Limits(),
-                measure=lambda wasm, folder: 200 << 20)
+    bots = Bots(store, LocalFiles(str(tmp_path / "bots"), "http://league.test"), LocalCheck(lambda wasm: 2, measure=lambda wasm, folder: 200 << 20),
+                Limits())
     await submit(bots, ME, data=DATA)
     starter = _starter(sessionplan, store, bots, pool_file(), ran)
     await starter.start(ME, "mybot")
@@ -264,7 +265,7 @@ async def test_a_version_with_no_abi_is_refused_and_not_checked(sessionplan, poo
     await _filed_before(store, tmp_path, abi)
     before = await store.get("account-bots", ME)
     bots = _bots(store, tmp_path, RING)
-    bots.wasm_check = lambda wasm: pytest.fail("a coach's module was checked at a session's start")
+    bots.checker.wasm = lambda wasm: pytest.fail("a coach's module was checked at a session's start")
     with pytest.raises(QueueError, match="could not confirm that mybot v1 is built for six seats"):
         await _starter(sessionplan, store, bots, pool_file(), ran).start(ME, "mybot")
     assert await store.get("account-bots", ME) == before

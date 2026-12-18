@@ -17,7 +17,8 @@ import httpx2
 import pytest
 
 import credits
-from bots import FIT_UNCHECKED, NOT_SIX_SEAT, BotRefused, GoBotCheck, Refused
+from bot_check import FIT_UNCHECKED, BotRefused, GoBotCheck
+from bots import NOT_SIX_SEAT, Refused
 from conftest import USER_A
 from finalize import MAX_STARTS, Finalizer
 from oauth.store import MemoryStore
@@ -277,11 +278,11 @@ async def test_the_fit_check_failing_once_is_tried_again_and_the_version_filed(s
     fails once: the start counts, and the next files the version and its
     session, charged once."""
     store, bots, ran = _league(sessionplan, pool_file, tmp_path)
-    bots.fits = Fits(failures=1)
+    bots.checker.fits = Fits(failures=1)
     sid = await _asked(bots)
     await Finalizer(bots, retry_after=0).drain()  # retries at once (spacing: test_finalize)
     done = await bots.status(ME, sid)
-    assert done["state"] == "finalized" and bots.fits.asked == 2
+    assert done["state"] == "finalized" and bots.checker.fits.asked == 2
     assert await _balance(store) == credits.REWARD - 100 and len(ran.requests) == 1
 
 
@@ -291,12 +292,12 @@ async def test_a_fit_check_that_keeps_failing_rejects_the_submission_after_max_s
     submission is rejected saying the league could not check it (not that
     it does not fit): no version, no session, nothing charged."""
     store, bots, ran = _league(sessionplan, pool_file, tmp_path)
-    bots.fits = Fits(failures=MAX_STARTS + 5)
+    bots.checker.fits = Fits(failures=MAX_STARTS + 5)
     sid = await _asked(bots)
     before = await _balance(store)
     await Finalizer(bots, retry_after=0).drain()  # retries at once (spacing: test_finalize)
     done = await bots.status(ME, sid)
-    assert done["state"] == "rejected" and done["problems"] == [FIT_UNCHECKED] and bots.fits.asked == MAX_STARTS
+    assert done["state"] == "rejected" and done["problems"] == [FIT_UNCHECKED] and bots.checker.fits.asked == MAX_STARTS
     assert (await bots.list(ME))["bots"] == [] and await store.get("account-sessions", ME) is None
     assert await _balance(store) == before and ran.requests == [] and await bots.queue.submissions() == []
 
@@ -304,12 +305,12 @@ async def test_a_fit_check_that_keeps_failing_rejects_the_submission_after_max_s
 @pytest.mark.asyncio
 async def test_a_module_that_does_not_fit_beside_its_data_is_rejected_at_once(sessionplan, pool_file, tmp_path):
     store, bots, ran = _league(sessionplan, pool_file, tmp_path)
-    bots.fits = Fits(refuse="its module starts with 4 MiB of memory, and its 1021 MiB of data leave it 3 MiB")
+    bots.checker.fits = Fits(refuse="its module starts with 4 MiB of memory, and its 1021 MiB of data leave it 3 MiB")
     sid = await _asked(bots)
     before = await _balance(store)
     await Finalizer(bots, retry_after=0).drain()  # retries at once (spacing: test_finalize)
     done = await bots.status(ME, sid)
-    assert done["state"] == "rejected" and done["problems"] == [bots.fits.refuse] and bots.fits.asked == 1
+    assert done["state"] == "rejected" and done["problems"] == [bots.checker.fits.refuse] and bots.checker.fits.asked == 1
     assert await _balance(store) == before and ran.requests == []
 
 
@@ -333,7 +334,7 @@ async def test_botcheck_failing_on_the_fit_question_is_retried_not_taken_for_a_r
     counts and the next files the version."""
     store, bots, ran = _league(sessionplan, pool_file, tmp_path)
     check, runs = _botcheck(tmp_path, (1, "wasm trap: past the deadline"), (2, "botcheck failed"), (0, ""))
-    bots.fits = check.fits
+    bots.checker.fits = check.fits
     sid = await _asked(bots)
     await Finalizer(bots, retry_after=0).drain()  # retries at once (spacing: test_finalize)
     assert (await bots.status(ME, sid))["state"] == "finalized" and runs.read_text().strip() == "3"
@@ -344,7 +345,7 @@ async def test_botcheck_failing_on_the_fit_question_is_retried_not_taken_for_a_r
 async def test_botcheck_saying_the_module_does_not_fit_rejects_it_at_once(sessionplan, pool_file, tmp_path):
     store, bots, ran = _league(sessionplan, pool_file, tmp_path)
     check, runs = _botcheck(tmp_path, (3, "its module starts with 4 MiB of memory, and its 1021 MiB of data leave it 3 MiB"))
-    bots.fits = check.fits
+    bots.checker.fits = check.fits
     sid = await _asked(bots)
     before = await _balance(store)
     await Finalizer(bots, retry_after=0).drain()  # retries at once (spacing: test_finalize)

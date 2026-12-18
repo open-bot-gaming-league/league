@@ -8,6 +8,7 @@ import httpx2
 import pytest
 
 from bot_files import LocalFiles
+from bot_check import LocalCheck
 from bots import Bots, Limits
 from conftest import USER_A, _site
 from oauth.store import MemoryStore
@@ -132,7 +133,7 @@ async def test_a_program_token_still_submits_bots_at_the_same_urls(bot_site, tmp
     """The SDK's bot submit calls /table/api/bots/...: those URLs answer a
     program token as they did (the bot routes, not a 404)."""
     def bots(base, store):
-        return Bots(store, LocalFiles(str(tmp_path / "store"), base), _no_check, Limits())
+        return Bots(store, LocalFiles(str(tmp_path / "store"), base), LocalCheck(_no_check), Limits())
 
     with bot_site(bots) as site:
         async with site.browser(USER_A) as browser:

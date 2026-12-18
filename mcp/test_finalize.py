@@ -21,7 +21,8 @@ import anyio.to_thread
 import pytest
 
 from bot_files import LocalFiles, bot_key
-from bots import FIT_UNCHECKED, FINALIZE_QUEUE, HEADS_UP, HEADS_UP_NOTE, NOT_SIX_SEAT, RING, Bots, FinalizeQueue, Limits
+from bot_check import FIT_UNCHECKED, HEADS_UP, RING, LocalCheck
+from bots import FINALIZE_QUEUE, HEADS_UP_NOTE, NOT_SIX_SEAT, Bots, FinalizeQueue, Limits
 from finalize import MAX_STARTS, Finalizer
 from jobs import START_GRACE
 from oauth.store import FileStore, MemoryStore
@@ -43,7 +44,7 @@ class Starter:
 
 def _league(tmp_path, check=accept, starter=None, store=None):
     clock, store = Clock(), store or MemoryStore()
-    bots = Bots(store, LocalFiles(str(tmp_path / "bots"), "http://league.test"), check, Limits(), clock,
+    bots = Bots(store, LocalFiles(str(tmp_path / "bots"), "http://league.test"), LocalCheck(check), Limits(), clock,
                 queue=FinalizeQueue(store, clock, starter))
     return bots, clock
 
@@ -321,7 +322,7 @@ async def test_one_drain_waits_out_a_cooldown_and_files_the_head_and_the_one_beh
 
     starter = Starter()
     bots, clock = _league(tmp_path, starter=starter)
-    bots.fits = flaky
+    bots.checker.fits = flaky
     head, tail = await _asked(bots, ALICE), await _asked(bots, BOB)
     sleeps = Sleeps(clock)
     assert Finalizer(bots).retry_after == 60
@@ -342,7 +343,7 @@ async def test_a_check_that_cannot_finish_is_rejected_after_max_starts_each_afte
 
     starter = Starter()
     bots, clock = _league(tmp_path, starter=starter)
-    bots.fits = failing
+    bots.checker.fits = failing
     sid = await _asked(bots, ALICE)
     starter.starts = 0
     await Finalizer(bots, sleep=Sleeps(clock)).drain(stop_after=30)  # one start, then the cooldown outlasts the budget
@@ -373,7 +374,7 @@ async def test_the_runner_that_claims_a_cooled_down_head_clears_its_cooldown(tmp
             raise RuntimeError("botcheck -data-bytes failed (exit 2): a test")
 
     bots, clock = _league(tmp_path)
-    bots.fits = flaky
+    bots.checker.fits = flaky
     sid = await _asked(bots, ALICE)
     await Finalizer(bots, sleep=Sleeps(clock)).drain(stop_after=30)  # one start, then it cools down
     assert "retry_at" in await bots.store.get("bot-submissions", sid)

@@ -14,10 +14,11 @@ import anyio
 import anyio.to_thread
 import pytest
 
-from bot_files import UPLOAD_PATH, LocalFiles, bot_key, native_key, upload_key
+import bot_check
+from bot_check import GoBotCheck, LocalCheck
+from bot_files import UPLOAD_PATH, Changed, LocalFiles, bot_key, native_key, upload_key
 from bot_web import bots_from_env
-import bots as bots_module
-from bots import BUSY_CHECKING, DAY, RING, Bots, GoBotCheck, Limits, Refused
+from bots import BUSY_CHECKING, CHANGED, DAY, RING, Bots, Limits, Refused
 from finalize import Finalizer
 from oauth.store import MemoryStore
 
@@ -42,7 +43,7 @@ def accept(wasm: bytes) -> str | int:
 def env(tmp_path):
     clock = Clock()
     files = LocalFiles(str(tmp_path / "bots"), "http://league.test")
-    return Bots(MemoryStore(), files, accept, Limits(wasm_bytes=1 << 20, seat_bytes=1 << 20, data_files=4), clock), clock
+    return Bots(MemoryStore(), files, LocalCheck(accept), Limits(wasm_bytes=1 << 20, seat_bytes=1 << 20, data_files=4), clock), clock
 
 
 def entry(data: bytes) -> dict:
@@ -108,16 +109,16 @@ async def test_a_version_too_big_to_measure_or_that_the_league_could_not_measure
         ran.append(folder)
         raise RuntimeError("botcheck could not measure (exit 2): no house")
 
-    monkeypatch.setattr(bots_module, "MEASURE_DATA_MAX", 10)
+    monkeypatch.setattr(bot_check, "MEASURE_DATA_MAX", 10)
     caplog.set_level("INFO", logger="obgl.bots")
     store = MemoryStore()
-    bots = Bots(store, LocalFiles(str(tmp_path / "bots"), "http://league.test"), lambda wasm: 2, Limits(), measure=broken)
+    bots = Bots(store, LocalFiles(str(tmp_path / "bots"), "http://league.test"), LocalCheck(lambda wasm: 2, measure=broken), Limits())
     big = (await submit(bots, ALICE, data={"w.bin": b"x" * 11}))["bot"]
     assert big["memory_unmeasured"] == "its data, 0 MiB, is more than the 0 MiB a check stages" and not ran
     assert "memory_bytes" not in big
     small = (await submit(bots, ALICE, data={"w.bin": b"x" * 10}, name="small"))["bot"]
     assert small["memory_unmeasured"] == "the league could not measure it" and len(ran) == 1
-    bots.measure = lambda wasm, folder: (_ for _ in ()).throw(subprocess.TimeoutExpired("botcheck", 120))
+    bots.checker.measure = lambda wasm, folder: (_ for _ in ()).throw(subprocess.TimeoutExpired("botcheck", 120))
     slow = (await submit(bots, ALICE, data={"w.bin": b"x" * 10}, name="slow"))["bot"]
     assert slow["memory_unmeasured"] == "its measurement timed out"
     unmeasured = [r for r in caplog.records if "bot memory unmeasured" in r.getMessage()]
@@ -137,17 +138,17 @@ async def test_every_six_seat_bot_is_asked_whether_its_module_fits_beside_its_da
     def fits(wasm, data_bytes):
         asked.append((wasm, data_bytes))
         if data_bytes in (5, 12):
-            raise bots_module.BotRefused("its module starts with 4 MiB of memory, and its 1021 MiB of data leave it 3 MiB, "
+            raise bot_check.BotRefused("its module starts with 4 MiB of memory, and its 1021 MiB of data leave it 3 MiB, "
                                          "of the 1024 MiB a table gives a bot's memory and data together: it could start at no table")
 
     def measure(wasm, folder):
         ran.append(folder)
         return 1 << 20
 
-    monkeypatch.setattr(bots_module, "MEASURE_DATA_MAX", 10)
+    monkeypatch.setattr(bot_check, "MEASURE_DATA_MAX", 10)
     store = MemoryStore()
-    bots = Bots(store, LocalFiles(str(tmp_path / "bots"), "http://league.test"), lambda wasm: 2, Limits(),
-                measure=measure, fits=fits)
+    bots = Bots(store, LocalFiles(str(tmp_path / "bots"), "http://league.test"), LocalCheck(lambda wasm: 2, measure=measure, fits=fits),
+                Limits())
     for size in (12, 5):  # too big to measure, then measurable: neither fits, neither measured
         with pytest.raises(Refused) as refused:
             await submit(bots, ALICE, data={"w.bin": b"x" * size})
@@ -158,7 +159,7 @@ async def test_every_six_seat_bot_is_asked_whether_its_module_fits_beside_its_da
     assert big["memory_unmeasured"] == "its data, 0 MiB, is more than the 0 MiB a check stages" and asked[-1] == (WASM, 11)
     small = (await submit(bots, ALICE, data={"w.bin": b"x" * 10}, name="small"))["bot"]
     assert small["memory_bytes"] == 1 << 20 and asked[-1] == (WASM, 10) and len(ran) == 1
-    bots.measure = None  # no measurement wired: still asked
+    bots.checker.measure = None  # no measurement wired: still asked
     with pytest.raises(Refused):
         await submit(bots, ALICE, data={"w.bin": b"x" * 12}, name="unmeasured")
     assert asked[-1] == (WASM, 12)
@@ -170,10 +171,10 @@ async def test_a_bot_that_would_not_start_at_the_measurement_is_rejected_with_it
     is measured (its constructor's error: a rule file with mistakes) gets no
     version: the submission is rejected, each line of the reason a problem."""
     def refuse(wasm, folder):
-        raise bots_module.BotRefused("it would not start: book.yaml:3:22: rule \"open\": bad position\nbook.yaml:4:11: rule \"open\": bad row")
+        raise bot_check.BotRefused("it would not start: book.yaml:3:22: rule \"open\": bad position\nbook.yaml:4:11: rule \"open\": bad row")
 
     store = MemoryStore()
-    bots = Bots(store, LocalFiles(str(tmp_path / "bots"), "http://league.test"), lambda wasm: 2, Limits(), measure=refuse)
+    bots = Bots(store, LocalFiles(str(tmp_path / "bots"), "http://league.test"), LocalCheck(lambda wasm: 2, measure=refuse), Limits())
     with pytest.raises(Refused) as refused:
         await submit(bots, ALICE)
     assert refused.value.problems == ['it would not start: book.yaml:3:22: rule "open": bad position', 'book.yaml:4:11: rule "open": bad row']
@@ -418,7 +419,7 @@ class Racing(MemoryStore):
 async def test_an_account_has_one_submission_checked_at_a_time_on_any_server(tmp_path):
     clock, store = Clock(), Racing()
     files = LocalFiles(str(tmp_path / "bots"), "http://league.test")
-    one, two = (Bots(store, files, accept, Limits(), clock) for _ in "12")  # two servers, one store
+    one, two = (Bots(store, files, LocalCheck(accept), Limits(), clock) for _ in "12")  # two servers, one store
     await submit(one, ALICE)
     b = await one.create(ALICE, manifest(name="b"))
     upload_all(one, b, by_sha(WASM))
@@ -445,9 +446,10 @@ def test_a_server_with_house_bots_measures_and_checks_a_bot_too_big_to_measure_w
     botcheck, and a bot whose data is too big to measure is checked against
     the memory its data leaves with botcheck too."""
     env = {"OBGL_BOT_STORE": f"local:{tmp_path}", "OBGL_BOTCHECK": "/bin/false", "OBGL_BOTCHECK_HOUSE": "Badger=a.wasm@d"}
-    bots = bots_from_env(env, MemoryStore(), "http://league.test")
-    assert bots.measure.__func__ is GoBotCheck.measure and bots.fits.__func__ is GoBotCheck.fits
-    assert bots.fits.__self__ is bots.measure.__self__ is bots.wasm_check
+    c = bots_from_env(env, MemoryStore(), "http://league.test", checks=True).checker
+    assert c.measure.__func__ is GoBotCheck.measure and c.fits.__func__ is GoBotCheck.fits
+    assert c.fits.__self__ is c.measure.__self__ is c.wasm is c.precompile.__self__
+    assert bots_from_env(env, MemoryStore(), "http://league.test", checks=False).checker is None
 
 
 class Counting(LocalFiles):
@@ -464,7 +466,7 @@ class Counting(LocalFiles):
 @pytest.mark.asyncio
 async def test_asking_after_a_submission_being_checked_touches_no_file(tmp_path):
     files = Counting(str(tmp_path / "bots"), "http://league.test")
-    bots = Bots(MemoryStore(), files, accept, Limits(), Clock())
+    bots = Bots(MemoryStore(), files, LocalCheck(accept), Limits(), Clock())
     sub = await bots.create(ALICE, manifest(data={"d.bin": b"data"}))
     upload_all(bots, sub, by_sha(WASM, b"data"))
     await bots.finalize(ALICE, sub["id"])
@@ -492,7 +494,7 @@ class Swapping(LocalFiles):
 @pytest.mark.asyncio
 async def test_a_file_written_again_while_it_is_checked_is_not_kept(tmp_path):
     files = Swapping(str(tmp_path / "bots"), "http://league.test")
-    bots = Bots(MemoryStore(), files, accept, Limits(), Clock())
+    bots = Bots(MemoryStore(), files, LocalCheck(accept), Limits(), Clock())
     data = {"d.bin": b"the data"}
     with pytest.raises(Refused) as e:
         await submit(bots, ALICE, data=data)
@@ -516,7 +518,7 @@ async def test_a_six_seat_version_gets_the_leagues_native_artifact_beside_its_mo
         return b"obgl-native 1\nmodule m\nwasmtime " + wasmtime[0] + b"\ntarget x86\nsha256 " + str(len(made)).encode() + b"\n\n" + wasm
 
     files = LocalFiles(str(tmp_path / "bots"), "http://league.test")
-    bots = Bots(MemoryStore(), files, lambda wasm: 2, Limits(), precompile=precompile)
+    bots = Bots(MemoryStore(), files, LocalCheck(lambda wasm: 2, precompile=precompile), Limits())
     key = native_key(ALICE, hashlib.sha256(WASM).hexdigest())
     await submit(bots, ALICE)
     first = b"".join(files.read(key))
@@ -529,13 +531,14 @@ async def test_a_six_seat_version_gets_the_leagues_native_artifact_beside_its_mo
     assert any("made by another wasmtime" in r.getMessage() for r in caplog.records)
     assert not files.create(key, b"other")  # create never writes over one
 
-    bots.wasm_check = lambda wasm: 1  # heads-up: refused, and nothing is made for it
+    bots.checker.wasm = lambda wasm: 1  # heads-up: refused, and nothing is made for it
     with pytest.raises(Refused):
         await submit(bots, BOB)
     assert files.size(native_key(BOB, hashlib.sha256(WASM).hexdigest())) is None and len(made) == 3
+    assert files.size(bot_key(BOB, hashlib.sha256(WASM).hexdigest())) is None  # nor is its module kept: refused before
 
-    bots.wasm_check = lambda wasm: 2
-    bots.precompile = lambda wasm: (_ for _ in ()).throw(RuntimeError("botcheck -precompile failed (exit 2)"))
+    bots.checker.wasm = lambda wasm: 2
+    bots.checker.precompile = lambda wasm: (_ for _ in ()).throw(RuntimeError("botcheck -precompile failed (exit 2)"))
     other = WASM + b"\0\x01\x00"  # a custom section: another module
     assert (await submit(bots, BOB, wasm=other, name="broken"))["state"] == "finalized"
     assert files.size(native_key(BOB, hashlib.sha256(other).hexdigest())) is None
@@ -552,3 +555,88 @@ def test_no_upload_can_be_kept_as_a_native_artifact():
             bot_key(ALICE, bad)
         with pytest.raises(ValueError):
             upload_key(ALICE, "1234", bad)
+
+
+@pytest.mark.asyncio
+async def test_a_file_that_changes_under_the_check_or_no_checker(tmp_path):
+    """A checker that finds a file no longer at the generation it was
+    read back at (Changed) rejects the submission, keeping none of its
+    files; a process with no checker (a server whose finalize job checks)
+    checks nothing."""
+    files = LocalFiles(str(tmp_path / "bots"), "http://league.test")
+
+    class Moved:
+        asked = []
+
+        async def run(self, files, request):
+            self.asked.append(request)
+            raise Changed("an upload changed")
+
+    bots = Bots(MemoryStore(), files, Moved(), Limits())
+    with pytest.raises(Refused) as refused:
+        await submit(bots, ALICE, data={"d.bin": b"data"})
+    assert refused.value.problems == [CHANGED]
+    (request,) = Moved.asked
+    assert request.start == 1 and [f.path for f in request.data] == ["d.bin"] and all(f.generation for f in request.data)
+    assert files.size(bot_key(ALICE, request.module.sha256)) is None
+
+    bots = Bots(MemoryStore(), files, None, Limits())
+    sub = await bots.create(ALICE, manifest())
+    upload_all(bots, sub, by_sha(WASM))
+    await bots.finalize(ALICE, sub["id"])
+    with pytest.raises(RuntimeError, match="checks no submissions"):
+        await bots.check(sub["id"])
+
+
+def _rewrite(files: LocalFiles, key: str, data: bytes) -> None:
+    """Another upload session finishing the same key: a whole new file (a new generation)."""
+    path = files._path(key)
+    with open(path + ".new", "wb") as f:
+        f.write(data)
+    os.replace(path + ".new", path)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("when, which", [("before the check", "wasm"), ("before the check", "data"),
+                                         ("after the check", "wasm"), ("after the check", "data")])
+async def test_a_file_rewritten_around_the_check_is_neither_checked_nor_kept(tmp_path, when, which):
+    """Bytes written to an upload after it was read back are what nothing
+    sees: written before the check, the check reads none of them (it reads
+    each file at the generation read back); written after it, they are not
+    promoted. Either way the submission is rejected (CHANGED), with nothing
+    of it kept: no module, data or native artifact."""
+    files = LocalFiles(str(tmp_path / "bots"), "http://league.test")
+    data = b"the data"
+    seen = []
+
+    def wasm(module):
+        seen.append(("wasm", module))
+        return RING
+
+    def measure(module, folder):
+        with open(os.path.join(folder, "d.bin"), "rb") as f:
+            seen.append(("data", f.read()))
+        return 1 << 20
+
+    check = LocalCheck(wasm, measure=measure, precompile=lambda module: b"native " + module)
+
+    class Around:
+        async def run(self, files_, request):
+            f = request.module if which == "wasm" else request.data[0]
+            other = b"\0asm" + b"y" * (f.size - 4) if which == "wasm" else b"X" * f.size
+            if when == "before the check":
+                _rewrite(files, f.key, other)
+            verdict = await check.run(files_, request)
+            if when == "after the check":
+                _rewrite(files, f.key, other)
+            return verdict
+
+    bots = Bots(MemoryStore(), files, Around(), Limits())
+    with pytest.raises(Refused) as refused:
+        await submit(bots, ALICE, data={"d.bin": data})
+    assert refused.value.problems == [CHANGED]
+    assert all(got == (WASM if kind == "wasm" else data) for kind, got in seen), seen  # only the bytes read back
+    sha = hashlib.sha256(WASM).hexdigest()
+    assert files.size(native_key(ALICE, sha)) is None and files.size(bot_key(ALICE, hashlib.sha256(data).hexdigest())) is None
+    if files.size(bot_key(ALICE, sha)) is not None:  # promoted before the data was found changed: the bytes read back
+        assert (when, which) == ("after the check", "data") and b"".join(files.read(bot_key(ALICE, sha))) == WASM

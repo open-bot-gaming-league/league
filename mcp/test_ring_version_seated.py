@@ -19,7 +19,8 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from bot_files import LocalFiles  # noqa: E402
-from bots import Bots, GoBotCheck, Limits  # noqa: E402
+from bot_check import GoBotCheck, LocalCheck  # noqa: E402
+from bots import Bots, Limits  # noqa: E402
 from conftest import USER_A, _site, served_url  # noqa: E402
 from oauth.store import MemoryStore  # noqa: E402
 
@@ -76,8 +77,8 @@ def league(ring, parts, serve_asgi, free_port, monkeypatch, tmp_path):
 
     def bots(base, store):
         check = GoBotCheck(str(parts["botcheck"]), house=[f"Example={parts['six']}"])
-        return Bots(store, LocalFiles(str(tmp_path / "store"), base), check, Limits(),
-                    measure=check.measure, precompile=check.precompile)
+        return Bots(store, LocalFiles(str(tmp_path / "store"), base), LocalCheck(check, measure=check.measure, precompile=check.precompile),
+                    Limits())
     with _site(serve_asgi, free_port, MemoryStore(), bots) as s:
         yield s
 

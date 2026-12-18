@@ -209,7 +209,7 @@ def main() -> None:
 
     env = os.environ
     store = store_from_env(env)
-    bots = bots_from_env(env, store, env.get("OBGL_PUBLIC_URL", ""))
+    bots = bots_from_env(env, store, env.get("OBGL_PUBLIC_URL", ""), checks=True)
     if bots is None:
         raise SystemExit("the finalize job needs OBGL_BOT_STORE")
     # Each version's session is filed with it (bots.py): the job queues it as the server would.

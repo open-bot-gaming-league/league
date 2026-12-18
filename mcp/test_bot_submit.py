@@ -18,7 +18,8 @@ import httpx2
 import pytest
 
 from bot_files import LocalFiles
-from bots import NOT_SIX_SEAT, SEAT_BYTES, BotRefused, Bots, GoBotCheck, Limits
+from bot_check import BotRefused, GoBotCheck, LocalCheck
+from bots import NOT_SIX_SEAT, SEAT_BYTES, Bots, Limits
 from conftest import USER_A, USER_B
 from test_session_queue import sessionplan  # noqa: F401  (the fixture)
 from test_session_start import pool_file  # noqa: F401  (the fixture)
@@ -119,7 +120,7 @@ def test_botcheck_measures_a_ring_bot_against_the_house_bots(tools, wasm, tmp_pa
 
 def _league(bot_site, tools, tmp_path):
     def bots(base, store):
-        return Bots(store, LocalFiles(str(tmp_path / "store"), base), GoBotCheck(tools["botcheck"]),
+        return Bots(store, LocalFiles(str(tmp_path / "store"), base), LocalCheck(GoBotCheck(tools["botcheck"])),
                     Limits(wasm_bytes=32 << 20, seat_bytes=8 << 20))
     return bot_site(bots)
 
@@ -269,7 +270,7 @@ async def test_the_sdk_submit_plays_a_session_and_plays_a_stored_version_again(b
     ran = Ran()
 
     def wiring(base, store):
-        bots = Bots(store, LocalFiles(str(tmp_path / "store"), base), GoBotCheck(tools["botcheck"]), Limits())
+        bots = Bots(store, LocalFiles(str(tmp_path / "store"), base), LocalCheck(GoBotCheck(tools["botcheck"])), Limits())
         queue = SessionQueue(store, GoPlanner(sessionplan), ran.runner(store))
         return Wiring(bots, session_starter=SessionStarter(queue, bots, "tmg-bots", load_pool(pool_file(), "tmg-bots")))
 

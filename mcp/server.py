@@ -920,8 +920,9 @@ def main() -> None:
         # A finalize queues the submission to be checked (finalize.py): by
         # this process, or by the Cloud Run job this process starts
         # (OBGL_FINALIZE_JOB).
+        # Only a server whose finalize job doesn't check submissions has a checker (development).
         in_process = finalizer_in_process(os.environ)  # refused here, before anything is built, outside development
-        bots = bots_from_env(os.environ, oauth.store, oauth.public_url) if oauth else None
+        bots = bots_from_env(os.environ, oauth.store, oauth.public_url, checks=in_process) if oauth else None
         if os.environ.get("OBGL_FINALIZE_JOB") and bots is None:
             raise ValueError("OBGL_FINALIZE_JOB needs sign-in (OBGL_PUBLIC_URL) and bot submissions (OBGL_BOT_STORE)")
         # Sessions (session_queue.py): queued here and played in waves, when

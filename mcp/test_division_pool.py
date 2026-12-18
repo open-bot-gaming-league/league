@@ -19,6 +19,7 @@ import pytest
 import credits
 import division_pool as dp
 from bot_files import LocalFiles
+from bot_check import LocalCheck
 from bots import Bots, Limits, Refused
 from oauth.store import MemoryStore
 from session_blobs import MemoryBlobs
@@ -55,7 +56,7 @@ class World:
         self.now = [NOW]
         clock = lambda: self.now[0]  # noqa: E731
         self.store = MemoryStore()
-        self.bots = Bots(self.store, LocalFiles(str(tmp_path / "bots"), "http://league.test"), lambda wasm: 2,
+        self.bots = Bots(self.store, LocalFiles(str(tmp_path / "bots"), "http://league.test"), LocalCheck(lambda wasm: 2),
                          Limits(), clock)
         self.planned = []
         planner = GoPlanner(sessionplan)
@@ -124,7 +125,7 @@ def test_a_submission_names_its_division_league_if_none_and_only_league_is_poole
 
 def test_a_heads_up_version_never_enters_the_pool(sessionplan, fish_file, tmp_path):
     w = World(sessionplan, fish_file, tmp_path)
-    w.bots.wasm_check = lambda wasm: 1  # abi 1: heads-up, refused at the check
+    w.bots.checker.wasm = lambda wasm: 1  # abi 1: heads-up, refused at the check
     with pytest.raises(Refused):
         w.submit("github:2")
     assert w.pool() is None

@@ -43,7 +43,8 @@ from mcp.server.mcpserver import MCPServer
 from starlette.requests import Request
 
 from bot_files import LocalFiles, register_local_routes
-from bots import Bots, FinalizeQueue, GoBotCheck, Limits, Refused
+from bot_check import GoBotCheck, LocalCheck
+from bots import Bots, FinalizeQueue, Limits, Refused
 from jobs import starter_from_env
 from oauth.store import AuthStore, store_kind
 from session_queue import QueueError
@@ -51,8 +52,11 @@ from session_start import SessionStarter
 from account_web import SESSIONS_PATH, SUBMIT, TABLE_PATH, AccountWeb, ApiError
 
 
-def bots_from_env(env: Mapping[str, str], store: AuthStore, public_url: str) -> Bots | None:
-    """The bot submissions the environment sets up, or None."""
+def bots_from_env(env: Mapping[str, str], store: AuthStore, public_url: str, checks: bool) -> Bots | None:
+    """The bot submissions the environment sets up, or None. checks: this
+    process checks submissions (the finalize job, or a server with no
+    finalize job), with the check OBGL_BOTCHECK names; else it has no checker
+    and runs no coach's module."""
     spec = env.get("OBGL_BOT_STORE")
     if not spec:
         return None
@@ -65,13 +69,18 @@ def bots_from_env(env: Mapping[str, str], store: AuthStore, public_url: str) -> 
         files = GcsFiles(where)
     else:
         raise ValueError(f"OBGL_BOT_STORE must be local:<dir> or gcs:<bucket>, got {spec!r}")
+    queue = FinalizeQueue(store, starter=starter_from_env(env, "OBGL_FINALIZE_JOB"))
+    return Bots(store, files, checker_from_env(env) if checks else None, Limits(), queue=queue)
+
+
+def checker_from_env(env: Mapping[str, str]) -> LocalCheck:
+    """The check OBGL_BOTCHECK (botcheck) does, measuring against
+    OBGL_BOTCHECK_HOUSE's house bots if it names any."""
     command = env.get("OBGL_BOTCHECK")
     if not command:
-        raise ValueError("OBGL_BOT_STORE is set but OBGL_BOTCHECK is not: the server cannot check a submitted module")
-    queue = FinalizeQueue(store, starter=starter_from_env(env, "OBGL_FINALIZE_JOB"))
+        raise ValueError("OBGL_BOT_STORE is set but OBGL_BOTCHECK is not: submitted modules cannot be checked")
     check = GoBotCheck(command, house=env.get("OBGL_BOTCHECK_HOUSE", "").split(), native=env.get("OBGL_BOTCHECK_NATIVE", ""))
-    return Bots(store, files, check, Limits(), queue=queue, measure=check.measure if check.house else None,
-                precompile=check.precompile, fits=check.fits)
+    return LocalCheck(check, measure=check.measure if check.house else None, fits=check.fits, precompile=check.precompile)
 
 
 def local_check_allowed(env: Mapping[str, str]) -> bool:

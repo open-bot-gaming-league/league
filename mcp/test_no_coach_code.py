@@ -66,7 +66,13 @@ def test_a_server_that_keeps_no_bots_checks_none():
 MAIN = """
 import json, sys
 import server
-got = {"finalizer": None, "served": False, "error": None}
+got = {"finalizer": None, "served": False, "error": None, "checker": None}
+made = server.bots_from_env
+def bots_from_env(*a, **k):
+    bots = made(*a, **k)
+    got["checker"] = type(bots.checker).__name__ if bots is not None and bots.checker is not None else None
+    return bots
+server.bots_from_env = bots_from_env
 server.with_runner = lambda app, runner: got.__setitem__("finalizer", type(runner).__name__)
 server.anyio.run = lambda *a, **k: got.__setitem__("served", True)
 try:
@@ -111,8 +117,8 @@ def test_main_runs_the_finalizer_in_process_only_in_development(bots, store, out
         env["OBGL_AUTH_FILE"] = str(tmp_path / "auth.json")
     got = _main(env)
     if outcome == "dev":
-        assert got == {"finalizer": "Finalizer", "served": True, "error": None}, got
+        assert got == {"finalizer": "Finalizer", "served": True, "error": None, "checker": "LocalCheck"}, got
     else:
         assert not got["served"] and got["finalizer"] is None and "set OBGL_FINALIZE_JOB" in got["error"], got
     with_job = _main({**env, **JOB})  # a finalize job checks: the server serves and runs no Finalizer
-    assert with_job["finalizer"] is None and with_job["served"] and with_job["error"] is None, with_job
+    assert with_job == {"finalizer": None, "served": True, "error": None, "checker": None}, with_job  # nor a checker
