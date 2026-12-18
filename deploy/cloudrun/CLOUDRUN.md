@@ -746,7 +746,9 @@ service takes traffic, check the project itself:
    server (as any code in the job could), to get, list, create, update
    and delete documents, each in its own collection `oauth_store-probe`,
    which holds no league record. It succeeds only if every ask answers
-   403; its log prints each ask's status and nothing else. Any other
+   403 with PERMISSION_DENIED; a 403 for a project with Firestore off
+   (SERVICE_DISABLED) fails it. Its log prints the project it probed
+   (check it is PROJECT) and each ask's status and reason, never a body. Any other
    answer stops the release; a create or update that went through leaves
    `oauth_store-probe/canary`: delete it.
 
