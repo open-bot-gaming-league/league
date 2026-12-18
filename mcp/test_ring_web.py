@@ -202,7 +202,7 @@ async def test_the_ring_table_signed_in(ring_site):
         assert '<script src="/table/site/league.js" data-here="ring" defer></script>' in page.text  # the league's header
         assert (await browser.get("/table/ring/api/info")).json() == {"seats": 6}
         header = (await browser.get("/table/site/api/header")).json()
-        assert header == {"account": {"name": "alice"}, "signOut": "/table/signout", "nav": {"sessions": False, "ring": True}}
+        assert header == {"account": {"name": "alice"}, "signOut": "/table/signout", "nav": {"sessions": False, "boards": False, "ring": True}}
         assert FakeRing.seen[-1] == ("GET", "/api/info?" + urlencode({"owner": f"github:{USER_A['id']}"}))  # whose play table to name
         r = await browser.post("/table/ring/api/new", json={})
         assert r.status_code == 200

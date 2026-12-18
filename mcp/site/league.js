@@ -9,8 +9,8 @@
 // "with-league-header" (a page lays itself out under the header with that), and the
 // page's <html> too (league.css: the header stays at the top of the window as the
 // page scrolls, and a link to a part of the page lands below it). What it
-// shows: the league's mark, the nav (Sessions when the league has session
-// pages, the six-seat table when it has one, and, signed in, Your bots,
+// shows: the league's mark, the nav (Sessions and Boards when the league has
+// session pages, the six-seat table when it has one, and, signed in, Your bots,
 // not at a phone's width), the
 // account's last 7 days and latest session (the session list's recent), who is
 // signed in, Feedback, and Sign out; signed out, the nav, Feedback and Sign
@@ -48,7 +48,7 @@
   // order (the first left out first), until the line fits: the account's name, the session stats, then the
   // short labels (no "OBGL" beside the mark, no "table", Feedback and Sign out as icons), then the links.
   // The mark and Sign in / Sign out always stay.
-  var CUT = [".lg-who", ".lg-stat:not(.lg-credits)", "compact", '[data-key="nav-bots"]',
+  var CUT = [".lg-who", ".lg-stat:not(.lg-credits)", "compact", '[data-key="nav-bots"]', '[data-key="nav-boards"]',
     '[data-key="nav-sessions"]', ".lg-credits", '[data-key="nav-ring"]', "#league-feedback-open", '[data-key="nav-docs"]'];
   function fit() {
     head.classList.remove("lg-compact");
@@ -107,6 +107,7 @@
     put("brand", '<a class="lg-brand" data-key="brand" aria-label="OBGL" href="/">' +
       '<span class="lg-mark" aria-hidden="true"></span><span class="lg-name">OBGL</span></a>');
     put("nav", "<nav>" + (nav.sessions ? link("sessions", SESSIONS + "/", "Sessions") : "") +
+      (nav.boards ? link("boards", "/table/boards/", "Boards") : "") +
       (nav.ring ? link("ring", "/table/ring/", 'Live<span class="lg-long"> Table</span>') : "") +
       (site ? link("bots", "/table/bots/", "Your bots") : "") +  // signed in only
       link("docs", "/docs/", "Docs") + "</nav>");

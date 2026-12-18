@@ -222,7 +222,7 @@ class AccountWeb:
         self.secure = self.public_url.startswith("https://")
         self._client_info: OAuthClientInformationFull | None = None
         # What the league's header links to besides Your bots: set as those pages are registered.
-        self.nav = {"sessions": False, "ring": False}
+        self.nav = {"sessions": False, "boards": False, "ring": False}
         # The account's compute credits, for the header: set where sessions are queued (server.py).
         self.credits: Credits | None = None
         self.feedback = Feedback(provider.store)

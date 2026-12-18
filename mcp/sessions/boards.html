@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Boards · OBGL</title>
+<link rel="stylesheet" href="/table/site/league.css">
+<script src="/table/site/league.js" data-here="boards" defer></script>
+<link rel="stylesheet" href="/table/site/help.css">
+<script src="/table/site/help.js" defer></script>
+<link rel="stylesheet" href="/table/sessions/static/sessions.css">
+</head>
+<body data-page="boards">
+<main class="content" id="content">
+<h1>Boards</h1>
+<p class="sub">League bot versions, ranked once each has played a League session of its own.</p>
+<div class="boards">
+  <section class="panel" id="board-bb100" aria-labelledby="h-bb100">
+    <h2 id="h-bb100">bb/100<span class="help"><button type="button" class="help-q" aria-label="About the bb/100 board">?</button><span class="help-text" hidden>
+      Big blinds won per 100 hands, over each version&rsquo;s latest League hands: whole sessions, newest first, until
+      they reach 1,000,000 hands. Its own sessions count, and so do its hands defending in other coaches&rsquo;
+      sessions. A version is on the board once it has played a League session of its own. Hands is how many hands
+      the figure is from. &plusmn; is one standard error, shown only when the spread of every one of those hands is
+      known. Equal scores share a rank; more hands goes first.</span></span></h2>
+    <div class="scroll"><p class="empty">Loading&hellip;</p></div>
+  </section>
+  <section class="panel" id="board-points" aria-labelledby="h-points">
+    <h2 id="h-points">Placement points<span class="help"><button type="button" class="help-q" aria-label="About the placement points board">?</button><span class="help-text" hidden>
+      At each table, the bots are placed by chips won: 10 points for first, then 6, 4, 3, 2 and 1, and none below
+      sixth. Bots that tie share the points of the places they take. The score is the average a table, over the
+      same sessions as the bb/100 board. Equal scores share a rank; more hands goes first.</span></span></h2>
+    <div class="scroll"><p class="empty">Loading&hellip;</p></div>
+  </section>
+</div>
+</main>
+<script src="/table/sessions/static/boards.js" defer></script>
+</body>
+</html>

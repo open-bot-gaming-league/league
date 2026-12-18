@@ -18,7 +18,7 @@ import time
 import urllib.parse
 import urllib.request
 
-NAV = ["Sessions", "Live Table", "Your bots", "Docs"]  # signed in
+NAV = ["Sessions", "Boards", "Live Table", "Your bots", "Docs"]  # signed in
 WAYS = ["/table/ring/", "/docs/connect", "/docs/sdk"]  # the landing page's ways in: its cards, and its table's buttons
 # The window shapes the landing page must fit (FOLD): a phone both ways, a tablet, laptops, 1080p, ultrawide, short-wide.
 SHAPES = [("phone-portrait", 390, 844), ("phone-landscape", 844, 390), ("tablet", 768, 1024), ("small-laptop", 1024, 600),
@@ -71,11 +71,27 @@ FOLD = """([W, H]) => {
 HEADER_FIT = """() => {
   const h = document.querySelector('header.league-header'), W = innerWidth;
   const on = e => !!e && e.getClientRects().length > 0, whole = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.left >= 0 && r.right <= W; };
-  const keys = ['nav-bots', 'nav-sessions', 'credits', 'nav-ring', 'feedback', 'nav-docs'];
+  const keys = ['nav-bots', 'nav-boards', 'nav-sessions', 'credits', 'nav-ring', 'feedback', 'nav-docs'];
   const el = k => k === 'credits' ? h.querySelector('.lg-credits') : h.querySelector('[data-key="' + k + '"]');
   return { fits: h.scrollWidth <= h.clientWidth,
            always: [h.querySelector('.lg-mark'), h.querySelector('#league-signout, #league-signin')].every(e => on(e) && whole(e)),
            order: keys.filter(k => el(k)).map(k => [k, on(el(k)) && whole(el(k))]) };
+}"""
+
+
+# Whether an element's text is wholly seen: at the corners and middle of each of its text's line boxes, a point
+# inside the window whose topmost element is the element itself (nothing over it, no ancestor clipping it).
+UNOBSCURED = """sel => {
+  const e = document.querySelector(sel), range = document.createRange(), W = innerWidth, H = innerHeight, points = [];
+  range.selectNodeContents(e);
+  for (const r of range.getClientRects()) {
+    for (const [x, y] of [[r.left + 1, r.top + 1], [r.right - 1, r.top + 1], [r.left + 1, r.bottom - 1], [r.right - 1, r.bottom - 1],
+                          [(r.left + r.right) / 2, (r.top + r.bottom) / 2]]) {
+      const inside = x >= 0 && x < W && y >= 0 && y < H, at = inside && document.elementFromPoint(x, y);
+      points.push(inside && !!at && e.contains(at));
+    }
+  }
+  return { all: points.length > 0 && points.every(Boolean), points: points.length, seen: points.filter(Boolean).length };
 }"""
 
 
@@ -155,7 +171,7 @@ HEADER_KEYS = ["Enter", "r", "f", "c", "k", " "]
 PUBLIC = ["/", "/news", "/docs/", "/docs/privacy", "/docs/terms", "/docs/connect", "/docs/readme", "/docs/coding-agent", "/docs/sdk", "/table/feedback/"]
 
 # The pages PINNED scrolls, signed in: the league's own and the reading pages.
-PINNED = ["/", "/news", "/docs/connect", "/table/sessions/", "/table/sessions/alices", "/table/bots/", "/table/feedback/"]
+PINNED = ["/", "/news", "/docs/connect", "/table/sessions/", "/table/sessions/alices", "/table/boards/", "/table/bots/", "/table/feedback/"]
 # Scrolled to the end of the page: is the header at the top of the window, and on top there (the point at its mark is the header's)?
 # A page that scrolls is checked at its own end. One that fits the window is checked where it stands, then gets a
 # spacer at the end of its main and is checked scrolled, so every page is checked scrolled. The window must be what
@@ -311,7 +327,7 @@ def main():
             page.wait_for_url(base + "/table/sessions/")
             got = header(page)
             want = {"first": True, "brand": "/", "who": "alice", "latest": "/table/sessions/alices",
-                    "nav": [["Sessions", "/table/sessions/", True], ["Live Table", "/table/ring/", False],
+                    "nav": [["Sessions", "/table/sessions/", True], ["Boards", "/table/boards/", False], ["Live Table", "/table/ring/", False],
                             ["Your bots", "/table/bots/", False], ["Docs", "/docs/", False]]}
             assert got == want, got
             # The league's mark, O13, served beside the header and drawn by it.
@@ -427,6 +443,102 @@ def main():
             finally:
                 unroute(listed)
             assert "HTTP 500" in said and "Try again" in said and "JSON" not in said and "token" not in said, said
+
+        @step("LEADERBOARDS: Boards, from the header: both boards a row a bot version (no coach), bb/100 with its hands and its "
+              "range only when known, points a table; each board's help bubble on screen; the top of how many; at 1280 and 390 px "
+              "no wider than the screen; why a row has no range, in a row under its own, in view at once and wholly unobscured, on a full board, by a press at 390 px and by the keyboard at 1280; the real API's empty boards "
+              "say so; a failed read says the server's words")
+        def _():
+            row = {"rank": 1, "bot": "jaguar", "version": 2, "label": "jaguar v2", "sessions": 3, "hands": 1_000_000,
+                   "bb_per_100": 4.125, "se_bb_per_100": 1.5, "spread_hands": 1_000_000, "tables": 300, "points_per_table": 5.25}
+            long = "a" * 30 + "-long-name-for-a-bot v12"  # a bot's name may be long: the board wraps it
+            bb = {"board": "bb100", "rows": "versions", "read_at": 1_765_000_000, "ranked": 150, "standings": [
+                row, {**row, "rank": 2, "label": long, "bb_per_100": -2.5, "se_bb_per_100": None, "spread_hands": 400, "hands": 900},
+                {**row, "rank": 2, "label": "badger v1", "bb_per_100": -2.5, "se_bb_per_100": None, "spread_hands": 1, "hands": 1},
+                {**row, "rank": 4, "label": "flat v1", "bb_per_100": -0.001, "se_bb_per_100": 0.004}]}  # rounds to 0.00
+            # A full board (TOP rows): the reason for a row near the top must show there, with no scrolling.
+            bb["standings"] += [{**row, "rank": k, "label": f"filler v{k}", "bb_per_100": -3.0 - k} for k in range(5, 101)]
+            pts = {**bb, "board": "points", "ranked": 2, "standings": [row, {**row, "rank": 2, "label": "badger v1", "points_per_table": 3.0}]}
+            api = "**/table/boards/api?*"
+
+            def boards(route):
+                route.fulfill(json=pts if "board=points" in route.request.url else bb)
+
+            route(api, boards)
+            try:
+                page.set_viewport_size({"width": 1280, "height": 800})
+                page.goto(base + "/table/sessions/")
+                page.locator("header.league-header nav a[data-key=nav-boards]").click()
+                page.wait_for_url(base + "/table/boards/")
+                page.wait_for_selector("#board-points table.board", timeout=10000)
+                page.wait_for_selector("#board-bb100 table.board", timeout=10000)
+                got = header(page)
+                assert [n[0] for n in got["nav"] if n[2]] == ["Boards"], got
+                cells = page.evaluate("""() => [...document.querySelectorAll('.boards table.board')].map(t =>
+                  [...t.rows].map(r => [...r.cells].map(c => [c.textContent, (c.querySelector('[title]') || {}).title || ''])))""")
+                b, p = cells
+                assert [c[0] for c in b[0]] == ["#", "Bot", "bb/100", "\u00B1", "Hands"], b[0]
+                assert [c[0] for c in b[1]] == ["1", "jaguar v2", "+4.13", "1.50", "1,000,000"], b[1]
+                assert [c[0] for c in b[2]][:3] == ["2", long, "\u22122.50"] and b[2][3][0].startswith("\u2013?"), b[2]
+                assert b[3][3][0].startswith("\u2013?"), b[3]
+                assert [c[0] for c in b[4]][2:4] == ["+0.00", "0.00"], b[4]  # a tiny negative reads 0.00, not \u22120.00
+                assert [[c[0] for c in r] for r in p] == [["#", "Bot", "Points a table", "Tables"], ["1", "jaguar v2", "5.25", "300"],
+                                                          ["2", "badger v1", "3.00", "300"]], p
+                notes = page.evaluate("() => [...document.querySelectorAll('.boards .scroll p.note')].map(n => n.textContent)")
+                assert notes[0].startswith("The top 100 of 150 versions, as of ") and notes[1].startswith("2 versions, as of "), notes
+                text = page.locator("main").inner_text()
+                assert "coach" not in text.lower() and "github:" not in text, text
+                for width in (1280, 390):
+                    page.set_viewport_size({"width": width, "height": 800})
+                    page.wait_for_timeout(200)
+                    wide = page.evaluate(PHONE_PAGE)
+                    assert wide["width"] <= width and not wide["wide"], (width, wide)
+                    for board in ("bb100", "points"):
+                        q = page.locator(f"#board-{board} h2 .help-q")
+                        q.click()
+                        bubble = page.locator(f"#board-{board} h2 .help-text")
+                        assert bubble.is_visible(), (width, board)
+                        r = bubble.bounding_box()
+                        assert r["x"] >= 0 and r["x"] + r["width"] <= width, (width, board, r)
+                        page.keyboard.press("Escape")
+                        assert bubble.is_hidden(), (width, board)
+                    # Why a row has no range: its (?) by a press at 390 px, by the keyboard at 1280, says so in a row under
+                    # its own, on screen right away (no scrolling by the check) and wholly seen (no box clipping it).
+                    for n, why in ((2, "the spread of 400 of its 900 hands is known"), (3, "badger v1: too few hands for a range.")):
+                        q = page.locator(f"#board-bb100 tbody tr:nth-child({n}) button.why")
+                        text = page.locator(f"#board-bb100 tbody tr:nth-child({n}) + tr.why-row #why-bb100")
+                        if width == 390:
+                            q.click()  # a tap is a click to the page
+                        else:
+                            q.focus()
+                            page.keyboard.press("Enter")
+                        assert text.is_visible() and why in text.inner_text() and q.get_attribute("aria-expanded") == "true", (width, n)
+                        seen = page.evaluate(UNOBSCURED, "#why-bb100")  # inside the window as it is: nothing scrolled to it
+                        assert seen["all"], (width, n, seen)
+                        if shots and width == 390 and n == 2:
+                            page.screenshot(path=os.path.join(shots, "boards-why-390.png"))
+                        page.keyboard.press("Escape")
+                        assert text.is_hidden() and q.get_attribute("aria-expanded") == "false", (width, n)
+                        assert page.evaluate("() => document.activeElement.classList.contains('why')"), (width, n)
+                    if shots:
+                        page.screenshot(path=os.path.join(shots, f"boards-{width}.png"), full_page=True)
+                page.set_viewport_size({"width": 1280, "height": 800})
+                unroute(api, boards)
+
+                def failed(route):
+                    route.fulfill(status=500, json={"error": "The league's server failed to read this. It is logged; try again in a minute."})
+
+                route(api, failed)
+                page.reload()
+                page.wait_for_selector("#board-bb100 p.error", timeout=10000)
+                assert page.text_content("#board-bb100 p.error").startswith("The league's server failed to read this.")
+                unroute(api, failed)
+                page.reload()  # the real API: nothing filed here
+                page.wait_for_selector("#board-points p.empty:not(:empty)", timeout=10000)
+                page.wait_for_function("() => [...document.querySelectorAll('.boards p.empty')].every(p => p.textContent.startsWith('No version'))", timeout=10000)
+            finally:
+                unroute(api)
+                page.set_viewport_size({"width": 1280, "height": 800})
 
         @step("ONE: one session's page has the same header")
         def _():
@@ -954,7 +1066,7 @@ def main():
             assert focus == "league-feedback-open", focus
 
         @step("HEADER: signed in, the header is one line at every width, never scrolling: what doesn't fit is left out in "
-              "its order (Your bots, Sessions, Credits, Live Table, Feedback, Docs), the mark (its link named OBGL) and Sign out always on screen")
+              "its order (Your bots, Boards, Sessions, Credits, Live Table, Feedback, Docs), the mark (its link named OBGL) and Sign out always on screen")
         def _():
             for width in (320, 390, 480, 760, 1024, 1280):
                 page.set_viewport_size({"width": width, "height": 844})

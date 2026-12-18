@@ -17,6 +17,7 @@ An account's sessions are those whose plan names it as owner.
     GET /table/sessions/                    the list (sign-in first if needed)
     GET /table/sessions/<id>                one session: live while it plays, then its report
     GET /table/sessions/static/<file>       the pages' files
+    GET /table/boards/                      the leaderboards (sign-in first if needed), from api below
     GET /table/sessions/api/list[?after=C]  {sessions: [row, ...], next, recent?}: a page of PAGE rows, newest
                                             first; next: the cursor for the page after it (null: none),
                                             C an opaque cursor a page gave; a session started meanwhile
@@ -31,8 +32,8 @@ An account's sessions are those whose plan names it as owner.
                                             words for why tables and sessions stop (session_dir STOPS, SESSION_STOPS)
     GET /table/sessions/api/s/<id>/stats    the report's boards (session_dir.Boards) (a program token too)
     GET /table/sessions/api/s/<id>/hands.jsonl.gz   its hand logs, for download (410 once deleted)
-    GET /table/boards/api[?board=B&rows=R]  the leaderboards (boards.Standings.board), where sessions are
-                                            queued here (a program token too): B bb100 or points, R versions or
+    GET /table/boards/api[?board=B&rows=R]  the leaderboards (boards.Standings.board) (a program token too;
+                                            signed out, its signIn comes back to /table/boards/): B bb100 or points, R versions or
                                             coaches; a row names a version by its bot's name and number, never
                                             its coach's account; 400 for a board or rows not known
 """
@@ -42,6 +43,7 @@ from __future__ import annotations
 import base64
 import binascii
 import datetime
+import functools
 import inspect
 import logging
 import time
@@ -61,7 +63,7 @@ from account_web import _PAGE_HEADERS, BROWSER, PROGRAM, SESSIONS_PATH, AccountW
 
 BOARDS_PATH = "/table/boards"
 STATIC = Path(__file__).parent / "sessions"
-FILES = ("sessions.js", "sessions.css")
+FILES = ("sessions.js", "sessions.css", "boards.js")
 PAGE = 25  # rows a page of the list
 RECENT_S = 7 * 86400  # the header's numbers cover the sessions started this long ago or since
 RECENT_READ = 200  # the most rows read for them: past it they say so (partial)
@@ -73,10 +75,14 @@ class SessionWeb:
     def __init__(self, web: AccountWeb, sessions: SessionStore, starter: SessionStarter | None = None,
                  clock: Callable[[], float] = time.time) -> None:
         """starter: where a session is started (session_start.py); None:
-        sessions are only read here, and api/new and the boards are not
-        served (the boards are filed where sessions are queued)."""
+        sessions are only read here, and api/new is not served. The boards
+        are read from the account store, where sessions queued here file
+        them (boards.py): with none queued here, they are empty."""
         self.web, self.dir, self.starter, self.clock = web, sessions, starter, clock
-        self.standings = Standings(starter.queue.store, clock) if starter is not None else None
+
+    @functools.cached_property
+    def standings(self) -> Standings:
+        return Standings(self.web.provider.store, self.clock)
 
     async def boards(self, account: str, request: Request) -> dict:
         q = request.query_params
@@ -239,16 +245,16 @@ class SessionWeb:
         return {**started, "url": f"{SESSIONS_PATH}/{started['session']}"}
 
     def api(self, handler: Callable[[str, Request], dict | Awaitable[dict]], *,
-            programs: bool = False) -> Callable[[Request], Awaitable[Response]]:
+            programs: bool = False, page: str = SESSIONS_PATH + "/") -> Callable[[Request], Awaitable[Response]]:
         """A route of the API: for the signed-in browser, and with programs
         for a program token too (PROGRAM: what the token's account may read
-        is what its browser may)."""
+        is what its browser may). Signed out, its signIn comes back to `page`."""
         async def route(request: Request) -> Response:
             fresh, headers = None, {"Cache-Control": "no-store"}
             try:
                 account, fresh, party = await self.web.caller(request)
                 if account is None:
-                    raise ApiError(401, "sign in first", signIn=self.web.signin_url(SESSIONS_PATH + "/"))
+                    raise ApiError(401, "sign in first", signIn=self.web.signin_url(page))
                 if party is None or party.kind != BROWSER and not (programs and party.kind == PROGRAM):
                     raise ApiError(403, "the session pages are for the browser, signed in")
                 if inspect.iscoroutinefunction(handler):
@@ -271,11 +277,13 @@ class SessionWeb:
 
 def register_session_routes(server, sessions: SessionWeb) -> None:
     """The session pages' routes: the API and files before the page of one session."""
-    sessions.web.nav["sessions"] = True
+    sessions.web.nav["sessions"] = sessions.web.nav["boards"] = True
     server.custom_route(SESSIONS_PATH + "/api/list", methods=["GET"])(sessions.api(sessions.list))
     if sessions.starter is not None:
         server.custom_route(SESSIONS_PATH + "/api/new", methods=["POST"])(sessions.api(sessions.new))
-        server.custom_route(BOARDS_PATH + "/api", methods=["GET"])(sessions.api(sessions.boards, programs=True))
+    server.custom_route(BOARDS_PATH + "/api", methods=["GET"])(sessions.api(sessions.boards, programs=True, page=BOARDS_PATH + "/"))
+    for path in (BOARDS_PATH, BOARDS_PATH + "/"):
+        server.custom_route(path, methods=["GET"])(sessions._page("boards.html"))
     server.custom_route(SESSIONS_PATH + "/api/s/{id}", methods=["GET"])(sessions.api(sessions.one, programs=True))
     server.custom_route(SESSIONS_PATH + "/api/s/{id}/stats", methods=["GET"])(sessions.api(sessions.stats, programs=True))
     server.custom_route(SESSIONS_PATH + "/api/s/{id}/hands.jsonl.gz", methods=["GET"])(sessions.hands)

@@ -74,7 +74,14 @@ async def test_the_session_pages_need_sign_in(sessions_site):
             assert loc.path == "/table/signin" and parse_qs(loc.query)["next"] == [path], path
         for path in ("/table/sessions/api/list", "/table/sessions/api/s/alices", "/table/sessions/api/s/alices/stats"):
             r = await http.get(path)
-            assert r.status_code == 401 and r.json()["signIn"].startswith("/table/signin"), path
+            assert r.status_code == 401 and r.json()["signIn"] == "/table/signin?next=%2Ftable%2Fsessions%2F", path
+        # The boards' page and API: signed in too, and signing in comes back to the boards.
+        for path in ("/table/boards", "/table/boards/"):
+            r = await http.get(path)
+            assert r.status_code == 303 and parse_qs(urlparse(r.headers["location"]).query)["next"] == [path], path
+        r = await http.get("/table/boards/api")
+        assert r.status_code == 401 and r.json()["signIn"] == "/table/signin?next=%2Ftable%2Fboards%2F"
+        assert (await http.get("/table/sessions/static/boards.js")).status_code == 200
         assert (await http.get("/table/sessions/static/sessions.js")).status_code == 200
         for path in ("/table/sessions/static/nothing.js", "/table/sessions/static/..%2Fsession_web.py"):
             assert (await http.get(path)).status_code == 404, path
@@ -96,7 +103,13 @@ async def test_an_account_sees_its_own_sessions(sessions_site):
         assert [s["id"] for s in listed["sessions"]] == ["alices"]
         assert listed["next"] is None and listed["recent"]["latest"] == {"id": "alices", "net_bb": listed["sessions"][0]["net_bb"]}
         assert "league" not in listed  # who is signed in is the league header's (/table/site/api/header)
-        assert (await alice.get("/table/site/api/header")).json()["nav"]["sessions"] is True
+        nav = (await alice.get("/table/site/api/header")).json()["nav"]
+        assert nav["sessions"] is True and nav["boards"] is True
+        # The boards, wherever the session pages are: read from the account store (none filed here: empty).
+        page = await alice.get("/table/boards/")
+        assert page.status_code == 200 and 'data-page="boards"' in page.text and 'data-here="boards"' in page.text
+        empty = (await alice.get("/table/boards/api")).json()
+        assert (empty["ranked"], empty["standings"]) == (0, [])
         result = json.loads((FIXTURE / "result.json").read_text())
         row = listed["sessions"][0]
         assert (row["state"], row["hands"], row["net_bb"]) == ("done", result["hands"], result["net_bb"])
