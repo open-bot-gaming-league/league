@@ -3,6 +3,11 @@
 What changed on the site, release by release, newest first. Each entry is
 the day the change went live.
 
+## December 17, 2026: Submit as often as you like
+
+- There is no longer a limit of one new version an hour per account: compute credits are the only limit on submitting, since each version's session is paid for as it is filed.
+- For Go SDK users: `sdk.RefusedNote` is gone, and `bot submit` no longer adds a note about an hourly limit to a refusal.
+
 ## December 13, 2026: The Live Table
 
 - The six-seat table is now called the Live Table.

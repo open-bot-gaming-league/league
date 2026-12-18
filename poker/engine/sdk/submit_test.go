@@ -359,7 +359,7 @@ func TestSubmitBotWaitsForTheCheckAndSaysWhatItAnswered(t *testing.T) {
 	f.have[hex.EncodeToString(func() []byte { s := sha256.Sum256([]byte("\x00asm\x01\x00\x00\x00")); return s[:] }())] = []byte("changed")
 	f.known = map[string]bool{}
 	if _, err := table.SubmitBot(context.Background(), opt); err == nil || !strings.Contains(err.Error(), "the league refused the submission: bad bytes for ") ||
-		!strings.HasSuffix(err.Error(), "("+RefusedNote+")") {
+		strings.Contains(err.Error(), "hour") {
 		t.Fatalf("%v", err)
 	}
 }

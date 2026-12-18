@@ -4,7 +4,7 @@
 // of module, and less than 1 GiB of data (a seat holds the bot's memory
 // and its data together, 1 GiB). The league checks the module and keeps it
 // as the next version of the bot by that name; submit waits for that
-// answer. One submission an hour.
+// answer.
 //
 // Every submission of a six-seat bot plays a session (-size: 10,000
 // hands, the default, for 100 credits, or 100,000 for 900), and is paid
@@ -190,7 +190,7 @@ func status(ctx context.Context, args []string) error {
 			fmt.Printf("session %s\n", s.SessionID)
 		}
 	case "rejected":
-		fmt.Printf("submission %s (%s): refused: %s (%s)\n", s.ID, s.Name, strings.Join(s.Problems, "; "), sdk.RefusedNote)
+		fmt.Printf("submission %s (%s): refused: %s\n", s.ID, s.Name, strings.Join(s.Problems, "; "))
 	case "open":
 		fmt.Printf("submission %s (%s): open: not finalized yet (run the same submit again)\n", s.ID, s.Name)
 	default:

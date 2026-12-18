@@ -43,7 +43,7 @@ class Starter:
 
 def _league(tmp_path, check=accept, starter=None, store=None):
     clock, store = Clock(), store or MemoryStore()
-    bots = Bots(store, LocalFiles(str(tmp_path / "bots"), "http://league.test"), check, Limits(per_hour=0), clock,
+    bots = Bots(store, LocalFiles(str(tmp_path / "bots"), "http://league.test"), check, Limits(), clock,
                 queue=FinalizeQueue(store, clock, starter))
     return bots, clock
 
@@ -259,8 +259,7 @@ async def test_a_rejected_submission_leaves_no_version_and_no_table(tmp_path):
     assert done["state"] == "rejected" and done["problems"] == ["wasm: it exports no bot (a test module)"]
     assert (await bots.list(ALICE))["bots"] == []
     assert not os.path.exists(os.path.join(bots.files.root, "uploads", ALICE, sid))
-    assert await bots.store.get("account-bots", ALICE) == {"versions": [], "open": None, "checking": None,
-                                                           "asked": [1_800_000_000]}  # the hour's one, used
+    assert await bots.store.get("account-bots", ALICE) == {"versions": [], "open": None, "checking": None}
     assert (await bots.status(ALICE, await _asked(bots, ALICE)))["state"] == "checking"  # the account may go again
 
 

@@ -64,7 +64,7 @@ async def submit(*args, division="beginner", **kw):
     return await _submit(*args, division=division, **kw)
 
 def _bots(store, tmp_path, said):
-    return Bots(store, LocalFiles(str(tmp_path / "bots"), "http://league.test"), lambda wasm: said, Limits(per_hour=0))
+    return Bots(store, LocalFiles(str(tmp_path / "bots"), "http://league.test"), lambda wasm: said, Limits())
 
 
 async def _filed_before(store, tmp_path, abi="absent"):
@@ -195,7 +195,7 @@ async def test_a_version_measured_at_its_check_is_reserved_from_its_peak(session
         return measured
 
     store, ran = MemoryStore(), Ran()
-    bots = Bots(store, LocalFiles(str(tmp_path / "bots"), "http://league.test"), lambda wasm: 2, Limits(per_hour=0),
+    bots = Bots(store, LocalFiles(str(tmp_path / "bots"), "http://league.test"), lambda wasm: 2, Limits(),
                 measure=None if measured is None else measure)
     await submit(bots, ME, data=DATA)
     v = (await bots.list(ME))["bots"][0]
@@ -215,7 +215,7 @@ async def test_a_bot_seen_to_outgrow_its_peak_is_reserved_from_what_it_used(sess
     """bot-peaks (a session saw it outgrow its seat) raises the peak its
     reservation is made from; a lower one there does not lower it."""
     store, ran = MemoryStore(), Ran()
-    bots = Bots(store, LocalFiles(str(tmp_path / "bots"), "http://league.test"), lambda wasm: 2, Limits(per_hour=0),
+    bots = Bots(store, LocalFiles(str(tmp_path / "bots"), "http://league.test"), lambda wasm: 2, Limits(),
                 measure=lambda wasm, folder: 200 << 20)
     await submit(bots, ME, data=DATA)
     starter = _starter(sessionplan, store, bots, pool_file(), ran)

@@ -13,13 +13,12 @@ program token (programs.py), on the table's API (bot_web.py has the routes).
                             | superseded (the account started another)
     account-bots     account id -> {versions: [{name, version, submission,
                      created_at, wasm, data_files, data_bytes, division}], open: submission id | None,
-                     checking: submission id | None, asked: [when finalize was asked, the
-                     last hour's]}
+                     checking: submission id | None}
     finalize-queue   "queue" -> {submissions: [id, ...], started_at}: the
                      submissions waiting to be checked, in order
 
 A submission declares every file's size and sha256 up front, so the caps
-and the throttle are checked before a byte is uploaded. Then the client
+are checked before a byte is uploaded. Then the client
 uploads each distinct file the account does not already have (bot_files.py:
 files are kept by sha256, per account, so a new version with the same data
 uploads only its wasm) to the upload session the server started for it,
@@ -52,13 +51,8 @@ rejected: nothing in the league could seat it. Versions filed before
 stay listed. Without sessions (none set up here: the local stack,
 tests), versions are filed with no session and no charge.
 
-Throttle: Limits.per_hour finalize requests per account in any hour
-(OBGL_BOT_SUBMITS_PER_HOUR, default 1). Checked when a submission is made
-and again when finalize is asked, before it is queued; a refused finalize
-leaves it open. A request counts when it is made: a submission the check
-rejects does not give its hour back. The account's record is written only by conditional
-updates (AuthStore.update), so the request that would go over the limit is
-refused even when two servers are asked at once.
+How often an account submits is not limited: each version a check
+files takes its session's price with it (above), so credits bound it.
 
 Records that change together are written in one transaction
 (AuthStore.transact), so none is ever seen half done: asking to finalize
@@ -99,7 +93,6 @@ from session_queue import Filing, NotEnoughCredits, QueueError
 log = logging.getLogger("obgl.bots")
 
 DAY = 24 * 60 * 60
-HOUR = 60 * 60
 FINALIZE_QUEUE = ("finalize-queue", "queue")
 OPEN_FOR = 7 * DAY  # an open submission lasts as long as a Cloud Storage upload session
 NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
@@ -121,18 +114,16 @@ class Limits:
     seat_bytes: int = SEAT_BYTES  # its data must leave it memory: less than this in all
     data_files: int = 1000
     path_bytes: int = 200
-    per_hour: int = 1  # finalized submissions per account in any hour (0: no limit)
 
 
 class Refused(Exception):
     """A request the rules turn down: `status` for the HTTP answer, and the
     problems, each one sentence a coach (or their agent) can act on."""
 
-    def __init__(self, status: int, problems: list[str], **extra):
+    def __init__(self, status: int, problems: list[str]):
         super().__init__("; ".join(problems))
         self.status = status
         self.problems = problems
-        self.extra = extra
 
 
 # The wasm check: a str is why the module cannot run as a bot; an int, the
@@ -369,20 +360,6 @@ class Bots:
     async def _index(self, account: str) -> dict:
         return await self.store.get("account-bots", account) or {"versions": [], "open": None}
 
-    def _throttle(self, index: dict) -> None:
-        """Refused(429) if the account has asked to finalize its limit in
-        the last hour (a submission the check refused counts)."""
-        n = self.limits.per_hour
-        if n <= 0:
-            return
-        now = self.clock()
-        recent = sorted(t for t in index.get("asked", []) if t > now - HOUR)
-        if len(recent) >= n:
-            at = recent[-n] + HOUR
-            bots = "one bot" if n == 1 else f"{n} bots"
-            raise Refused(429, [f"You can submit {bots} an hour, refused ones included: try again at "
-                                f"{time.strftime('%H:%M UTC', time.gmtime(at))}"], retry_at=int(at))
-
     def _manifest(self, body: Mapping) -> tuple[str, dict, list[dict]]:
         """(name, wasm, data) from a submission's JSON, or Refused with every problem in it."""
         lim, problems = self.limits, []
@@ -449,7 +426,6 @@ class Bots:
                         and (old["name"], old["wasm"], old["data"]) == (name, wasm, data) \
                         and division_pool.division_of(old) == division and _size_of(old) == size:
                     return await self._status(kept, old)
-            self._throttle(index)
             if index["open"]:
                 await self._drop(index["open"], await self.store.get("bot-submissions", index["open"]), "superseded")
             sid = secrets.token_hex(16)
@@ -489,8 +465,7 @@ class Bots:
         file and the module, then files the version or rejects it): its
         status(), state checking. Asked again while it is checked: the same.
         Refused(409) if it is not open, or another of the account's is
-        being checked; Refused(429) if the account is over its hourly limit,
-        Refused(402) if its balance is short of the price of the session it
+        being checked; Refused(402) if its balance is short of the price of the session it
         asks for (it stays open, either way). The account's record, the submission and the queue
         are written in one transaction."""
         async with self._lock(account):
@@ -517,17 +492,15 @@ class Bots:
                 o = r[("bot-submissions", other)] if other else None
                 if (i.get("checking") or None) not in (other, sid) or (o is not None and o["state"] == "checking"):
                     raise Refused(409, [BUSY_CHECKING])
-                self._throttle(i)
                 now = self.clock()
                 price = credits.SIZES[_size_of(s)]
                 if self.sessions is not None and credits.balance(r[(credits.KIND, account)]) < price:
                     # Read only: the version's session is paid for when it is filed (check), with the version.
                     raise Refused(402, [credits.short(r[(credits.KIND, account)], price)])
-                asked = [t for t in i.get("asked", []) if t > now - HOUR]  # the last hour's: what the limit counts
                 s = {k: v for k, v in s.items() if k not in ("expires_at", "sessions")}
                 s.update(state="checking", requested_at=int(now))
                 q = r[FINALIZE_QUEUE] or {"submissions": []}
-                return {("account-bots", account): {**_closed(i, sid), "checking": sid, "asked": [*asked, int(now)]},
+                return {("account-bots", account): {**_closed(i, sid), "checking": sid},
                         ("bot-submissions", sid): s,
                         FINALIZE_QUEUE: {**q, "submissions": [*(x for x in q["submissions"] if x != sid), sid]}}
 

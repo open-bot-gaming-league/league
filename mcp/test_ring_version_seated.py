@@ -76,7 +76,7 @@ def league(ring, parts, serve_asgi, free_port, monkeypatch, tmp_path):
 
     def bots(base, store):
         check = GoBotCheck(str(parts["botcheck"]), house=[f"Example={parts['six']}"])
-        return Bots(store, LocalFiles(str(tmp_path / "store"), base), check, Limits(per_hour=0),
+        return Bots(store, LocalFiles(str(tmp_path / "store"), base), check, Limits(),
                     measure=check.measure, precompile=check.precompile)
     with _site(serve_asgi, free_port, MemoryStore(), bots) as s:
         yield s

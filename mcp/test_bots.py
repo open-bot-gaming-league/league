@@ -17,7 +17,7 @@ import pytest
 from bot_files import UPLOAD_PATH, LocalFiles, bot_key, native_key, upload_key
 from bot_web import bots_from_env
 import bots as bots_module
-from bots import BUSY_CHECKING, DAY, HOUR, RING, Bots, GoBotCheck, Limits, Refused
+from bots import BUSY_CHECKING, DAY, RING, Bots, GoBotCheck, Limits, Refused
 from finalize import Finalizer
 from oauth.store import MemoryStore
 
@@ -111,7 +111,7 @@ async def test_a_version_too_big_to_measure_or_that_the_league_could_not_measure
     monkeypatch.setattr(bots_module, "MEASURE_DATA_MAX", 10)
     caplog.set_level("INFO", logger="obgl.bots")
     store = MemoryStore()
-    bots = Bots(store, LocalFiles(str(tmp_path / "bots"), "http://league.test"), lambda wasm: 2, Limits(per_hour=0), measure=broken)
+    bots = Bots(store, LocalFiles(str(tmp_path / "bots"), "http://league.test"), lambda wasm: 2, Limits(), measure=broken)
     big = (await submit(bots, ALICE, data={"w.bin": b"x" * 11}))["bot"]
     assert big["memory_unmeasured"] == "its data, 0 MiB, is more than the 0 MiB a check stages" and not ran
     assert "memory_bytes" not in big
@@ -146,7 +146,7 @@ async def test_every_six_seat_bot_is_asked_whether_its_module_fits_beside_its_da
 
     monkeypatch.setattr(bots_module, "MEASURE_DATA_MAX", 10)
     store = MemoryStore()
-    bots = Bots(store, LocalFiles(str(tmp_path / "bots"), "http://league.test"), lambda wasm: 2, Limits(per_hour=0),
+    bots = Bots(store, LocalFiles(str(tmp_path / "bots"), "http://league.test"), lambda wasm: 2, Limits(),
                 measure=measure, fits=fits)
     for size in (12, 5):  # too big to measure, then measurable: neither fits, neither measured
         with pytest.raises(Refused) as refused:
@@ -173,7 +173,7 @@ async def test_a_bot_that_would_not_start_at_the_measurement_is_rejected_with_it
         raise bots_module.BotRefused("it would not start: book.yaml:3:22: rule \"open\": bad position\nbook.yaml:4:11: rule \"open\": bad row")
 
     store = MemoryStore()
-    bots = Bots(store, LocalFiles(str(tmp_path / "bots"), "http://league.test"), lambda wasm: 2, Limits(per_hour=0), measure=refuse)
+    bots = Bots(store, LocalFiles(str(tmp_path / "bots"), "http://league.test"), lambda wasm: 2, Limits(), measure=refuse)
     with pytest.raises(Refused) as refused:
         await submit(bots, ALICE)
     assert refused.value.problems == ['it would not start: book.yaml:3:22: rule "open": bad position', 'book.yaml:4:11: rule "open": bad row']
@@ -223,7 +223,6 @@ async def test_the_next_version_uploads_only_what_the_account_does_not_have(env)
     bots, clock = env
     data = {"big.bin": b"x" * 1000}
     await submit(bots, ALICE, data=data)
-    clock.t += HOUR
     wasm2 = WASM + b"\0\x04name"  # another valid module (a custom section)
     sub = await bots.create(ALICE, manifest(wasm=wasm2, data=data))
     assert [u["sha256"] for u in sub["uploads"]] == [entry(wasm2)["sha256"]]
@@ -272,7 +271,6 @@ async def test_finalize_refuses_what_is_not_a_bot_module(env):
     bots, clock = env
     for wasm, problem in ((b"MZ\x90\0 a program for another machine", "wasm: not a WebAssembly module (it does not start with \\0asm)"),
                           (WASM + b"\0\x07refuse", "wasm: it exports no bot (a test module)")):
-        clock.t += HOUR  # each a new hour: a refused one counts
         with pytest.raises(Refused) as e:
             await submit(bots, ALICE, wasm=wasm)
         assert e.value.status == 422 and e.value.problems == [problem]
@@ -337,49 +335,16 @@ async def test_a_filed_version_queues_no_ranked_table(env):
 
 
 @pytest.mark.asyncio
-async def test_one_version_an_hour_per_account(env):
-    bots, clock = env
-    await submit(bots, ALICE)
-    clock.t += HOUR - 60
-    with pytest.raises(Refused) as e:
-        await bots.create(ALICE, manifest(name="other"))
-    assert e.value.status == 429 and e.value.problems == ["You can submit one bot an hour, refused ones included: try again at 09:00 UTC"]
-    assert e.value.extra == {"retry_at": int(clock.t + 60)}
-    await submit(bots, BOB)  # the limit is per account
-    clock.t += 60
-    sub = await bots.create(ALICE, manifest(name="other"))
-    upload_all(bots, sub, by_sha(WASM))
-    assert (await checked(bots, ALICE, sub["id"]))["bot"]["name"] == "other"
-
-
-@pytest.mark.asyncio
-async def test_a_submission_the_check_refuses_still_counts_for_the_hour(env):
-    bots, clock = env
-    with pytest.raises(Refused):
-        await submit(bots, ALICE, wasm=WASM + b"\0\x07refuse")
-    await bots.create(BOB, manifest())  # Bob's hour is his own
-    with pytest.raises(Refused) as e:
-        await bots.create(ALICE, manifest())
-    assert e.value.status == 429 and "refused ones included" in e.value.problems[0]
-    clock.t += HOUR
+async def test_an_account_submits_as_often_as_it_likes(env):
+    """No limit but credits: versions back to back, a refused one between,
+    none waits."""
+    bots, _ = env
     assert (await submit(bots, ALICE))["bot"]["version"] == 1
-
-
-@pytest.mark.asyncio
-async def test_a_refused_finalize_over_the_limit_leaves_the_submission_open(env, tmp_path):
-    clock = Clock()
-    bots = Bots(MemoryStore(), LocalFiles(str(tmp_path / "b2"), "http://league.test"), accept, Limits(per_hour=1), clock)
-    sub = await bots.create(ALICE, manifest())
-    upload_all(bots, sub, by_sha(WASM))
-    await bots.store.put("account-bots", ALICE, {**await bots.store.get("account-bots", ALICE),
-                                                "asked": [int(clock.t)]})
     with pytest.raises(Refused) as e:
-        await bots.finalize(ALICE, sub["id"])
-    assert e.value.status == 429
-    assert (await bots.status(ALICE, sub["id"]))["state"] == "open"
-    assert await bots.queue.submissions() == []  # refused before it was queued
-    unlimited = Bots(bots.store, bots.files, accept, Limits(per_hour=0), clock)
-    assert (await checked(unlimited, ALICE, sub["id"]))["bot"]["version"] == 1
+        await submit(bots, ALICE, wasm=WASM + b"\0\x07refuse")
+    assert e.value.status == 422
+    assert (await submit(bots, ALICE, name="other"))["bot"]["version"] == 1
+    assert (await submit(bots, ALICE))["bot"]["version"] == 2
 
 
 @pytest.mark.asyncio
@@ -450,10 +415,10 @@ class Racing(MemoryStore):
 
 
 @pytest.mark.asyncio
-async def test_the_hourly_limit_is_counted_when_finalize_is_asked_on_any_server(tmp_path):
+async def test_an_account_has_one_submission_checked_at_a_time_on_any_server(tmp_path):
     clock, store = Clock(), Racing()
     files = LocalFiles(str(tmp_path / "bots"), "http://league.test")
-    one, two = (Bots(store, files, accept, Limits(per_hour=3), clock) for _ in "12")  # two servers, one store
+    one, two = (Bots(store, files, accept, Limits(), clock) for _ in "12")  # two servers, one store
     await submit(one, ALICE)
     b = await one.create(ALICE, manifest(name="b"))
     upload_all(one, b, by_sha(WASM))
@@ -465,25 +430,14 @@ async def test_the_hourly_limit_is_counted_when_finalize_is_asked_on_any_server(
     assert e.value.status == 409 and e.value.problems == [BUSY_CHECKING]
     await Finalizer(one).drain()
     assert (await checked(two, ALICE, c["id"]))["bot"]["name"] == "c"
-    with pytest.raises(Refused) as e:
-        await one.create(ALICE, manifest(name="e"))  # three asked this hour, on either server
-    assert e.value.status == 429 and e.value.problems == ["You can submit 3 bots an hour, refused ones included: try again at 09:00 UTC"]
     assert await two.queue.submissions() == []
 
     # Two servers asking at once: the store's transaction lets one in.
-    clock.t += HOUR
     d = await one.create(ALICE, manifest(name="d"))
     upload_all(one, d, by_sha(WASM))
     store.before = lambda: two.finalize(ALICE, d["id"])  # server two asks between one's look and its write
     assert (await one.finalize(ALICE, d["id"]))["state"] == "checking"  # asked already: the same answer
     assert await one.queue.submissions() == [d["id"]]  # queued once, by server two
-
-
-def test_the_hourly_limit_comes_from_the_environment(tmp_path):
-    base = {"OBGL_BOT_STORE": f"local:{tmp_path}", "OBGL_BOTCHECK": "/bin/false"}
-    assert bots_from_env(base, MemoryStore(), "http://league.test").limits.per_hour == 1
-    assert bots_from_env({**base, "OBGL_BOT_SUBMITS_PER_HOUR": "3"}, MemoryStore(), "http://league.test").limits.per_hour == 3
-    assert bots_from_env({**base, "OBGL_BOT_SUBMITS_PER_HOUR": "0"}, MemoryStore(), "http://league.test").limits.per_hour == 0
 
 
 def test_a_server_with_house_bots_measures_and_checks_a_bot_too_big_to_measure_with_botcheck(tmp_path):
@@ -562,7 +516,7 @@ async def test_a_six_seat_version_gets_the_leagues_native_artifact_beside_its_mo
         return b"obgl-native 1\nmodule m\nwasmtime " + wasmtime[0] + b"\ntarget x86\nsha256 " + str(len(made)).encode() + b"\n\n" + wasm
 
     files = LocalFiles(str(tmp_path / "bots"), "http://league.test")
-    bots = Bots(MemoryStore(), files, lambda wasm: 2, Limits(per_hour=0), precompile=precompile)
+    bots = Bots(MemoryStore(), files, lambda wasm: 2, Limits(), precompile=precompile)
     key = native_key(ALICE, hashlib.sha256(WASM).hexdigest())
     await submit(bots, ALICE)
     first = b"".join(files.read(key))

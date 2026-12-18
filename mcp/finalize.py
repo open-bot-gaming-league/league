@@ -190,7 +190,7 @@ def main() -> None:
     """The Cloud Run job's command: `python finalize.py run` checks every
     queued submission, one at a time, and exits when the queue is empty.
 
-        OBGL_BOT_STORE, OBGL_BOTCHECK, OBGL_BOT_SUBMITS_PER_HOUR   as the server's (bot_web.py)
+        OBGL_BOT_STORE, OBGL_BOTCHECK  as the server's (bot_web.py)
         OBGL_SESSION_RUN_BUCKET, OBGL_SESSION_WAVES, OBGL_SESSION_POOL ...
                                     as the server's (session_queue.queue_from_env): each
                                     version's session is queued here, as it is filed

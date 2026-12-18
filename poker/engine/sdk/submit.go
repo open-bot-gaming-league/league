@@ -145,10 +145,6 @@ type Submission struct {
 	Note        string      `json:"note"`         // finalized: anything the coach should know about it
 }
 
-// RefusedNote is what a refusal adds: the hourly limit counts each
-// submission when it is finalized.
-const RefusedNote = "a refused submission counts toward the hourly limit"
-
 // CheckFor is how long SubmitBot waits for the league's check before it
 // returns, leaving the check to go on (Table.Submission says where it stands).
 var CheckFor = 15 * time.Minute
@@ -309,7 +305,7 @@ func answer(ctx context.Context, api *Table, sub submission, say func(string)) (
 	}
 	switch {
 	case sub.State == "rejected":
-		return BotVersion{}, fmt.Errorf("the league refused the submission: %s (%s)", strings.Join(sub.Problems, "; "), RefusedNote)
+		return BotVersion{}, fmt.Errorf("the league refused the submission: %s", strings.Join(sub.Problems, "; "))
 	case sub.State != "finalized" || sub.Bot == nil:
 		return BotVersion{}, fmt.Errorf("sdk: submission %s is %s", sub.ID, sub.State)
 	}

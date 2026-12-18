@@ -117,22 +117,16 @@ def test_botcheck_measures_a_ring_bot_against_the_house_bots(tools, wasm, tmp_pa
         plain.fits(b"MZ", 0)
 
 
-def _league(bot_site, tools, tmp_path, per_hour):
+def _league(bot_site, tools, tmp_path):
     def bots(base, store):
         return Bots(store, LocalFiles(str(tmp_path / "store"), base), GoBotCheck(tools["botcheck"]),
-                    Limits(wasm_bytes=32 << 20, seat_bytes=8 << 20, per_hour=per_hour))
+                    Limits(wasm_bytes=32 << 20, seat_bytes=8 << 20))
     return bot_site(bots)
 
 
 @pytest.fixture
 def league(bot_site, tools, tmp_path):
-    with _league(bot_site, tools, tmp_path, per_hour=5) as site:  # the API test's five, refused ones included
-        yield site
-
-
-@pytest.fixture
-def league_of_one(bot_site, tools, tmp_path):
-    with _league(bot_site, tools, tmp_path, per_hour=1) as site:
+    with _league(bot_site, tools, tmp_path) as site:
         yield site
 
 
@@ -204,10 +198,6 @@ async def test_the_api_takes_a_bot_and_refuses_what_it_should(league, wasm, six)
         assert (await http.get(f"/table/api/bots/submissions/{sub['id']}", headers=auth)).json()["uploads"][0]["done"]
         done = await _checked(http, auth, sub["id"])
         assert done["state"] == "finalized" and done["bot"]["version"] == 1, done
-        # The hour's one is used.
-        r = await http.post("/table/api/bots/submissions", headers=auth, json={"name": "mybot", "wasm": _entry(wasm)})
-        assert r.status_code == 429 and "an hour" in r.json()["error"] and "retry_at" in r.json()
-        assert "retry-after" not in r.headers
         listed = (await http.get("/table/api/bots", headers=auth)).json()
         assert [(b["name"], b["version"]) for b in listed["bots"]] == [("mybot", 1)] and listed["open"] is None
         # Another account sees none of it.
@@ -223,9 +213,8 @@ async def test_the_api_takes_a_bot_and_refuses_what_it_should(league, wasm, six)
 
 
 @pytest.mark.asyncio
-async def test_the_sdk_submits_and_lists(league_of_one, tools, six, tmp_path):
+async def test_the_sdk_submits_and_lists(league, tools, six, tmp_path):
     wasm = six
-    league = league_of_one
     token = await _token(league)
     work = tmp_path / "work"
     (work / "data" / "tables").mkdir(parents=True)
@@ -253,7 +242,7 @@ async def test_the_sdk_submits_and_lists(league_of_one, tools, six, tmp_path):
     done = await anyio.to_thread.run_sync(lambda: bot("list"))
     assert done.returncode == 0 and done.stdout.splitlines() == [lines[-1].removeprefix("submitted: ")], done.stdout
     done = await anyio.to_thread.run_sync(lambda: bot("submit", "-name", "mybot", "-wasm", "bot.wasm", "-data", "data"))
-    assert done.returncode == 1 and "429" in done.stderr and "You can submit one bot an hour, refused ones included" in done.stderr, done.stdout + done.stderr
+    assert done.returncode == 0 and done.stdout.splitlines()[-1].startswith("submitted: mybot v2  "), done.stdout + done.stderr  # no limit but credits
     del env["OBGL_TOKEN"]
     done = await anyio.to_thread.run_sync(lambda: bot("list"))
     assert done.returncode == 1 and "no program token" in done.stderr, done.stderr
@@ -280,7 +269,7 @@ async def test_the_sdk_submit_plays_a_session_and_plays_a_stored_version_again(b
     ran = Ran()
 
     def wiring(base, store):
-        bots = Bots(store, LocalFiles(str(tmp_path / "store"), base), GoBotCheck(tools["botcheck"]), Limits(per_hour=0))
+        bots = Bots(store, LocalFiles(str(tmp_path / "store"), base), GoBotCheck(tools["botcheck"]), Limits())
         queue = SessionQueue(store, GoPlanner(sessionplan), ran.runner(store))
         return Wiring(bots, session_starter=SessionStarter(queue, bots, "tmg-bots", load_pool(pool_file(), "tmg-bots")))
 

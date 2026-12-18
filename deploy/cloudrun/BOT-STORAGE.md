@@ -96,7 +96,6 @@ The image already has the module check (`/app/arena/bin/botcheck`,
 `OBGL_BOTCHECK`). The service's deploy sets:
 
     OBGL_BOT_STORE=gcs:BOTS_BUCKET
-    OBGL_BOT_SUBMITS_PER_HOUR=1    # per account; the default; 0 is no limit
     OBGL_FINALIZE_JOB=projects/PROJECT/locations/REGION/jobs/FINALIZE_JOB
 
 Without `OBGL_BOT_STORE` the submission routes answer 503: that is the
@@ -193,14 +192,9 @@ By hand, for a submission that waits:
 
     gcloud run jobs execute FINALIZE_JOB --project PROJECT --region REGION
 
-The hourly limit (one submission per account per hour) counts each
-finalize when it is asked, before the submission is queued: a submission
-the check refuses still counts, and does not give its hour back. Over it,
-a coach is told "You can submit one bot an hour, refused ones included:
-try again at HH:MM UTC", and `bot submit` adds to a refusal that a refused
-submission counts toward the hourly limit. It is counted in the account's
-record (`oauth_account-bots`, `asked`) with a conditional write, and holds
-with any number of instances. An account has one submission being checked
+How often an account submits is not limited: each version is filed with
+its session, and the session's price is taken from the account's credits
+in the same write. An account has one submission being checked
 at a time. The one-open-submission rule is enforced under a lock in the
 server's memory: it holds with one instance (`--max-instances 1`,
 CLOUDRUN.md).

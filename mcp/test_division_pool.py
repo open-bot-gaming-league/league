@@ -56,7 +56,7 @@ class World:
         clock = lambda: self.now[0]  # noqa: E731
         self.store = MemoryStore()
         self.bots = Bots(self.store, LocalFiles(str(tmp_path / "bots"), "http://league.test"), lambda wasm: 2,
-                         Limits(per_hour=0), clock)
+                         Limits(), clock)
         self.planned = []
         planner = GoPlanner(sessionplan)
         runner = session_run.Runner(self.store, MemoryBlobs(), FakeWaves(), clock=clock)
