@@ -253,6 +253,12 @@ def test_boards_that_fail_to_file_keep_it_open_and_a_sweep_files_them(monkeypatc
     assert all(log and st for log, st in filed(store).values())
 
 
+def errors(caplog) -> list[str]:
+    """What the boards logged as an ERROR: the sessions' logger only (a
+    store client's own teardown noise, grpc's 'Event loop is closed', is
+    not the boards')."""
+    return [r.getMessage() for r in caplog.records if r.name == boards.log.name and r.levelname == "ERROR"]
+
 def test_boards_that_never_file_are_given_up_after_their_tries(monkeypatch, caplog):
     """A board write that fails every time: each failure is counted on the
     index, and the BOARD_TRIES-th closes the session without its rows (out
@@ -278,18 +284,18 @@ def test_boards_that_never_file_are_given_up_after_their_tries(monkeypatch, capl
         ix = w.index()
         assert (tries[0], ix["board_tries"]) == (n, n) and "board_failed" not in ix
         assert SID in run(store.get(session_sweep.KIND, session_sweep.OPEN))
-    assert not [r for r in caplog.records if r.levelname == "ERROR"]
+    assert not errors(caplog)
     run(sweep.run())  # the last try
     ix = w.index()
     assert ix["board_failed"] is True and ix["board_tries"] == boards.BOARD_TRIES and "boarded" not in ix
     assert ix["board_error"] == f"RuntimeError: no room for it, try {boards.BOARD_TRIES}" and ix["state"] == "done"
     assert run(store.get(session_sweep.KIND, session_sweep.OPEN)) == {}
-    errors = [r.getMessage() for r in caplog.records if r.levelname == "ERROR"]
-    assert len(errors) == 1 and SID in errors[0] and f"no room for it, try {boards.BOARD_TRIES}" in errors[0], errors
+    said = errors(caplog)
+    assert len(said) == 1 and SID in said[0] and f"no room for it, try {boards.BOARD_TRIES}" in said[0], said
     assert all(log is None and st is None for log, st in filed(store).values())
     run(sweep.run())
     assert run(boards.board(store, SID)) is True and tries[0] == boards.BOARD_TRIES  # given up: never tried again
-    assert len([r for r in caplog.records if r.levelname == "ERROR"]) == 1
+    assert len(errors(caplog)) == 1
 
 
 def test_a_write_in_flight_files_nothing_once_its_session_is_given_up(monkeypatch):
@@ -355,7 +361,7 @@ def test_a_board_write_that_fails_a_while_still_files_on_a_later_try(monkeypatch
     assert ix["boarded"] is True and "board_failed" not in ix and ix["board_tries"] == boards.BOARD_TRIES - 1
     assert run(store.get(session_sweep.KIND, session_sweep.OPEN)) == {}
     assert all(len(log["entries"]) == 1 and st for log, st in filed(store).values())
-    assert not [r for r in caplog.records if r.levelname == "ERROR"]
+    assert not errors(caplog)
 
 
 def test_a_session_given_up_files_no_boards():
