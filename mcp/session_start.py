@@ -1,6 +1,6 @@
 """session_start.py: a signed-in coach starts a session for one of their bots.
 
-The coach names a bot of theirs (and a version, else the newest). The
+The coach names a bot of theirs (and a version, else its highest semver). The
 server makes it the session's challenger, against defenders drawn from the
 house pool, and queues the session (session_queue.SessionQueue.add), which
 starts its first wave. The browser and the coach's agent start one the
@@ -68,7 +68,7 @@ import anyio.to_thread
 import credits
 import division_pool
 from bot_files import bot_key, native_key
-from bots import HEADS_UP, HEADS_UP_NOTE, RING, SEAT_BYTES, Bots
+from bots import HEADS_UP, HEADS_UP_NOTE, RING, SEAT_BYTES, SEMVER, Bots, Refused, label_of
 import session_run
 from session_queue import Filing, NoTableFits, QueueError, Seat, SessionQueue, data_sha
 
@@ -85,6 +85,13 @@ def session_id(account: str, request: str) -> str:
     ids of its own keys."""
     h = hashlib.sha256(b"obgl session request\0" + account.encode() + b"\0" + request.encode())
     return "s-" + h.hexdigest()[:16]
+
+
+class Ambiguous(QueueError):
+    """A semver that names versions in more than one division, with none given."""
+
+    status = 409
+
 
 log = logging.getLogger("obgl.session_start")
 
@@ -143,8 +150,8 @@ class SessionStarter:
         self.queue, self.bots, self.bucket, self.pool = queue, bots, bucket, list(pool)
         self.rng = rng or random.SystemRandom()
 
-    async def start(self, account: str, bot: str, version: int | None = None, request: str | None = None,
-                    size: int | None = None) -> dict:
+    async def start(self, account: str, bot: str, version: int | str | None = None, request: str | None = None,
+                    size: int | None = None, division: str | None = None) -> dict:
         """Queue a session for the account's bot: {session, state, tables}.
         With a request key, the session that key names for this account:
         queued by the first start that gives it, found by any later one.
@@ -154,16 +161,23 @@ class SessionStarter:
         defenders).
         Raises QueueError for one it refuses (no such bot, a heads-up bot,
         anything SessionQueue.add refuses), with a sentence the coach can act on."""
-        if not isinstance(bot, str) or not bot or (version is not None and (not isinstance(version, int) or isinstance(version, bool))):
-            raise QueueError("name one of your bots (bot), and a version number if not its newest")
+        if not isinstance(bot, str) or not bot or not (
+                version is None or type(version) is int or isinstance(version, str) and SEMVER.fullmatch(version)):
+            raise QueueError("name one of your bots (bot), and its version (semver, e.g. \"1.0.3\") if not its highest")
         if request is not None and not (isinstance(request, str) and REQUEST.fullmatch(request)):
             raise QueueError("a request key is 16 to 100 of A-Z a-z 0-9 _ - (a random one, made once per start: a UUID will do)")
         size = credits.DEFAULT_SIZE if size is None else size  # SessionQueue.add refuses one that is not a size
-        entry = await self.bots.version(account, bot, version)
+        if division is not None and division not in division_pool.DIVISIONS:
+            raise QueueError("division: " + " or ".join(division_pool.DIVISIONS))
+        try:
+            entry = await self.bots.version(account, bot, version, division)
+        except Refused as e:
+            raise Ambiguous("; ".join(e.problems)) from None
         if entry is None:
             raise QueueError(f"you have no bot {bot!r}" + (f" at version {version}" if version is not None else "")
+                             + (f" in {division}" if division is not None else "")
                              + ": submit it first (your bots are listed at GET /table/api/bots)")
-        label = f"{entry['name']} v{entry['version']}"
+        label = label_of(entry)
         abi = entry.get("abi")
         if abi == HEADS_UP:
             raise QueueError(f"{label} is {HEADS_UP_NOTE}")
@@ -185,7 +199,7 @@ class SessionStarter:
         under sid if there is one (SessionQueue.add). Without repeat a
         session filed under sid is refused (QueueError), in the transaction.
         Raises QueueError for one it refuses."""
-        label = f"{entry['name']} v{entry['version']}"
+        label = f"{entry['name']} v{entry['version']}"  # its seat's name, as the session pages know it
         division = division_pool.division_of(entry)
         module = entry["wasm"]["sha256"]
         # The artifact the league compiled of the module when it checked it

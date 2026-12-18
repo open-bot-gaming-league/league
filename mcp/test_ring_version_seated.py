@@ -90,7 +90,7 @@ async def submitted(league, six: bytes) -> None:
     auth = {"Authorization": f"Bearer {token}"}
     async with httpx2.AsyncClient(base_url=league.base, timeout=60) as http:
         r = await http.post("/table/api/bots/submissions", headers=auth,
-                            json={"name": "mybot", "wasm": {"size": len(six), "sha256": hashlib.sha256(six).hexdigest()}})
+                            json={"semver": "1.0.0", "name": "mybot", "wasm": {"size": len(six), "sha256": hashlib.sha256(six).hexdigest()}})
         assert r.status_code == 200, r.text
         sub = r.json()
         up = await http.put(sub["uploads"][0]["session"], content=six,

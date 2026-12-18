@@ -3,22 +3,23 @@
 // GOOS=wasip1) and, if it reads any, a folder of data files: at most 64 MB
 // of module, and less than 1 GiB of data (a seat holds the bot's memory
 // and its data together, 1 GiB). The league checks the module and keeps it
-// as the next version of the bot by that name; submit waits for that
-// answer.
+// as a version of the bot by that name, numbered as you say (-version
+// MAJOR.MINOR.PATCH: a name's number names one set of files, so a number
+// it has is refused with other files); submit waits for that answer.
 //
 // Every submission of a six-seat bot plays a session (-size: 10,000
 // hands, the default, for 100 credits, or 100,000 for 900), and is paid
 // for as the league accepts it: with too few credits it is refused, and
 // nothing is kept. To play a version the league has again, run submit
-// without -wasm: a new session for it (its newest version, or -version),
+// without -wasm: a new session for it (its highest-numbered version, or -version),
 // paid for the same way, with nothing uploaded. A version is submitted to a division
-// (-division), and keeps it:
+// (-division, always given: on a submit without -wasm, the version's), and keeps it:
 //
 //   - beginner: it plays the five beginner fish.
 //   - practice: it plays bots other coaches have entered in League, with
 //     beginner fish in the seats until enough other coaches have League
 //     bots. It never defends.
-//   - league (the default): the same as practice, and for 7 days after the
+//   - league: the same as practice, and for 7 days after the
 //     league accepts it, it also defends in other coaches' sessions if it
 //     is a six-seat build. One
 //     bot per coach at any session table. A League entry can't be
@@ -27,8 +28,8 @@
 // To choose differently, submit again: files the league has are not sent
 // twice.
 //
-//	go run ./sdk/cmd/bot submit -name mybot -wasm bot.wasm [-data dir] [-division beginner|practice|league] [-size 10000|100000]
-//	go run ./sdk/cmd/bot submit -name mybot [-version N] [-size 10000|100000]   # play it again
+//	go run ./sdk/cmd/bot submit -name mybot -version 1.0.3 -wasm bot.wasm [-data dir] -division beginner|practice|league [-size 10000|100000]
+//	go run ./sdk/cmd/bot submit -name mybot [-version 1.0.3] -division beginner|practice|league [-size 10000|100000]   # play it again
 //	go run ./sdk/cmd/bot list
 //	go run ./sdk/cmd/bot status SUBMISSION   # where a submission stands
 //	go run ./sdk/cmd/bot report [-log] [-seat NAME] SESSION   # how a session went: its result and each opponent
@@ -48,6 +49,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"time"
 
@@ -80,7 +82,8 @@ func main() {
 }
 
 // divisionHelp is -division's: what each division is (sdk.Divisions; Your bots' help says the same).
-const divisionHelp = `the division the version plays in, fixed once submitted (default league):
+const divisionHelp = `the division the version plays in, fixed once submitted (required; without -wasm,
+the division of the version to play):
 beginner: it plays the five beginner fish.
 practice: it plays bots other coaches have entered in League, with beginner
   fish in the seats until enough other coaches have League bots. It never defends.
@@ -90,7 +93,7 @@ league: the same as practice, and for 7 days after the league accepts it, it
 To choose differently, submit again.`
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: bot submit -name NAME -wasm FILE [-data DIR] [-division beginner|practice|league] [-size 10000|100000]\n       bot submit -name NAME [-version N] [-size 10000|100000]\n       bot list\n       bot status SUBMISSION\n       bot report [-log] [-seat NAME] SESSION")
+	fmt.Fprintln(os.Stderr, "usage: bot submit -name NAME -version MAJOR.MINOR.PATCH -wasm FILE [-data DIR] -division beginner|practice|league [-size 10000|100000]\n       bot submit -name NAME [-version MAJOR.MINOR.PATCH] -division beginner|practice|league [-size 10000|100000]\n       bot list\n       bot status SUBMISSION\n       bot report [-log] [-seat NAME] SESSION")
 	os.Exit(2)
 }
 
@@ -108,12 +111,13 @@ func league() (*sdk.Table, error) {
 
 func submit(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("submit", flag.ExitOnError)
-	name := fs.String("name", "", "the bot's name: lowercase letters, digits and '-' (each submission is its next version)")
+	name := fs.String("name", "", "the bot's name: lowercase letters, digits and '-'")
 	wasm := fs.String("wasm", "", "the bot's WebAssembly module; leave it out to play a version you submitted before")
 	data := fs.String("data", "", "a folder of data files the bot reads (optional)")
 	division := fs.String("division", "", divisionHelp)
 	size := fs.Int("size", 0, "the hands its session aims for: 10000 (the default, 100 credits) or 100000 (900 credits)")
-	version := fs.Int("version", 0, "without -wasm: the version to play (default: the newest)")
+	version := fs.String("version", "", "the version's number, MAJOR.MINOR.PATCH (e.g. 1.0.3): required with -wasm;\n"+
+		"without -wasm, the version to play (default: the highest number; one submitted before versions had numbers: the N of its vN)")
 	fs.Parse(args)
 	if *name == "" || fs.NArg() > 0 {
 		usage()
@@ -124,20 +128,24 @@ func submit(ctx context.Context, args []string) error {
 	}
 	if *wasm == "" {
 		// The same command for a version the league has: a session, with no upload.
-		if *data != "" || *division != "" {
-			return fmt.Errorf("-data and -division go with -wasm: a version keeps the files and the division it was submitted with")
+		if *data != "" {
+			return fmt.Errorf("-data goes with -wasm: a version keeps the files it was submitted with")
 		}
-		s, err := t.StartSession(ctx, sdk.SessionOptions{Bot: *name, Version: *version, Size: *size})
+		opt := sdk.SessionOptions{Bot: *name, Division: *division, Version: *version, Size: *size}
+		if n, err := strconv.Atoi(*version); err == nil && n > 0 {
+			opt.Version, opt.Number = "", n // a version from before semvers, by the league's number
+		}
+		s, err := t.StartSession(ctx, opt)
 		if err != nil {
 			return err
 		}
 		fmt.Printf("session %s: %s, and paid for; its report: %s\n", s.Session, s.State, s.URL)
 		return nil
 	}
-	if *version != 0 {
-		return fmt.Errorf("-version goes without -wasm: a new module is the bot's next version")
+	if *version == "" {
+		return fmt.Errorf("-version MAJOR.MINOR.PATCH goes with -wasm: the number the new version is shown by (e.g. 1.0.3)")
 	}
-	v, err := t.SubmitBot(ctx, sdk.SubmitOptions{Name: *name, Wasm: *wasm, DataDir: *data, Division: *division, Size: *size, Log: func(s string) { fmt.Println(s) }})
+	v, err := t.SubmitBot(ctx, sdk.SubmitOptions{Name: *name, Semver: *version, Wasm: *wasm, DataDir: *data, Division: *division, Size: *size, Log: func(s string) { fmt.Println(s) }})
 	if err != nil {
 		return err
 	}
@@ -158,7 +166,7 @@ func list(ctx context.Context, args []string) error {
 		return err
 	}
 	if len(bots) == 0 {
-		fmt.Println("no bots submitted yet: go run ./sdk/cmd/bot submit -name NAME -wasm FILE")
+		fmt.Println("no bots submitted yet: go run ./sdk/cmd/bot submit -name NAME -version 1.0.0 -wasm FILE -division beginner")
 	}
 	for _, v := range bots {
 		fmt.Println(v)

@@ -31,7 +31,9 @@
 
 3. Submit with it from poker/engine, with the key in the command's environment only. Don't save it in a file, print it, or put it in a commit:
 
-   OBGL_TABLE={BASE}/table/ OBGL_TOKEN={KEY} go run ./sdk/cmd/bot submit -name mybot -wasm mybot.wasm -division beginner
+   OBGL_TABLE={BASE}/table/ OBGL_TOKEN={KEY} go run ./sdk/cmd/bot submit -name mybot -version 1.0.0 -wasm mybot.wasm -division beginner
+
+   -version is this version's number: if mybot already has 1.0.0, use the next one up (1.0.1)
 
 4. If the league rejects the bot, fix what it says and run the same command again: the key works until a version is accepted, or the hour is up.
 

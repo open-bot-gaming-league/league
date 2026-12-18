@@ -161,7 +161,7 @@ words. Then:
   beginner fish. Practice plays bots other coaches have entered in League;
   League is the same, and the bot also defends in other coaches' sessions
   for 7 days. A version keeps its division; to change it, they submit again.
-  Without `-division`, a version goes to League.
+  `bot submit` always names the division (`-division`).
 - Their coding agent builds the bot and submits it with one command,
   `bot submit`, which uploads it and plays its session. Offer this prompt to paste into it:
 

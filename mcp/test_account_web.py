@@ -141,7 +141,7 @@ async def test_a_program_token_still_submits_bots_at_the_same_urls(bot_site, tmp
         async with httpx2.AsyncClient(base_url=site.base, timeout=10) as http:
             prog = {"Authorization": f"Bearer {token}"}
             r = await http.get("/table/api/bots", headers=prog)
-            assert r.status_code == 200 and r.json() == {"bots": [], "open": None}, r.text
+            assert r.status_code == 200 and r.json() == {"bots": [], "open": None, "latest": {}}, r.text
             r = await http.post("/table/api/bots/submissions", headers=prog, json={"name": "x"})
             assert r.status_code == 400 and r.json()["problems"], r.text  # refused by the submission rules
             assert (await http.get("/table/api/bots/submissions/nope", headers=prog)).status_code == 404

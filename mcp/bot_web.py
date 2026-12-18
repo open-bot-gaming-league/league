@@ -5,22 +5,27 @@ start, finalize and read a submission, and read only those it started;
 the list and the sessions route refuse it. bots.py has the rules; bot_files.py
 the storage and, for a local store, the upload routes.
 
-    POST /table/api/bots/submissions               {name, wasm: {size, sha256}, data: [{path, size, sha256}],
-                                                   division?, size? (its session's hands: 10000, the default, or 100000)}
+    POST /table/api/bots/submissions               {name, semver ("1.0.3"), wasm: {size, sha256},
+                                                   data: [{path, size, sha256}], division?,
+                                                   size? (its session's hands: 10000, the default, or 100000)}
                                                    -> a submission: {id, state, uploads: [{sha256, size, done, session?}], ...}
     GET  /table/api/bots/submissions/<id>          the same, now
     POST /table/api/bots/submissions/<id>/finalize -> the submission, state checking: queued to be checked
                                                    (finalize.py); 402 for a balance short of its
                                                    session's price
     GET  /table/api/bots/submissions/<id>          while checking: state checking; then finalized, with
-                                                   bot: {name, version, ...}, session_id and session_url:
+                                                   bot: {name, semver, version, ...}, session_id and session_url:
                                                    the session filed and paid for with it; or rejected,
                                                    with problems
-    POST /table/api/bots/sessions                  {bot, version?, request?, size?} -> {session, state, tables, url}:
+    POST /table/api/bots/sessions                  {bot, version? (its semver, or a number: one filed before
+                                                   semvers), division? (of the version: needed when its
+                                                   semver names one in each), request?, size?}
+                                                   -> {session, state, tables, url}:
                                                    a stored version's session (session_start.py), charged as
                                                    any: what submit does without an upload; 400 for one
                                                    refused, 402 for a balance short of its price
-    GET  /table/api/bots                           -> {bots: [the account's versions], open}
+    GET  /table/api/bots                           -> {bots: [the account's versions], open,
+                                                   latest: {name: its highest semver}}
 
 Configuration (environment):
 
@@ -151,7 +156,8 @@ def register_bot_routes(server: MCPServer, web: AccountWeb, bots: Bots | None,
             raise ApiError(503, "sessions are not set up on this server")
         body = await web.json_body(request)
         try:
-            started = await sessions.start(account, body.get("bot"), body.get("version"), body.get("request"), body.get("size"))
+            started = await sessions.start(account, body.get("bot"), body.get("version"), body.get("request"), body.get("size"),
+                                           body.get("division"))
         except QueueError as e:
             raise ApiError(getattr(e, "status", 400), str(e)) from None
         return {**started, "url": f"{SESSIONS_PATH}/{started['session']}"}

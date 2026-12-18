@@ -250,7 +250,7 @@ async def test_a_heads_up_bot_is_refused_with_why(sessionplan, pool_file, tmp_pa
     store, ran = MemoryStore(), Ran()
     bots = _bots(store, tmp_path, 1)
     await _filed_before(store, tmp_path, HEADS_UP)
-    with pytest.raises(QueueError, match="mybot v1 is a heads-up bot.*obgl_ring"):
+    with pytest.raises(QueueError, match=r"mybot 1\.0\.\d+ is a heads-up bot.*obgl_ring"):
         await _starter(sessionplan, store, bots, pool_file(), ran).start(ME, "mybot")
     assert not ran.requests and not await store.get("account-sessions", ME)
 
@@ -266,7 +266,7 @@ async def test_a_version_with_no_abi_is_refused_and_not_checked(sessionplan, poo
     before = await store.get("account-bots", ME)
     bots = _bots(store, tmp_path, RING)
     bots.checker.wasm = lambda wasm: pytest.fail("a coach's module was checked at a session's start")
-    with pytest.raises(QueueError, match="could not confirm that mybot v1 is built for six seats"):
+    with pytest.raises(QueueError, match=r"could not confirm that mybot 1\.0\.\d+ is built for six seats"):
         await _starter(sessionplan, store, bots, pool_file(), ran).start(ME, "mybot")
     assert await store.get("account-bots", ME) == before
     assert not ran.requests and not await store.get("account-sessions", ME)
@@ -553,3 +553,26 @@ async def test_the_browser_and_the_agent_send_a_size(start_site):
     assert len(ran.requests) == 2  # the submission's own session, and the browser's
     assert len((await site.wiring.bots.store.get("account-sessions", ME))["ids"]) == 2
     assert (await site.wiring.bots.store.get("credits", ME))["balance"] == 0
+
+
+@pytest.mark.asyncio
+async def test_a_semver_in_two_divisions_needs_its_division(sessionplan, pool_file, tmp_path):
+    """The same files submitted to two divisions are two versions with one
+    semver: started by it with no division, refused (409, charging
+    nothing); with a division, or a bad one refused."""
+    store, ran = MemoryStore(), Ran()
+    bots = _bots(store, tmp_path, RING)
+    await submit(bots, ME, semver="1.0.0", division="beginner")
+    await submit(bots, ME, semver="1.0.0", division="beginner")  # its session's own start: the same, nothing new
+    await store.update("account-bots", ME, lambda i: {**i, "versions": [
+        i["versions"][0], {**i["versions"][1], "division": "league"}]})  # one of them filed to League
+    starter = _starter(sessionplan, store, bots, pool_file(), ran)
+    with pytest.raises(QueueError, match="mybot 1.0.0 is a version in beginner and league: say which division") as e:
+        await starter.start(ME, "mybot", "1.0.0")
+    assert e.value.status == 409 and not ran.requests
+    with pytest.raises(QueueError, match="division: beginner or practice or league"):
+        await starter.start(ME, "mybot", "1.0.0", division="lightweight")
+    with pytest.raises(QueueError, match="you have no bot 'mybot' at version 2.0.0 in beginner"):
+        await starter.start(ME, "mybot", "2.0.0", division="beginner")
+    started = await starter.start(ME, "mybot", "1.0.0", division="beginner")
+    assert (await store.get("sessions", started["session"]))["plan"]["challenger"]["name"] == "mybot v1"

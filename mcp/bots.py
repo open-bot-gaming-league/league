@@ -3,7 +3,7 @@ a directory of data files; the server checks them and keeps them as a
 numbered version of a named bot of the account's. Auth is the account's
 program token (programs.py), on the table's API (bot_web.py has the routes).
 
-    bot-submissions  submission id -> {account, name, wasm: {size, sha256},
+    bot-submissions  submission id -> {account, name, semver, wasm: {size, sha256},
                      data: [{path, size, sha256}], division, size, state, created_at,
                      sessions: {sha256: upload session} while open,
                      lease_until, attempts while a runner checks it,
@@ -12,8 +12,9 @@ program token (programs.py), on the table's API (bot_web.py has the routes).
                      state: open (uploading) -> checking (queued to be checked)
                             -> finalized (a version) | rejected (problems)
                             | superseded (the account started another)
-    account-bots     account id -> {versions: [{name, version, submission,
-                     created_at, wasm, data_files, data_bytes, division}], open: submission id | None,
+    account-bots     account id -> {versions: [{name, version, semver, content_sha256,
+                     submission, created_at, wasm, data_files, data_bytes, division}],
+                     open: submission id | None,
                      checking: submission id | None}
     finalize-queue   "queue" -> {submissions: [id, ...], started_at}: the
                      submissions waiting to be checked, in order
@@ -36,6 +37,15 @@ the same name, which picks the first up where it left off.
 
 A submission names its division (division_pool.DIVISIONS; League if it names
 none), and its version keeps it: a division is never changed after.
+
+A submission gives its version's number, a semver (MAJOR.MINOR.PATCH),
+which the version is shown by; "version" stays the league's own count of
+the name's versions. A name's semver names one set of files
+(content_sha256): a submission giving a semver the name already has with
+other files is refused (409), and so is its filing if one was filed while
+it was checked. The same files submitted again under the name keep the
+semver they were first filed with. A version filed before semvers has
+none (shown unlabelled; none is guessed for it).
 
 Every six-seat version plays a session, and is paid for as one: a
 submission names its session's size (credits.SIZES; the default if it
@@ -105,10 +115,12 @@ DAY = 24 * 60 * 60
 FINALIZE_QUEUE = ("finalize-queue", "queue")
 OPEN_FOR = 7 * DAY  # an open submission lasts as long as a Cloud Storage upload session
 NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
+SEMVER = re.compile(r"(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})")
 SHA256 = re.compile(r"[0-9a-f]{64}")
 WASM_MAGIC = b"\0asm"
 NOT_SIX_SEAT = ("the league takes six-seat bots only: build it with -tags obgl_ring (a heads-up bot, or one whose "
                 "module does not say, plays nowhere in the league)")
+SEMVER_HELP = "semver: the version's number, MAJOR.MINOR.PATCH (each 0-999999, no leading zeros), e.g. 1.0.3"
 CHANGED = "a file was uploaded again while the league checked it: submit the bot again"
 BUSY_CHECKING = "your last submission is still being checked: wait for its answer, then submit again"
 
@@ -316,25 +328,29 @@ class Bots:
         sha256; submit_keys.py), filed with the submission; Refused(403) if
         it may no longer submit."""
         name, wasm, data = self._manifest(body)
-        division, size = _division(body), _size(body)
+        semver, division, size = _semver(body), _division(body), _size(body)
         async with self._lock(account):
             if key is not None:
                 why = submit_keys.unusable(await self.store.get(submit_keys.KIND, key), self.clock())
                 if why:
                     raise Refused(403, [why])
             index = await self._index(account)
+            taken = _taken(index, name, semver, content_sha256(wasm, data))
+            if taken:
+                raise Refused(409, [taken])
             for kept, state in ((index.get("checking"), "checking"), (index["open"], "open")):
                 old = await self.store.get("bot-submissions", kept) if kept else None
                 if old is not None and old["state"] == state and (state == "checking" or old["expires_at"] > self.clock()) \
                         and old.get("key") == key and (old["name"], old["wasm"], old["data"]) == (name, wasm, data) \
-                        and division_pool.division_of(old) == division and _size_of(old) == size:
+                        and division_pool.division_of(old) == division and _size_of(old) == size \
+                        and old.get("semver") == semver:
                     return await self._status(kept, old)
             if index["open"]:
                 await self._drop(index["open"], await self.store.get("bot-submissions", index["open"]), "superseded")
             sid = secrets.token_hex(16)
             now = int(self.clock())
             sub = {"account": account, "name": name, "wasm": wasm, "data": data, "state": "open",
-                   "created_at": now, "expires_at": now + OPEN_FOR, "division": division, "size": size}
+                   "created_at": now, "expires_at": now + OPEN_FOR, "division": division, "size": size, "semver": semver}
             if key is not None:
                 sub["key"] = key
             await self.store.put("bot-submissions", sid, sub)
@@ -493,6 +509,10 @@ class Bots:
                 return None  # its account deleted, or filed by another start
             i = r[("account-bots", account)] or {"versions": [], "open": None}
             entry = self._entry(i, s, sid, abi, memory)
+            # The semver it asked for, filed meanwhile with other files (as this one was checked), refuses it
+            # even when its own files have a semver of their own: as if it had been filed first, at create.
+            if "semver" in s and (taken := _taken(i, s["name"], s["semver"], content_sha256(s["wasm"], s["data"]))):
+                raise _Taken(taken)
             if entry not in i["versions"]:
                 i = {**i, "versions": [*i["versions"], entry]}
             s = {**_settled(s), "state": "finalized", "version": entry["version"],
@@ -526,6 +546,9 @@ class Bots:
         except _KeySpent:  # another version it submitted was filed first: a key files one
             await self.reject(sid, sub, [submit_keys.SPENT_AGAIN])
             return
+        except _Taken as e:
+            await self.reject(sid, sub, [str(e)])
+            return
         except _Redraw:
             raise RuntimeError(f"submission {sid}: the account's versions changed while its session was drawn") from None
         if filing is not None:
@@ -539,12 +562,21 @@ class Bots:
         for it already, if there is one (filed by the runner before these
         transactions, stopped before it marked the submission finalized:
         the only way a checking submission has one), else the next of its
-        name, made now."""
+        name, made now. Its semver is the one the submission gave, unless
+        a version of that name has the same files: then that version's
+        (the files keep their first label). One submitted before versions
+        had semvers has none."""
         entry = next((v for v in index["versions"] if v.get("submission") == sid), None)
         if entry is not None:
             return entry
         version = 1 + max((v["version"] for v in index["versions"] if v["name"] == sub["name"]), default=0)
-        return {"name": sub["name"], "version": version, "submission": sid, "created_at": int(self.clock()),
+        label = {}
+        if "semver" in sub:
+            content = content_sha256(sub["wasm"], sub["data"])
+            first = next((v["semver"] for v in index["versions"]
+                          if v["name"] == sub["name"] and v.get("content_sha256") == content), sub["semver"])
+            label = {"semver": first, "content_sha256": content}
+        return {"name": sub["name"], "version": version, **label, "submission": sid, "created_at": int(self.clock()),
                 "wasm": sub["wasm"], "data_files": len(sub["data"]), "data_bytes": sum(f["size"] for f in sub["data"]),
                 "division": division_pool.division_of(sub)} | ({"abi": abi} if abi is not None else {}) | memory
 
@@ -572,18 +604,41 @@ class Bots:
 
     async def list(self, account: str) -> dict:
         """The account's versions, by name and version, each with its division
-        (one filed before divisions: Beginner), and its open submission."""
+        (one filed before divisions: Beginner) and its semver (none on one
+        filed before semvers), its open submission, and "latest": each
+        name's highest semver (a name with none labelled is left out)."""
         index = await self._index(account)
+        latest: dict[str, str] = {}
+        for v in index["versions"]:
+            if "semver" in v and (v["name"] not in latest or semver_key(v["semver"]) > semver_key(latest[v["name"]])):
+                latest[v["name"]] = v["semver"]
         return {"bots": sorted(({**v, "division": division_pool.division_of(v)} for v in index["versions"]),
-                               key=lambda v: (v["name"], v["version"])), "open": index["open"]}
+                               key=lambda v: (v["name"], v["version"])), "open": index["open"], "latest": latest}
 
-    async def version(self, account: str, name: str, version: int | None = None) -> dict | None:
-        """The account's bot `name` at `version` (its newest if None), with
-        its data files ({path, size, sha256}, as the submission declared and
-        the check confirmed them) as "files"; None if it has no such version."""
-        versions = [v for v in (await self._index(account))["versions"] if v["name"] == name]
-        entry = max(versions, key=lambda v: v["version"], default=None) if version is None else \
-            next((v for v in versions if v["version"] == version), None)
+    async def version(self, account: str, name: str, version: int | str | None = None,
+                      division: str | None = None) -> dict | None:
+        """The account's bot `name` at `version` (its latest if None: its
+        highest semver, or its newest for a name with none; a
+        semver string: the version with that semver; an int: the league's
+        own number), of `division` if one is given, with its data files
+        ({path, size, sha256}, as the submission declared and the check
+        confirmed them) as "files"; None if it has no such version.
+        The same files submitted to two divisions are two versions with
+        one semver: that semver with no division is Refused (409)."""
+        versions = [v for v in (await self._index(account))["versions"] if v["name"] == name
+                    and (division is None or division_pool.division_of(v) == division)]
+        if isinstance(version, str):
+            versions, version = [v for v in versions if v.get("semver") == version], None
+            divisions = sorted({division_pool.division_of(v) for v in versions})
+            if len(divisions) > 1:
+                raise Refused(409, [f"{name} {versions[0]['semver']} is a version in {' and '.join(divisions)}: "
+                                    "say which division"])
+        if version is None:  # its latest: its highest semver (newest-filed among one's), else its newest filed
+            labelled = [v for v in versions if "semver" in v]
+            entry = max(labelled or versions, key=lambda v: (semver_key(v["semver"]) if labelled else (), v["version"]),
+                        default=None)
+        else:
+            entry = next((v for v in versions if v["version"] == version), None)
         if entry is None:
             return None
         sub = await self.store.get("bot-submissions", entry["submission"])
@@ -634,9 +689,13 @@ class Bots:
             await self.store.put("bot-submissions", sid, sub)
         out = {"id": sid, "name": sub["name"], "state": sub["state"], "created_at": sub["created_at"],
                "wasm": sub["wasm"], "data": sub["data"], "uploads": uploads}
-        for k in ("version", "problems", "expires_at", "requested_at", "bot", "division", "size", "session_id"):
+        for k in ("semver", "version", "problems", "expires_at", "requested_at", "bot", "division", "size", "session_id"):
             if k in sub:
                 out[k] = sub[k]
+        filed_as = sub.get("bot", {}).get("semver")
+        if filed_as is not None and filed_as != sub.get("semver"):
+            out["note"] = (f"its files are those of {sub['name']} {filed_as}, so it is filed as {filed_as}, "
+                           f"not {sub.get('semver')}: a version's files keep their first number")
         if sub.get("bot", {}).get("abi") == HEADS_UP:
             out["note"] = HEADS_UP_NOTE
         return out
@@ -748,6 +807,46 @@ def _division(body: Mapping) -> str:
     return division
 
 
+def _semver(body: Mapping) -> str:
+    """The semver a submission gives (MAJOR.MINOR.PATCH), or Refused."""
+    semver = body.get("semver")
+    if not isinstance(semver, str) or not SEMVER.fullmatch(semver):
+        raise Refused(400, [SEMVER_HELP])
+    return semver
+
+
+def label_of(entry: Mapping) -> str:
+    """A version as a coach knows it: "name 1.0.3", or "name v3" for one
+    filed before semvers (the league's own number)."""
+    return f"{entry['name']} {entry['semver']}" if "semver" in entry else f"{entry['name']} v{entry['version']}"
+
+
+def semver_key(semver: str) -> tuple[int, int, int]:
+    """A semver's order: (major, minor, patch)."""
+    major, minor, patch = (int(p) for p in semver.split("."))
+    return major, minor, patch
+
+
+def content_sha256(wasm: Mapping, data: list[Mapping]) -> str:
+    """One sha256 for a version's files: its wasm's and each data file's
+    path and sha256 (in path order). Equal for the same files, whatever
+    else the submission says."""
+    h = hashlib.sha256(("wasm " + wasm["sha256"] + "\n").encode())
+    for f in sorted(data, key=lambda f: f["path"]):
+        h.update(f"data {f['sha256']} {f['path']}\n".encode())
+    return h.hexdigest()
+
+
+def _taken(index: Mapping, name: str, semver: str, content: str) -> str | None:
+    """Why name+semver can't be filed with these files (another version of
+    that name and semver has other files), or None."""
+    if any(v["name"] == name and v.get("semver") == semver and v.get("content_sha256") != content
+           for v in index["versions"]):
+        return (f"{name} {semver} is already a version of yours with other files: give this one a new number "
+                f"(your versions: GET /table/api/bots)")
+    return None
+
+
 def _size(body: Mapping) -> int:
     """The size of the session a submission asks for (credits.SIZES: the
     hands it aims for; the default if it names none), or Refused. A JSON
@@ -765,6 +864,10 @@ def _size_of(sub: Mapping) -> int:
 
 class _KeySpent(Exception):
     """The submit key a submission came by already filed a version."""
+
+
+class _Taken(Exception):
+    """Another version of the name and semver, with other files, was filed while this one was checked."""
 
 
 class _Redraw(Exception):

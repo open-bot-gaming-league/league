@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -29,7 +30,11 @@ import (
 
 // BotVersion is one version of one of your submitted bots.
 type BotVersion struct {
-	Name       string   `json:"name"`
+	Name string `json:"name"`
+	// Semver is the version's number as submitted ("1.0.3"): what the
+	// league shows it by. "" for one submitted before versions had them.
+	Semver string `json:"semver"`
+	// Version is the league's own count of the name's versions.
 	Version    int      `json:"version"`
 	Submission string   `json:"submission"`
 	CreatedAt  int64    `json:"created_at"` // unix seconds
@@ -53,6 +58,9 @@ type BotVersion struct {
 // To choose differently, submit again: the same files are not uploaded twice.
 var Divisions = []string{"beginner", "practice", "league"}
 
+// semverRe is a version's number as the league takes it (bots.py's SEMVER).
+var semverRe = regexp.MustCompile(`^(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})$`)
+
 // Sizes are the hands a session can aim for, each with its price in
 // credits: 10,000 for 100, 100,000 for 900. Every submission of a
 // six-seat bot plays one, and pays for it; so does StartSession.
@@ -70,25 +78,30 @@ func (v BotVersion) Label() string {
 	return "Beginner"
 }
 
-// String is the version on one line: "mybot v2  2026-11-27 03:10 UTC
+// Named is the version as a coach knows it: "mybot 1.0.3", or "mybot v2"
+// (the league's number) for one submitted before versions had semvers.
+func (v BotVersion) Named() string {
+	if v.Semver != "" {
+		return v.Name + " " + v.Semver
+	}
+	return fmt.Sprintf("%s v%d", v.Name, v.Version)
+}
+
+// String is the version on one line: "mybot 1.0.3  2026-11-27 03:10 UTC
 // wasm 5.1 MB 54917f724b73  data 1 file 1.07 GB  League Bot".
 func (v BotVersion) String() string {
 	sha := v.Wasm.SHA256
 	if len(sha) > 12 {
 		sha = sha[:12]
 	}
-	return fmt.Sprintf("%s v%d  %s  wasm %s %s  data %s %s  %s", v.Name, v.Version,
+	return fmt.Sprintf("%s  %s  wasm %s %s  data %s %s  %s", v.Named(),
 		time.Unix(v.CreatedAt, 0).UTC().Format("2006-01-02 15:04 UTC"), Bytes(v.Wasm.Size), sha, files(v.DataFiles), Bytes(v.DataBytes),
 		v.Label())
 }
 
-// submitBody is a submission's request: its files, and its division if one
-// is given (the league's default otherwise).
+// submitBody is a submission's request: its name, semver, division and files.
 func submitBody(opt SubmitOptions, wasm FileHash, data []dataFile) map[string]any {
-	body := map[string]any{"name": opt.Name, "wasm": wasm, "data": data}
-	if opt.Division != "" {
-		body["division"] = opt.Division
-	}
+	body := map[string]any{"name": opt.Name, "semver": opt.Semver, "division": opt.Division, "wasm": wasm, "data": data}
 	if opt.Size != 0 {
 		body["size"] = opt.Size
 	}
@@ -103,11 +116,16 @@ type FileHash struct {
 
 // SubmitOptions is what SubmitBot submits.
 type SubmitOptions struct {
-	Name    string // the bot's name: lowercase letters, digits and '-'
+	Name string // the bot's name: lowercase letters, digits and '-'
+	// Semver is the version's number, MAJOR.MINOR.PATCH ("1.0.3"; each
+	// 0-999999, no leading zeros). A name's semver names one set of
+	// files: the league refuses it with other files. The same files
+	// submitted again keep the semver they were first given.
+	Semver  string
 	Wasm    string // the module's file
 	DataDir string // the data directory; "" for none
-	// Division is the division the version is submitted to, and keeps: "" (the
-	// league's default, league), or one of Divisions.
+	// Division is the division the version is submitted to, and keeps:
+	// one of Divisions (required).
 	Division string
 	// Size is the hands the version's session aims for: 0 (the league's
 	// default, 10000) or one of Sizes. A six-seat version plays a session
@@ -185,9 +203,12 @@ func (t *Table) SubmitBot(ctx context.Context, opt SubmitOptions) (BotVersion, e
 	if say == nil {
 		say = func(string) {}
 	}
-	if opt.Division != "" && !slices.Contains(Divisions, opt.Division) {
+	if !semverRe.MatchString(opt.Semver) {
 		// Before hashing what may be gigabytes: the league would refuse it.
-		return BotVersion{}, fmt.Errorf("sdk: division %q: beginner, practice or league", opt.Division)
+		return BotVersion{}, fmt.Errorf("sdk: version %q: MAJOR.MINOR.PATCH, e.g. 1.0.3 (each 0-999999, no leading zeros)", opt.Semver)
+	}
+	if !slices.Contains(Divisions, opt.Division) {
+		return BotVersion{}, fmt.Errorf("sdk: division %q: %s", opt.Division, strings.Join(Divisions, ", "))
 	}
 	if _, ok := Sizes[opt.Size]; opt.Size != 0 && !ok {
 		return BotVersion{}, fmt.Errorf("sdk: size %d: 10000 or 100000 hands", opt.Size)
@@ -310,6 +331,9 @@ func answer(ctx context.Context, api *Table, sub submission, say func(string)) (
 		return BotVersion{}, fmt.Errorf("sdk: submission %s is %s", sub.ID, sub.State)
 	}
 	say(fmt.Sprintf("accepted in %.1f s", time.Since(begun).Seconds()))
+	if sub.Note != "" {
+		say(sub.Note)
+	}
 	if sub.SessionID != "" {
 		// The id says which session was filed with the version, not how it
 		// stands now: its start can fail after this, and its price be refunded.
@@ -320,9 +344,18 @@ func answer(ctx context.Context, api *Table, sub submission, say func(string)) (
 
 // SessionOptions is what StartSession starts.
 type SessionOptions struct {
-	Bot     string // the bot's name
-	Version int    // its version; 0: its newest
-	Size    int    // the hands the session aims for: 0 (10000) or one of Sizes
+	Bot string // the bot's name
+	// Division is the version's division: one of Divisions (required).
+	// The same files submitted to two divisions are two versions with
+	// one semver; this says which plays.
+	Division string
+	// Version is its semver ("1.0.3"); "" with Number 0: its highest in
+	// Division.
+	Version string
+	// Number is the league's own number of a version submitted before
+	// versions had semvers (BotVersion.Version); 0: Version says.
+	Number int
+	Size   int // the hands the session aims for: 0 (10000) or one of Sizes
 }
 
 // SessionStart is a session the league queued.
@@ -347,8 +380,20 @@ func (t *Table) StartSession(ctx context.Context, opt SessionOptions) (SessionSt
 		return SessionStart{}, err
 	}
 	body := map[string]any{"bot": opt.Bot, "request": hex.EncodeToString(key)}
-	if opt.Version != 0 {
+	if !slices.Contains(Divisions, opt.Division) {
+		return SessionStart{}, fmt.Errorf("sdk: division %q: %s", opt.Division, strings.Join(Divisions, ", "))
+	}
+	body["division"] = opt.Division
+	switch {
+	case opt.Version != "" && opt.Number != 0:
+		return SessionStart{}, fmt.Errorf("sdk: a version's semver or its number, not both")
+	case opt.Version != "":
+		if !semverRe.MatchString(opt.Version) {
+			return SessionStart{}, fmt.Errorf("sdk: version %q: MAJOR.MINOR.PATCH, e.g. 1.0.3", opt.Version)
+		}
 		body["version"] = opt.Version
+	case opt.Number != 0:
+		body["version"] = opt.Number
 	}
 	if opt.Size != 0 {
 		body["size"] = opt.Size

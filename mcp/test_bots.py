@@ -18,7 +18,8 @@ import bot_check
 from bot_check import GoBotCheck, LocalCheck
 from bot_files import UPLOAD_PATH, Changed, LocalFiles, bot_key, native_key, upload_key
 from bot_web import bots_from_env
-from bots import BUSY_CHECKING, CHANGED, DAY, RING, Bots, Limits, Refused
+import bots as bots_module
+from bots import BUSY_CHECKING, CHANGED, DAY, RING, Bots, Limits, Refused, content_sha256
 from finalize import Finalizer
 from oauth.store import MemoryStore
 
@@ -50,8 +51,18 @@ def entry(data: bytes) -> dict:
     return {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
 
 
-def manifest(name="mybot", wasm=WASM, data=None) -> dict:
-    return {"name": name, "wasm": entry(wasm), "data": [{"path": p, **entry(b)} for p, b in (data or {}).items()]}
+_SEMVERS: dict[str, str] = {}  # files -> the semver manifest() gave them
+
+
+def manifest(name="mybot", wasm=WASM, data=None, semver=None) -> dict:
+    """A submission's body. Its semver, if none is given: 1.0.<n>, n one
+    more for each new set of files, so the same files give the same one,
+    other files another, and a later version a higher one, as a coach's
+    would (a start with no version plays the highest)."""
+    files = [{"path": p, **entry(b)} for p, b in (data or {}).items()]
+    if semver is None:
+        semver = _SEMVERS.setdefault(content_sha256(entry(wasm), files), f"1.0.{len(_SEMVERS) + 1}")
+    return {"name": name, "semver": semver, "wasm": entry(wasm), "data": files}
 
 
 def session_id(session: str) -> str:
@@ -197,8 +208,8 @@ async def test_a_submission_becomes_a_version_and_its_files_are_kept_by_sha256(e
         assert bots.files.size(bot_key(ALICE, blob)) is not None
     assert not os.path.exists(os.path.join(bots.files.root, "uploads"))  # nothing unchecked left behind
     listed = await bots.list(ALICE)
-    assert listed == {"bots": [bot], "open": None}
-    assert await bots.list(BOB) == {"bots": [], "open": None}
+    assert listed == {"bots": [bot], "open": None, "latest": {"mybot": bot["semver"]}}
+    assert await bots.list(BOB) == {"bots": [], "open": None, "latest": {}}
     assert (await bots.status(ALICE, sub["id"]))["state"] == "finalized"
     with pytest.raises(Refused) as e:
         await bots.status(BOB, sub["id"])  # someone else's submission is no submission
@@ -247,7 +258,7 @@ async def test_finalize_refuses_a_file_whose_bytes_are_not_the_ones_declared(env
         "data file 'd.bin': its sha256 is not the one declared (the file changed, or the upload was damaged)"]
     assert (await bots.status(ALICE, sub["id"]))["state"] == "rejected"
     assert bots.files.size(bot_key(ALICE, entry(WASM)["sha256"])) is None  # nothing of it kept
-    assert (await bots.list(ALICE)) == {"bots": [], "open": None}
+    assert (await bots.list(ALICE)) == {"bots": [], "open": None, "latest": {}}
     with pytest.raises(Refused) as e:
         await bots.finalize(ALICE, sub["id"])
     assert e.value.status == 409 and "rejected" in e.value.problems[0]
@@ -658,3 +669,142 @@ async def test_a_file_rewritten_around_the_check_is_neither_checked_nor_kept(tmp
     assert files.size(native_key(ALICE, sha)) is None and files.size(bot_key(ALICE, hashlib.sha256(data).hexdigest())) is None
     if files.size(bot_key(ALICE, sha)) is not None:  # promoted before the data was found changed: the bytes read back
         assert (when, which) == ("after the check", "data") and b"".join(files.read(bot_key(ALICE, sha))) == WASM
+
+
+WASM2 = WASM + b"\0\x04name"  # another valid module (a custom section)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("semver", [None, "", "1.0", "1.0.0.0", "01.0.0", "1.0.0-rc1", "v1.0.0", "1000000.0.0", " 1.0.0", 100])
+async def test_a_submission_without_a_semver_is_refused(env, semver):
+    bots, _ = env
+    body = {k: v for k, v in manifest().items() if k != "semver"} | ({} if semver is None else {"semver": semver})
+    with pytest.raises(Refused) as e:
+        await bots.create(ALICE, body)
+    assert e.value.status == 400 and e.value.problems == [bots_module.SEMVER_HELP]
+    assert (await bots.list(ALICE))["open"] is None
+
+
+@pytest.mark.asyncio
+async def test_a_names_semver_names_one_set_of_files(env):
+    """Other files under a semver the name has: refused (409), before any
+    upload; another name, or another semver, is free."""
+    bots, _ = env
+    first = (await submit(bots, ALICE, semver="1.2.3"))["bot"]
+    assert (first["semver"], first["version"]) == ("1.2.3", 1)
+    for data in (None, {"d.bin": b"more"}):  # another module; the same module with other data
+        with pytest.raises(Refused) as e:
+            await bots.create(ALICE, manifest(wasm=WASM2 if data is None else WASM, data=data, semver="1.2.3"))
+        assert e.value.status == 409 and e.value.problems == [
+            "mybot 1.2.3 is already a version of yours with other files: give this one a new number "
+            "(your versions: GET /table/api/bots)"]
+    assert (await bots.list(ALICE))["open"] is None
+    assert (await submit(bots, ALICE, wasm=WASM2, name="other", semver="1.2.3"))["bot"]["semver"] == "1.2.3"
+    assert (await submit(bots, ALICE, wasm=WASM2, semver="1.2.4"))["bot"]["semver"] == "1.2.4"
+    assert (await submit(bots, BOB, wasm=WASM2, semver="1.2.3"))["bot"]["semver"] == "1.2.3"  # another account's names are its own
+
+
+@pytest.mark.asyncio
+async def test_a_semver_filed_while_another_was_checked_rejects_the_other(env):
+    """Two submissions under one semver with other files, the second made
+    before the first is filed: the first files; the second's check
+    rejects it, its semver taken meanwhile."""
+    bots, _ = env
+    a = await bots.create(ALICE, manifest(semver="2.0.0"))
+    upload_all(bots, a, by_sha(WASM))
+    assert (await bots.finalize(ALICE, a["id"]))["state"] == "checking"
+    b = await bots.create(ALICE, manifest(wasm=WASM2, semver="2.0.0"))  # none filed yet: not refused here
+    upload_all(bots, b, by_sha(WASM2))
+    await Finalizer(bots).drain()
+    assert (await bots.status(ALICE, a["id"]))["bot"]["semver"] == "2.0.0"
+    with pytest.raises(Refused) as e:
+        await checked(bots, ALICE, b["id"])
+    assert e.value.status == 422 and "mybot 2.0.0 is already a version of yours with other files" in e.value.problems[0]
+    assert [(v["version"], v["semver"]) for v in (await bots.list(ALICE))["bots"]] == [(1, "2.0.0")]
+
+
+@pytest.mark.asyncio
+async def test_the_same_files_again_keep_their_first_semver_and_the_list_says_each_names_latest(env):
+    bots, _ = env
+    data = {"d.bin": b"data"}
+    await submit(bots, ALICE, data=data, semver="1.0.0")
+    await submit(bots, ALICE, wasm=WASM2, data=data, semver="1.10.0")
+    await submit(bots, ALICE, wasm=WASM + b"\0\x05other", data=data, semver="1.9.9")
+    again = await submit(bots, ALICE, data=data, semver="1.2.0", division="beginner")  # the files of 1.0.0, numbered otherwise
+    assert (again["semver"], again["bot"]["semver"], again["bot"]["version"]) == ("1.2.0", "1.0.0", 4)
+    assert again["note"] == ("its files are those of mybot 1.0.0, so it is filed as 1.0.0, not 1.2.0: "
+                             "a version's files keep their first number")
+    same = await submit(bots, ALICE, data=data, semver="1.0.0")  # as first numbered: no note
+    assert same["bot"]["semver"] == "1.0.0" and "note" not in same
+    # A version filed before semvers: listed with none, none guessed, and not a name's latest.
+    old = {k: v for k, v in again["bot"].items() if k not in ("semver", "content_sha256")} | {"name": "older", "version": 1}
+    await bots.store.update("account-bots", ALICE, lambda i: {**i, "versions": [*i["versions"], old]})
+    listed = await bots.list(ALICE)
+    assert [(v["name"], v["version"], v.get("semver")) for v in listed["bots"]] == [
+        ("mybot", 1, "1.0.0"), ("mybot", 2, "1.10.0"), ("mybot", 3, "1.9.9"), ("mybot", 4, "1.0.0"), ("mybot", 5, "1.0.0"),
+        ("older", 1, None)]
+    assert listed["latest"] == {"mybot": "1.10.0"}  # by number, not by when or as text: 1.10.0 is past 1.9.9
+    # A version named by its semver, in its division: its files in two divisions are two versions with one semver.
+    assert (await bots.version(ALICE, "mybot", "1.0.0", "league"))["version"] == 5
+    assert (await bots.version(ALICE, "mybot", "1.0.0", "beginner"))["version"] == 4
+    assert (await bots.version(ALICE, "mybot", None, "beginner"))["version"] == 4  # its newest there
+    with pytest.raises(Refused) as e:
+        await bots.version(ALICE, "mybot", "1.0.0")
+    assert e.value.status == 409 and e.value.problems == ["mybot 1.0.0 is a version in beginner and league: say which division"]
+    assert (await bots.version(ALICE, "mybot", "1.10.0"))["version"] == 2  # one division: none need be said
+    assert await bots.version(ALICE, "mybot", "1.10.0", "beginner") is None
+    assert (await bots.version(ALICE, "mybot", 2))["semver"] == "1.10.0"
+    assert await bots.version(ALICE, "mybot", "9.9.9") is None
+    assert (await bots.version(ALICE, "older", 1))["name"] == "older"
+
+
+@pytest.mark.asyncio
+async def test_a_submission_from_before_semvers_files_without_one(env):
+    """One made before submissions gave semvers, checked after: filed with
+    no semver (none guessed), and not counted as any name's latest."""
+    bots, _ = env
+    sub = await bots.create(ALICE, manifest())
+    upload_all(bots, sub, by_sha(WASM))
+    await bots.store.update("bot-submissions", sub["id"], lambda s: {k: v for k, v in s.items() if k != "semver"})
+    bot = (await checked(bots, ALICE, sub["id"]))["bot"]
+    assert "semver" not in bot and "content_sha256" not in bot and bot["version"] == 1
+    assert (await bots.list(ALICE))["latest"] == {}
+
+
+@pytest.mark.asyncio
+async def test_files_with_a_first_semver_asking_one_filed_meanwhile_with_other_files_are_rejected(env):
+    """Files A filed as 1.0.0; files B checking as 2.0.0; files A asked
+    again as 2.0.0 before B files (nothing at 2.0.0 yet: not refused at
+    create). B files 2.0.0; A's second submission is then rejected, as it
+    would have been refused had B been filed first, not filed under A's
+    first semver."""
+    bots, _ = env
+    await submit(bots, ALICE, semver="1.0.0")
+    b = await bots.create(ALICE, manifest(wasm=WASM2, semver="2.0.0"))
+    upload_all(bots, b, by_sha(WASM2))
+    assert (await bots.finalize(ALICE, b["id"]))["state"] == "checking"
+    a = await bots.create(ALICE, manifest(semver="2.0.0"))
+    await Finalizer(bots).drain()
+    assert (await bots.status(ALICE, b["id"]))["bot"]["semver"] == "2.0.0"
+    with pytest.raises(Refused) as e:
+        await checked(bots, ALICE, a["id"])
+    assert e.value.status == 422 and "mybot 2.0.0 is already a version of yours with other files" in e.value.problems[0]
+    assert [(v["version"], v["semver"]) for v in (await bots.list(ALICE))["bots"]] == [(1, "1.0.0"), (2, "2.0.0")]
+
+
+@pytest.mark.asyncio
+async def test_a_start_with_no_version_plays_the_highest_semver(env):
+    """Latest means the highest number: 2.0.0 then 1.0.5 filed, no
+    version asked plays 2.0.0, in the division asked; a name with no
+    semvers plays its newest filed."""
+    bots, _ = env
+    await submit(bots, ALICE, semver="2.0.0", division="league")
+    await submit(bots, ALICE, wasm=WASM2, semver="1.0.5", division="league")
+    await submit(bots, ALICE, wasm=WASM + b"\0\x05other", semver="3.0.0", division="beginner")
+    assert (await bots.version(ALICE, "mybot"))["semver"] == "3.0.0"
+    assert (await bots.version(ALICE, "mybot", None, "league"))["semver"] == "2.0.0"
+    assert (await bots.version(ALICE, "mybot", None, "beginner"))["semver"] == "3.0.0"
+    old = {k: v for k, v in (await bots.version(ALICE, "mybot", 1)).items() if k not in ("semver", "content_sha256", "files")}
+    await bots.store.update("account-bots", ALICE, lambda i: {**i, "versions": [
+        *i["versions"], {**old, "name": "older", "version": 1}, {**old, "name": "older", "version": 2}]})
+    assert (await bots.version(ALICE, "older"))["version"] == 2

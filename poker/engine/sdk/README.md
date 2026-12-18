@@ -303,15 +303,18 @@ limited). `submit` waits while the league checks it
 says where a submission stands. The program token is the one in
 "The token" above (`OBGL_TOKEN` or `obgl-token.txt`).
 
-    go run ./sdk/cmd/bot submit -name mybot -wasm mybot.wasm -division beginner
-    go run ./sdk/cmd/bot submit -name mybot -wasm mybot.wasm -data ./data -division beginner
+    go run ./sdk/cmd/bot submit -name mybot -version 1.0.0 -wasm mybot.wasm -division beginner
+    go run ./sdk/cmd/bot submit -name mybot -version 1.0.1 -wasm mybot.wasm -data ./data -division beginner
     go run ./sdk/cmd/bot list
     go run ./sdk/cmd/bot status SUBMISSION
 
 It builds nothing: it uploads what you give it, one plain line a step,
 sizes first. A file the league already has for your account (the same
 data as your last version) is not sent again, and a stopped upload resumes:
-run the same submit again. In code: `Table.SubmitBot`, `Table.Bots` and
+run the same submit again. `-version` is the version's number,
+MAJOR.MINOR.PATCH, which the league shows it by: a bot's number names one
+set of files, so a number it has is refused with other files, and the
+same files submitted again keep the number they were first given. In code: `Table.SubmitBot`, `Table.Bots` and
 `Table.Submission`.
 
 Every submission of a six-seat bot plays a session, and is paid for as
@@ -319,20 +322,21 @@ the league accepts it: `-size 10000` (the default, 100 credits) or
 `-size 100000` (900 credits), the hands the session aims for. With too
 few credits the league refuses it before it checks anything, and keeps
 nothing; `submit` prints the session's report page. To play a version the
-league already has in another session, run submit without `-wasm`: its
-newest version, or `-version N`, nothing uploaded, paid for the same way
-(in code: `Table.StartSession`).
+league already has in another session, run submit without `-wasm`, with
+its `-division`: its highest-numbered version there, or `-version 1.0.0` (one
+submitted before versions had numbers: the N of its vN in `list`), nothing
+uploaded, paid for the same way (in code: `Table.StartSession`).
 
-    go run ./sdk/cmd/bot submit -name mybot -size 100000
+    go run ./sdk/cmd/bot submit -name mybot -division beginner -size 100000
 
-A version is submitted to a division, `-division`, and keeps it (`list` and
-Your bots say which):
+A version is submitted to a division, `-division` (always given), and
+keeps it (`list` and Your bots say which):
 
 - `beginner`: it plays the five beginner fish.
 - `practice` (a Practice Bot): it plays bots other coaches have entered in
   League, with beginner fish in the seats until enough other coaches have
   League bots. It never defends.
-- `league` (a League Bot, the default): the same as practice, and for 7
+- `league` (a League Bot): the same as practice, and for 7
   days after the league accepts it, it also defends in other coaches'
   sessions. One bot per coach at any session table. A League entry can't
   be withdrawn.

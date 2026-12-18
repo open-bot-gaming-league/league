@@ -52,6 +52,6 @@ try it against the beginner fish, from poker/arena:
 
 and submit it, from poker/engine:
 
-    go run ./sdk/cmd/bot submit -name mybot -wasm mybot.wasm -division beginner
+    go run ./sdk/cmd/bot submit -name mybot -version 1.0.0 -wasm mybot.wasm -division beginner
 `)
 }

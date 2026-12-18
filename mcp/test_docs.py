@@ -650,7 +650,7 @@ def test_sdk_teaches_the_one_command_and_starts_from_bass():
     agent page says the same and links back."""
     with open(FILES["/docs/SDK.md"], encoding="utf-8") as f:
         sdk = f.read()
-    for phrase in ("go run ./sdk/cmd/bot submit -name mybot -wasm mybot.wasm -division beginner", "-size 100000",
+    for phrase in ("go run ./sdk/cmd/bot submit -name mybot -version 1.0.0 -wasm mybot.wasm -division beginner", "-size 100000",
                    "sdk/rules/example", "-tags obgl_ring", "cmd/try", "Claude Code", "haven't tested", "CODING-AGENT.md"):
         assert phrase in sdk, phrase
     with open(FILES["/docs/CODING-AGENT.md"], encoding="utf-8") as f:

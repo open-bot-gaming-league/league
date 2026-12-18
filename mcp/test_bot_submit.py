@@ -166,11 +166,11 @@ async def test_the_api_takes_a_bot_and_refuses_what_it_should(league, wasm, six)
         assert (await http.get("/table/api/bots")).status_code == 401
         # Over a cap: refused before any upload, every problem named.
         r = await http.post("/table/api/bots/submissions", headers=auth,
-                            json={"name": "mybot", "wasm": {"size": 64 << 20, "sha256": "0" * 64}, "data": []})
+                            json={"semver": "1.0.0", "name": "mybot", "wasm": {"size": 64 << 20, "sha256": "0" * 64}, "data": []})
         assert r.status_code == 400 and r.json()["problems"] == ["wasm: 67,108,864 bytes is over the 33,554,432-byte cap"]
         # Bytes that are not the ones declared.
         r = await http.post("/table/api/bots/submissions", headers=auth,
-                            json={"name": "mybot", "wasm": _entry(wasm), "data": [{"path": "d.bin", **_entry(b"declared")}]})
+                            json={"semver": "1.0.0", "name": "mybot", "wasm": _entry(wasm), "data": [{"path": "d.bin", **_entry(b"declared")}]})
         assert r.status_code == 200, r.text
         sub = r.json()
         for u in sub["uploads"]:
@@ -181,19 +181,19 @@ async def test_the_api_takes_a_bot_and_refuses_what_it_should(league, wasm, six)
         # Not a module botcheck can compile, and a module that is not a bot.
         for refused, reason in [(EMPTY + b"\x01\xff", "wasm: not a valid WebAssembly module"),
                                 (EMPTY, "wasm: the module does not export _initialize")]:
-            r = await http.post("/table/api/bots/submissions", headers=auth, json={"name": "mybot", "wasm": _entry(refused)})
+            r = await http.post("/table/api/bots/submissions", headers=auth, json={"semver": "1.0.0", "name": "mybot", "wasm": _entry(refused)})
             sub = r.json()
             await _upload(http, sub["uploads"][0]["session"], refused)
             done = await _checked(http, auth, sub["id"])
             assert done["state"] == "rejected" and done["problems"][0].startswith(reason), done
         # A heads-up build (the example's default): refused, with how to build it for six seats.
-        r = await http.post("/table/api/bots/submissions", headers=auth, json={"name": "mybot", "wasm": _entry(heads_up)})
+        r = await http.post("/table/api/bots/submissions", headers=auth, json={"semver": "1.0.0", "name": "mybot", "wasm": _entry(heads_up)})
         sub = r.json()
         await _upload(http, sub["uploads"][0]["session"], heads_up)
         done = await _checked(http, auth, sub["id"])
         assert done["state"] == "rejected" and done["problems"] == [NOT_SIX_SEAT] and "obgl_ring" in NOT_SIX_SEAT, done
         # A good one.
-        r = await http.post("/table/api/bots/submissions", headers=auth, json={"name": "mybot", "wasm": _entry(wasm)})
+        r = await http.post("/table/api/bots/submissions", headers=auth, json={"semver": "1.0.0", "name": "mybot", "wasm": _entry(wasm)})
         sub = r.json()
         await _upload(http, sub["uploads"][0]["session"], wasm)
         assert (await http.get(f"/table/api/bots/submissions/{sub['id']}", headers=auth)).json()["uploads"][0]["done"]
@@ -203,10 +203,10 @@ async def test_the_api_takes_a_bot_and_refuses_what_it_should(league, wasm, six)
         assert [(b["name"], b["version"]) for b in listed["bots"]] == [("mybot", 1)] and listed["open"] is None
         # Another account sees none of it.
         other = {"Authorization": f"Bearer {await _token(league, USER_B)}"}
-        assert (await http.get("/table/api/bots", headers=other)).json() == {"bots": [], "open": None}
+        assert (await http.get("/table/api/bots", headers=other)).json() == {"bots": [], "open": None, "latest": {}}
         assert (await http.get(f"/table/api/bots/submissions/{sub['id']}", headers=other)).status_code == 404
         # A session's address is the permission for its one file: another address is no session.
-        r = await http.post("/table/api/bots/submissions", headers=other, json={"name": "b", "wasm": _entry(wasm)})
+        r = await http.post("/table/api/bots/submissions", headers=other, json={"semver": "1.0.0", "name": "b", "wasm": _entry(wasm)})
         session = r.json()["uploads"][0]["session"]
         assert session.startswith(f"{league.base}/bots/upload/")
         wrong = session[:-1] + ("0" if session[-1] != "0" else "1")
@@ -229,21 +229,32 @@ async def test_the_sdk_submits_and_lists(league, tools, six, tmp_path):
 
     done = await anyio.to_thread.run_sync(lambda: bot("list"))
     assert done.returncode == 0 and done.stdout.startswith("no bots submitted yet"), done.stdout + done.stderr
-    done = await anyio.to_thread.run_sync(lambda: bot("submit", "-name", "mybot", "-wasm", "bot.wasm", "-data", "data"))
+    done = await anyio.to_thread.run_sync(lambda: bot("submit", "-name", "mybot", "-version", "1.0.0", "-wasm", "bot.wasm", "-data", "data", "-division", "league"))
     assert done.returncode == 0, done.stdout + done.stderr
     lines = done.stdout.splitlines()
     assert re.fullmatch(r"bot mybot: wasm bot\.wasm [\d.]+ MB; data 2 files 3\.1 MB", lines[0]), lines
     assert any(re.search(r"3 files to upload, [\d.]+ MB$", line) for line in lines), lines
-    assert lines[-1].startswith("submitted: mybot v1  ") and lines[-1].endswith("data 2 files 3.1 MB  League Bot"), lines  # no -division: the league's default
+    assert lines[-1].startswith("submitted: mybot 1.0.0  ") and lines[-1].endswith("data 2 files 3.1 MB  League Bot"), lines
     assert "checking: the league reads every file back and checks the module" in lines and \
         any(line.startswith("accepted in ") for line in lines), lines
     sid = next(re.match(r"submission ([0-9a-f]{32}):", line) for line in lines if line.startswith("submission ")).group(1)
     done = await anyio.to_thread.run_sync(lambda: bot("status", sid))
-    assert done.returncode == 0 and done.stdout.startswith(f"submission {sid}: accepted: mybot v1  "), done.stdout + done.stderr
+    assert done.returncode == 0 and done.stdout.startswith(f"submission {sid}: accepted: mybot 1.0.0  "), done.stdout + done.stderr
     done = await anyio.to_thread.run_sync(lambda: bot("list"))
     assert done.returncode == 0 and done.stdout.splitlines() == [lines[-1].removeprefix("submitted: ")], done.stdout
-    done = await anyio.to_thread.run_sync(lambda: bot("submit", "-name", "mybot", "-wasm", "bot.wasm", "-data", "data"))
-    assert done.returncode == 0 and done.stdout.splitlines()[-1].startswith("submitted: mybot v2  "), done.stdout + done.stderr  # no limit but credits
+    # The same files again, numbered otherwise: a second version (no limit but credits), with the number they first had.
+    done = await anyio.to_thread.run_sync(lambda: bot("submit", "-name", "mybot", "-version", "1.0.1", "-wasm", "bot.wasm", "-data", "data", "-division", "league"))
+    lines = done.stdout.splitlines()
+    assert done.returncode == 0 and lines[-1].startswith("submitted: mybot 1.0.0  "), done.stdout + done.stderr
+    assert "its files are those of mybot 1.0.0, so it is filed as 1.0.0, not 1.0.1: a version's files keep their first number" \
+        in lines, lines
+    async with httpx2.AsyncClient(base_url=league.base, timeout=60) as http:
+        listed = (await http.get("/table/api/bots", headers={"Authorization": f"Bearer {token}"})).json()
+    assert [(b["version"], b["semver"]) for b in listed["bots"]] == [(1, "1.0.0"), (2, "1.0.0")] and listed["latest"] == {"mybot": "1.0.0"}
+    # Other files under a number the name has: refused, before anything is uploaded.
+    (work / "bot.wasm").write_bytes((work / "bot.wasm").read_bytes() + b"\0")
+    done = await anyio.to_thread.run_sync(lambda: bot("submit", "-name", "mybot", "-version", "1.0.0", "-wasm", "bot.wasm", "-data", "data", "-division", "league"))
+    assert done.returncode == 1 and "mybot 1.0.0 is already a version of yours with other files" in done.stderr, done.stderr
     del env["OBGL_TOKEN"]
     done = await anyio.to_thread.run_sync(lambda: bot("list"))
     assert done.returncode == 1 and "no program token" in done.stderr, done.stderr
@@ -280,17 +291,21 @@ async def test_the_sdk_submit_plays_a_session_and_plays_a_stored_version_again(b
         def bot(*args):
             return subprocess.run([tools["bot"], *args], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=120)
 
-        done = await anyio.to_thread.run_sync(lambda: bot("submit", "-name", "ringbot", "-wasm", "ring.wasm", "-division", "beginner"))
+        done = await anyio.to_thread.run_sync(lambda: bot("submit", "-name", "ringbot", "-version", "0.1.0", "-wasm", "ring.wasm", "-division", "beginner"))
         assert done.returncode == 0, done.stdout + done.stderr
         page = re.escape(f"{league.base}/table/sessions/") + r"s-[0-9a-f]{16}"
         assert re.search(r"^session s-[0-9a-f]{16}, filed with this version; its report says how it went and what it cost: " + page + "$", done.stdout, re.M), done.stdout
-        done = await anyio.to_thread.run_sync(lambda: bot("submit", "-name", "ringbot"))
-        assert done.returncode == 0 and re.fullmatch(r"session s-[0-9a-f]{16}: queued, and paid for; its report: " + page + "\n",
-                                                      done.stdout), done.stdout + done.stderr
-        for args, why in ((("-division", "league"), "-data and -division go with -wasm"),
-                          (("-version", "1", "-wasm", "ring.wasm"), "-version goes without -wasm"),
-                          (("-size", "5000"), "size 5000: 10000 or 100000 hands")):
+        for again in ((), ("-version", "0.1.0"), ("-version", "1")):  # its newest; by its semver; by the league's number
+            done = await anyio.to_thread.run_sync(lambda: bot("submit", "-name", "ringbot", "-division", "beginner", *again))
+            assert done.returncode == 0 and re.fullmatch(r"session s-[0-9a-f]{16}: queued, and paid for; its report: " + page + "\n",
+                                                          done.stdout), (again, done.stdout + done.stderr)
+        for args, why in ((("-division", "league"), "you have no bot 'ringbot' in league"),
+                          (("-division", "beginner", "-data", "data"), "-data goes with -wasm"),
+                          ((), 'division "": beginner, practice, league'),
+                          (("-division", "beginner", "-wasm", "ring.wasm"), "-version MAJOR.MINOR.PATCH goes with -wasm"),
+                          (("-division", "beginner", "-version", "0.2.0"), "you have no bot 'ringbot' at version 0.2.0 in beginner"),
+                          (("-division", "beginner", "-size", "5000"), "size 5000: 10000 or 100000 hands")):
             done = await anyio.to_thread.run_sync(lambda: bot("submit", "-name", "ringbot", *args))
             assert done.returncode == 1 and why in done.stderr, (args, done.stderr)
-        assert len(ran.requests) == 2
-        assert (await league.store.get("credits", f"github:{USER_A['id']}"))["balance"] == 800
+        assert len(ran.requests) == 4
+        assert (await league.store.get("credits", f"github:{USER_A['id']}"))["balance"] == 600

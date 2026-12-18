@@ -23,7 +23,8 @@ An account's sessions are those whose plan names it as owner.
                                             C an opaque cursor a page gave; a session started meanwhile
                                             moves no row between pages. The first page (no after) also has
                                             recent, the league header's numbers (recent())
-    POST /table/sessions/api/new            {bot, version?, request?, size?} -> {session, state, tables, url}: start a
+    POST /table/sessions/api/new            {bot, version? (its semver, or a number: one filed before semvers),
+                                            division?, request?, size?} -> {session, state, tables, url}: start a
                                             session for one of the account's bots (session_start.py),
                                             where sessions are queued here; 400 for one refused,
                                             403 from another origin, 415 for a body that is not JSON
@@ -320,7 +321,8 @@ class SessionWeb:
         A start that failed keeps its key: try again with a new one."""
         body = await self.web.json_body(request)  # same origin, JSON, an object: as every browser POST
         try:
-            started = await self.starter.start(account, body.get("bot"), body.get("version"), body.get("request"), body.get("size"))
+            started = await self.starter.start(account, body.get("bot"), body.get("version"), body.get("request"), body.get("size"),
+                                               body.get("division"))
         except QueueError as e:
             raise ApiError(getattr(e, "status", 400), str(e)) from None
         return {**started, "url": f"{SESSIONS_PATH}/{started['session']}"}

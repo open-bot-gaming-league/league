@@ -37,7 +37,7 @@ async def _key(site, user=USER_A) -> str:
 
 async def _submit(http, auth, data: bytes, name="mybot") -> dict:
     """Start, upload and finalize a submission: what the check made of it."""
-    r = await http.post(SUBS, headers=auth, json={"name": name, "wasm": _entry(data)})
+    r = await http.post(SUBS, headers=auth, json={"semver": "1.0.0", "name": name, "wasm": _entry(data)})
     assert r.status_code == 200, r.text
     sub = r.json()
     for u in sub["uploads"]:
@@ -66,12 +66,12 @@ async def test_a_submit_key_files_one_version_and_does_nothing_else(league, six)
         assert r.status_code == 303 and "/table/signin" in r.headers["location"], r.status_code
         # A submission the account's program made is not the key's to read or finalize.
         program = {"Authorization": f"Bearer {await _token(league)}"}
-        theirs = (await http.post(SUBS, headers=program, json={"name": "other", "wasm": _entry(six)})).json()
+        theirs = (await http.post(SUBS, headers=program, json={"semver": "1.0.0", "name": "other", "wasm": _entry(six)})).json()
         for method, path in [("GET", f"{SUBS}/{theirs['id']}"), ("POST", f"{SUBS}/{theirs['id']}/finalize")]:
             r = await http.request(method, path, headers=auth)
             assert r.status_code == 404, (path, r.text)
         # Nor is it the key's by declaring the same files: the key starts its own (the account's open one gives way).
-        mine = await http.post(SUBS, headers=auth, json={"name": "other", "wasm": _entry(six)})
+        mine = await http.post(SUBS, headers=auth, json={"semver": "1.0.0", "name": "other", "wasm": _entry(six)})
         assert mine.status_code == 200 and mine.json()["id"] != theirs["id"], mine.text
         # A module the check rejects does not spend it: the agent fixes the bot and submits again.
         done = await _submit(http, auth, EMPTY)
@@ -82,7 +82,7 @@ async def test_a_submit_key_files_one_version_and_does_nothing_else(league, six)
         record = await league.store.get("submit-keys", submit_keys.key_of(key))
         assert record["version"] == 1 and record["spent_at"] >= record["created_at"], record
         # Spent: it submits no more, but still reads what it submitted.
-        r = await http.post(SUBS, headers=auth, json={"name": "mybot", "wasm": _entry(six)})
+        r = await http.post(SUBS, headers=auth, json={"semver": "1.0.0", "name": "mybot", "wasm": _entry(six)})
         assert r.status_code == 403 and r.json()["problems"] == ["that submit key was used: it filed version 1"], r.text
         r = await http.get(f"{SUBS}/{done['id']}", headers=auth)
         assert r.status_code == 200 and r.json()["state"] == "finalized", r.text
@@ -103,7 +103,7 @@ async def test_a_submit_key_past_its_hour_submits_no_more_and_reads_until_its_en
     at = submit_keys.key_of(key)
     auth = {"Authorization": f"Bearer {key}"}
     async with httpx2.AsyncClient(base_url=league.base, timeout=60) as http:
-        r = await http.post(SUBS, headers=auth, json={"name": "mybot", "wasm": _entry(six)})
+        r = await http.post(SUBS, headers=auth, json={"semver": "1.0.0", "name": "mybot", "wasm": _entry(six)})
         sub = r.json()
         for u in sub["uploads"]:
             await _upload(http, u["session"], six)
@@ -112,7 +112,7 @@ async def test_a_submit_key_past_its_hour_submits_no_more_and_reads_until_its_en
         await league.store.put("submit-keys", at, {**record, "use_until": int(time.time()) - 1})
         r = await http.post(f"{SUBS}/{sub['id']}/finalize", headers=auth)
         assert r.status_code == 403 and r.json()["problems"] == ["that submit key has expired"], r.text
-        r = await http.post(SUBS, headers=auth, json={"name": "mybot", "wasm": _entry(six)})
+        r = await http.post(SUBS, headers=auth, json={"semver": "1.0.0", "name": "mybot", "wasm": _entry(six)})
         assert r.status_code == 403 and r.json()["problems"] == ["that submit key has expired"], r.text
         r = await http.get(f"{SUBS}/{sub['id']}", headers=auth)
         assert r.status_code == 200 and r.json()["state"] == "open", r.text
@@ -131,7 +131,7 @@ async def test_a_submit_key_files_at_most_one_version(league, six):
     at = submit_keys.key_of(key)
     auth = {"Authorization": f"Bearer {key}"}
     async with httpx2.AsyncClient(base_url=league.base, timeout=60) as http:
-        sub = (await http.post(SUBS, headers=auth, json={"name": "mybot", "wasm": _entry(six)})).json()
+        sub = (await http.post(SUBS, headers=auth, json={"semver": "1.0.0", "name": "mybot", "wasm": _entry(six)})).json()
         for u in sub["uploads"]:
             await _upload(http, u["session"], six)
         record = await league.store.get("submit-keys", at)
@@ -182,9 +182,9 @@ async def test_the_sdk_submits_with_a_submit_key(league, tools, six, tmp_path):
     def bot(*args):
         return subprocess.run([tools["bot"], *args], cwd=work, env=env, capture_output=True, text=True, timeout=120)
 
-    done = await anyio.to_thread.run_sync(lambda: bot("submit", "-name", "mybot", "-wasm", "bot.wasm"))
-    assert done.returncode == 0 and done.stdout.splitlines()[-1].startswith("submitted: mybot v1  "), done.stdout + done.stderr
-    done = await anyio.to_thread.run_sync(lambda: bot("submit", "-name", "mybot", "-wasm", "bot.wasm"))
+    done = await anyio.to_thread.run_sync(lambda: bot("submit", "-name", "mybot", "-version", "1.0.0", "-wasm", "bot.wasm", "-division", "beginner"))
+    assert done.returncode == 0 and done.stdout.splitlines()[-1].startswith("submitted: mybot 1.0.0  "), done.stdout + done.stderr
+    done = await anyio.to_thread.run_sync(lambda: bot("submit", "-name", "mybot", "-version", "1.0.0", "-wasm", "bot.wasm", "-division", "beginner"))
     assert done.returncode == 1 and "403 that submit key was used: it filed version 1" in done.stderr \
         and "program token" not in done.stderr, done.stderr
     done = await anyio.to_thread.run_sync(lambda: bot("list"))

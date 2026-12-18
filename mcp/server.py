@@ -520,8 +520,8 @@ def _register_docs_routes(server: MCPServer, oauth: OAuthConfig | None) -> None:
 def _register_session_tools(server: MCPServer, starter: SessionStarter, account: Callable[[], str | None], pages: str) -> None:
     @server.tool()
     # Strict: a size is a JSON integer, never "10000" or 10000.0 made one (the queue checks which).
-    async def start_session(bot: str, version: int | None = None, request: str | None = None,
-                            size: Annotated[int, Strict()] = 10000) -> dict:
+    async def start_session(bot: str, version: str | int | None = None, request: str | None = None,
+                            size: Annotated[int, Strict()] = 10000, division: str | None = None) -> dict:
         """Start another session for one of your user's submitted bots (a
         submission of a six-seat bot already plays one, paid for when the
         league accepts it: this plays a version the league has again, as
@@ -531,8 +531,11 @@ def _register_session_tools(server: MCPServer, starter: SessionStarter, account:
         division: a Beginner version plays five house fish; a Practice or
         League one plays other coaches' League versions, with fish filling
         the seats they leave. bot is the
-        bot's name as submitted; version, its version number (default: the
-        newest). The bot must be built for six seats (a Go bot: with -tags
+        bot's name as submitted; version, its semver as submitted ("1.0.3";
+        default: its highest semver; a version submitted before semvers: the
+        number the league gave it); division, the version's division
+        (needed when the same files were submitted to two divisions, so
+        one semver names a version in each). The bot must be built for six seats (a Go bot: with -tags
         obgl_ring); a heads-up bot is refused, with why. request: a key
         you make once for this start (16-100 letters, digits, _ or -; a
         UUID will do) and send again on any retry: the same key answers
@@ -543,7 +546,7 @@ def _register_session_tools(server: MCPServer, starter: SessionStarter, account:
         session aims for, 10000 (100 credits) or 100000 (900 credits; more
         tables at once, so it takes about as long)."""
         try:
-            started = await starter.start(account(), bot, version, request, size)
+            started = await starter.start(account(), bot, version, request, size, division)
         except QueueError as e:
             return {"error": str(e)}
         return {**started, "url": pages + started["session"]}
