@@ -392,8 +392,8 @@ def main():
                 page.wait_for_function("() => !document.getElementById('versions-list').hidden", timeout=5000)
                 rows = page.evaluate("() => [...document.querySelectorAll('#versions-list tbody tr')].map(r => [...r.children].map(c => c.textContent))")
                 assert [(r[0], r[1], r[3], r[4]) for r in rows] == [("alpha", "v1", "Nowhere (heads-up)", "Beginner"),
-                                                                   ("alpha", "v2", "Six-seat tables", "League Bot"),
-                                                                   ("beta", "v1", "\u2014", "Practice Bot")], rows
+                                                                   ("alpha", "v2", "Six-seat tables", "League"),
+                                                                   ("beta", "v1", "\u2014", "Practice")], rows
                 assert page.locator("#versions-open").is_visible() and page.locator("#versions-none").is_hidden()
                 # The Division column's help bubble: what each division is, opened by its (?), inside the window, at a
                 # desk's width and a phone's (where the page does not scroll sideways); Escape and a press outside close it.
@@ -404,7 +404,7 @@ def main():
                     q.click()
                     assert text.is_visible() and q.get_attribute("aria-expanded") == "true"
                     said = " ".join(text.inner_text().split())
-                    for want in ("Beginner:", "League Bot:", "Practice Bot:", "before it closed", "One bot per coach at any session table", "for 7 days",
+                    for want in ("Beginner:", "League:", "Practice:", "before it closed", "One bot per coach at any session table", "for 7 days",
                                  "until enough other coaches have League bots", "can't be withdrawn"):
                         assert want in said, (width, want, said)
                     box = text.bounding_box()

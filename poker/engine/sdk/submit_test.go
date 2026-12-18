@@ -417,7 +417,7 @@ func TestSubmitBotAsksForItsTrack(t *testing.T) {
 
 func TestABotVersionSaysItsTrack(t *testing.T) {
 	v := BotVersion{Name: "mybot", Version: 2, CreatedAt: 1800000000, Wasm: FileHash{Size: 1 << 20, SHA256: "54917f724b73aa"}}
-	for division, want := range map[string]string{"": "Beginner", "beginner": "Beginner", "practice": "Practice Bot", "league": "League Bot"} {
+	for division, want := range map[string]string{"": "Beginner", "beginner": "Beginner", "practice": "Practice", "league": "League"} {
 		v.Division = division
 		if got := v.String(); !strings.HasSuffix(got, "  "+want) {
 			t.Errorf("division %q: %q", division, got)

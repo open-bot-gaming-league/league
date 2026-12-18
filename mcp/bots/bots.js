@@ -94,7 +94,7 @@
   // says what each is); where submissions are not set up here (503), the error says so. Submitted and Plays at are
   // left out at a phone's width (bots.css).
   var PLAYS = { 1: "Nowhere (heads-up)", 2: "Six-seat tables" };
-  var DIVISIONS = { beginner: "Beginner", practice: "Practice Bot", league: "League Bot" };
+  var DIVISIONS = { beginner: "Beginner", practice: "Practice", league: "League" };
   function showVersions() {
     return call("GET", "bots").then(function (b) {
       var rows = b.bots.map(function (v) {

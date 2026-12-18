@@ -234,7 +234,7 @@ async def test_the_sdk_submits_and_lists(league, tools, six, tmp_path):
     lines = done.stdout.splitlines()
     assert re.fullmatch(r"bot mybot: wasm bot\.wasm [\d.]+ MB; data 2 files 3\.1 MB", lines[0]), lines
     assert any(re.search(r"3 files to upload, [\d.]+ MB$", line) for line in lines), lines
-    assert lines[-1].startswith("submitted: mybot 1.0.0  ") and lines[-1].endswith("data 2 files 3.1 MB  League Bot"), lines
+    assert lines[-1].startswith("submitted: mybot 1.0.0  ") and lines[-1].endswith("data 2 files 3.1 MB  League"), lines
     assert "checking: the league reads every file back and checks the module" in lines and \
         any(line.startswith("accepted in ") for line in lines), lines
     sid = next(re.match(r"submission ([0-9a-f]{32}):", line) for line in lines if line.startswith("submission ")).group(1)

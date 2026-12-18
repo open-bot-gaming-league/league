@@ -29,7 +29,7 @@ table.list { width: 100%; border-collapse: collapse; }
 table.list th { text-align: left; font-weight: 500; color: var(--dim); font-size: 12px; padding: 8px 10px; border-bottom: 1px solid var(--line); }
 table.list td { padding: 8px 10px; border-bottom: 1px solid var(--line); }
 table.list .num { text-align: right; font-variant-numeric: tabular-nums; }
-/* the division: a League Bot in the site's copper; Practice and Beginner plain */
+/* the division: League in the site's copper; Practice and Beginner plain */
 table.list td.division.league { color: #b9794c; }
 table.list td.division.beginner { color: var(--dim); }
 table.list td.quiet { color: var(--dim); }  /* a version filed before version numbers: its count */

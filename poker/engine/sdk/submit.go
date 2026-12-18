@@ -55,7 +55,7 @@ type BotVersion struct {
 //
 // To choose differently, submit again: the same files are not uploaded
 // twice. (A version submitted to practice, before it closed, is listed as
-// a Practice Bot and plays no more sessions.)
+// Practice and plays no more sessions.)
 var Divisions = []string{"beginner", "league"}
 
 // semverRe is a version's number as the league takes it (bots.py's SEMVER).
@@ -66,14 +66,14 @@ var semverRe = regexp.MustCompile(`^(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0
 // six-seat bot plays one, and pays for it; so does StartSession.
 var Sizes = map[int]int{10000: 100, 100000: 900}
 
-// Label is what a version's division is called: "Beginner", "Practice Bot"
-// or "League Bot". A version the league kept before divisions is a Beginner one.
+// Label is what a version's division is called: "Beginner", "Practice"
+// or "League". A version the league kept before divisions is a Beginner one.
 func (v BotVersion) Label() string {
 	switch v.Division {
 	case "practice":
-		return "Practice Bot"
+		return "Practice"
 	case "league":
-		return "League Bot"
+		return "League"
 	}
 	return "Beginner"
 }
@@ -88,7 +88,7 @@ func (v BotVersion) Named() string {
 }
 
 // String is the version on one line: "mybot 1.0.3  2026-11-27 03:10 UTC
-// wasm 5.1 MB 54917f724b73  data 1 file 1.07 GB  League Bot".
+// wasm 5.1 MB 54917f724b73  data 1 file 1.07 GB  League".
 func (v BotVersion) String() string {
 	sha := v.Wasm.SHA256
 	if len(sha) > 12 {
