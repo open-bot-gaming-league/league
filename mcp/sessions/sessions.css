@@ -27,6 +27,9 @@ svg.spark { display: block; }
 .back { display: inline-block; margin-bottom: 12px; }
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px; margin-bottom: 18px; overflow-x: auto; }  /* a board wider than a phone scrolls inside its panel */
 .panel h2 { font-size: 14px; margin: 0 0 10px; color: var(--dim); font-weight: 500; text-transform: uppercase; letter-spacing: .06em; }
+.phead { display: flex; align-items: center; justify-content: space-between; gap: 6px 12px; flex-wrap: wrap; margin: 0 0 10px; }  /* a panel's heading and its table picker */
+.phead h2 { margin: 0; }
+select.view { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; font: inherit; font-size: 16px; min-height: 32px; cursor: pointer; }
 svg.chart { width: 100%; height: 340px; display: block; }
 
 .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--win); margin-right: 6px; vertical-align: middle; animation: pulse 1s infinite; }

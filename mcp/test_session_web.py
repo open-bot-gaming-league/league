@@ -914,6 +914,24 @@ async def test_no_seed_in_anything_the_owner_or_a_defender_reads(seeded_site):
                 assert not [x for x in seeds if x.encode() in body], (user["login"], path)
 
 
+@pytest.mark.asyncio
+async def test_a_live_answer_carries_no_tables_own_boards(seeded_site):
+    """While the session plays its page shows only the chips chart, which
+    has a line a table: its boards come without by_table (each table's
+    own boards), from the owner's seat or a defender's, in both stores;
+    once it is done they come with them."""
+    site, how, _ = seeded_site
+    for user, seat in ((USER_A, "Jaguar"), (USER_B, "Badger")):
+        async with site.browser(user) as b:
+            st = (await b.get(f"/table/sessions/api/s/alices/stats?seat={seat}")).json()
+            assert st["hands"] > 0 and st["chips"]["tables"], (user["login"], sorted(st))
+            if how == "playing":
+                assert "by_table" not in st, (user["login"], sorted(st))
+            else:
+                assert sorted(st["by_table"]) == sorted(st["chips"]["tables"]) and len(st["by_table"]) == 2, (user["login"], sorted(st))
+    assert session_dir.shown({"hands": 1, "by_table": {}}, "ending") == {"hands": 1}  # finishing: still live
+
+
 def test_another_coachs_raw_output_and_first_error_are_left_out_of_the_tables():
     """A bot's raw output, first error and fault detail are its coach's: the owner keeps
     its challenger's and the house fish's but not a defending coach's; a

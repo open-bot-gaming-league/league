@@ -153,6 +153,19 @@ class SessionDir:
             return kept.read(self.session(session_id)["tables"], points)
 
 
+
+# A session in these states is watched live: its page shows the chips
+# chart, which has a line a table already, and no boards.
+PLAYING = ("running", "ending")
+
+
+def shown(boards: dict, state: str) -> dict:
+    """The boards a session's page is answered with: while it plays, less
+    by_table (each table's boards, read only once it is over; a poll a
+    second need not carry them)."""
+    return {k: v for k, v in boards.items() if k != "by_table"} if state in PLAYING else boards
+
+
 class _Kept:
     """One session's boards and how far into each hand log they have read."""
 
@@ -371,6 +384,11 @@ class Boards:
                _made): high card, a pair, or two pair or better. A hand
                it folded before the flop is not counted, so these sum to
                its hands and net less those of endings' fold_preflop.
+    by_table   hands, opponents, positions, you, endings and made again for
+               each table alone, keyed by its number as a string (as the
+               chips' tables are): the page shows any of its boards for one
+               table or for all. Each count and net is its tables' summed;
+               an opponent's copies is the most at any one table.
 
     Each opponent, and `you`, also has its flop continuation bets, counted
     a seat a hand like VPIP: cbet_chances (it made the last raise before
@@ -398,11 +416,8 @@ class Boards:
         self.records(records)
         self.nets: dict[int, list[int]] = {}
         self.walls: dict[int, list[int | None]] = {}  # each table's hands' wall_ms, as the nets
-        self.opp: dict[str, dict[str, int]] = {}
-        self.pos = {p: {"hands": 0, "net": 0} for p in POSITIONS}
-        self.you = {"hands": 0, "vpip": 0, "pfr": 0, **dict.fromkeys(CBETS, 0)}
-        self.ends = {e: {"hands": 0, "net": 0} for e in ENDINGS}
-        self.made = {m: {"hands": 0, "net": 0} for m in MADE}
+        self.all = _Tally()  # the boards of every table together
+        self.tables: dict[int, _Tally] = {}  # and of each table alone (by_table)
 
     def records(self, records: list[dict]) -> None:
         for r in records:
@@ -425,57 +440,9 @@ class Boards:
         run = self.nets.setdefault(h["table"], [])
         run.append((run[-1] if run else 0) + net)
         self.walls.setdefault(h["table"], []).append(h.get("wall_ms"))
-        p = self.pos[POSITIONS[(me["chair"] - h["button"]) % SEATS]]
-        p["hands"] += 1
-        p["net"] += net
-        gained = sum(max(s["won"] - s["put"], 0) for s in h["seats"])
-        chose = {e["seat"] for e in h["events"] if e["round"] == 0 and e["kind"] in ("call", "raise", "bet")}
-        acted = {e["seat"] for e in h["events"] if e["kind"] in ("call", "raise", "bet")}  # chips in by choice
-        raised = {e["seat"] for e in h["events"] if e["round"] == 0 and e["kind"] in ("raise", "bet")}
-        self.you["hands"] += 1
-        self.you["vpip"] += me["chair"] in chose
-        self.you["pfr"] += me["chair"] in raised
-        cb = _cbets(h["events"])
-        for k in CBETS:
-            self.you[k] += me["chair"] in cb[k]
-        ending = _ending(h, me["chair"])
-        end = self.ends[ending]
-        end["hands"] += 1
-        end["net"] += net
-        if ending != "fold_preflop":
-            made = self.made[_made(me["cards"] + _board_seen(h, me["chair"]))]
-            made["hands"] += 1
-            made["net"] += net
-        copies: dict[str, int] = {}
-        together: set[str] = set()
-        for s in h["seats"]:
-            if s is me:
-                continue
-            o = self.opp.setdefault(s["name"], {"hands": 0, "copies": 0, "seat_hands": 0, "vpip": 0, "pfr": 0,
-                                                "together": 0, "net": 0, "net_sq": 0, "challenger_net": 0, "together_net": 0,
-                                                **dict.fromkeys(CBETS, 0)})
-            copies[s["name"]] = copies.get(s["name"], 0) + 1
-            o["seat_hands"] += 1
-            o["vpip"] += s["chair"] in chose
-            o["pfr"] += s["chair"] in raised
-            for k in CBETS:
-                o[k] += s["chair"] in cb[k]
-            o["net"] += s["won"] - s["put"]
-            o["net_sq"] += (s["won"] - s["put"]) ** 2  # chips squared, a seat a hand: the boards' spread (boards.py)
-            both = s["chair"] in acted and me["chair"] in acted
-            if both:
-                together.add(s["name"])
-            theirs = s["won"] - s["put"]
-            if net * theirs < 0:  # one lost what the other won: its share of the hand's flow
-                flow = (net if net > 0 else -theirs) * abs(theirs if net > 0 else net) / gained
-                o["challenger_net"] += flow
-                if both:
-                    o["together_net"] += flow
-        for name, n in copies.items():
-            o = self.opp[name]
-            o["hands"] += 1
-            o["copies"] = max(o["copies"], n)
-            o["together"] += name in together
+        hand = _Hand(h, me)
+        self.all.count(hand)
+        self.tables.setdefault(h["table"], _Tally()).count(hand)
 
     def done(self, points: int) -> dict:
         ended = _ended(self.nets, self.walls, self.hand1)
@@ -502,18 +469,97 @@ class Boards:
             tables = {t: _thin(pts, points) for t, pts in tables.items()}
             total = _thin(total, points)
         bb = lambda pts: [[k, _bb(v)] for k, v in pts]  # noqa: E731
-        opponents = [{"name": n, **{k: (_bb(v) if k.endswith("net") else v) for k, v in o.items()}}
-                     for n, o in sorted(self.opp.items())]
         return {"chips": {"order": order, "tables": {str(t): bb(pts) for t, pts in tables.items()},
                           "total": bb(total)},
-                "hands": sum(len(run) for run in self.nets.values()),
-                "opponents": opponents,
+                **self.all.done(),
+                "by_table": {str(t): self.tables[t].done() for t in sorted(self.tables)}}
+
+
+class _Hand:
+    """What one hand says about the challenger's seat (me) and the others,
+    worked out once for every board it counts in."""
+
+    def __init__(self, h: dict, me: dict) -> None:
+        self.h, self.me = h, me
+        self.net = me["won"] - me["put"]
+        self.position = POSITIONS[(me["chair"] - h["button"]) % SEATS]
+        self.gained = sum(max(s["won"] - s["put"], 0) for s in h["seats"])
+        self.chose = {e["seat"] for e in h["events"] if e["round"] == 0 and e["kind"] in ("call", "raise", "bet")}
+        self.acted = {e["seat"] for e in h["events"] if e["kind"] in ("call", "raise", "bet")}  # chips in by choice
+        self.raised = {e["seat"] for e in h["events"] if e["round"] == 0 and e["kind"] in ("raise", "bet")}
+        self.cb = _cbets(h["events"])
+        self.ending = _ending(h, me["chair"])
+        self.made = None if self.ending == "fold_preflop" else _made(me["cards"] + _board_seen(h, me["chair"]))
+
+
+class _Tally:
+    """The boards but chips (Boards: opponents, positions, you, endings,
+    made) over the hands counted into it: every table's, or one table's."""
+
+    def __init__(self) -> None:
+        self.opp: dict[str, dict[str, int]] = {}
+        self.pos = {p: {"hands": 0, "net": 0} for p in POSITIONS}
+        self.you = {"hands": 0, "vpip": 0, "pfr": 0, **dict.fromkeys(CBETS, 0)}
+        self.ends = {e: {"hands": 0, "net": 0} for e in ENDINGS}
+        self.made = {m: {"hands": 0, "net": 0} for m in MADE}
+
+    def count(self, hand: _Hand) -> None:
+        h, me, net = hand.h, hand.me, hand.net
+        p = self.pos[hand.position]
+        p["hands"] += 1
+        p["net"] += net
+        self.you["hands"] += 1
+        self.you["vpip"] += me["chair"] in hand.chose
+        self.you["pfr"] += me["chair"] in hand.raised
+        for k in CBETS:
+            self.you[k] += me["chair"] in hand.cb[k]
+        end = self.ends[hand.ending]
+        end["hands"] += 1
+        end["net"] += net
+        if hand.made is not None:
+            made = self.made[hand.made]
+            made["hands"] += 1
+            made["net"] += net
+        copies: dict[str, int] = {}
+        together: set[str] = set()
+        for s in h["seats"]:
+            if s is me:
+                continue
+            o = self.opp.setdefault(s["name"], {"hands": 0, "copies": 0, "seat_hands": 0, "vpip": 0, "pfr": 0,
+                                                "together": 0, "net": 0, "net_sq": 0, "challenger_net": 0, "together_net": 0,
+                                                **dict.fromkeys(CBETS, 0)})
+            copies[s["name"]] = copies.get(s["name"], 0) + 1
+            o["seat_hands"] += 1
+            o["vpip"] += s["chair"] in hand.chose
+            o["pfr"] += s["chair"] in hand.raised
+            for k in CBETS:
+                o[k] += s["chair"] in hand.cb[k]
+            o["net"] += s["won"] - s["put"]
+            o["net_sq"] += (s["won"] - s["put"]) ** 2  # chips squared, a seat a hand: the boards' spread (boards.py)
+            both = s["chair"] in hand.acted and me["chair"] in hand.acted
+            if both:
+                together.add(s["name"])
+            theirs = s["won"] - s["put"]
+            if net * theirs < 0:  # one lost what the other won: its share of the hand's flow
+                flow = (net if net > 0 else -theirs) * abs(theirs if net > 0 else net) / hand.gained
+                o["challenger_net"] += flow
+                if both:
+                    o["together_net"] += flow
+        for name, n in copies.items():
+            o = self.opp[name]
+            o["hands"] += 1
+            o["copies"] = max(o["copies"], n)
+            o["together"] += name in together
+
+    def done(self) -> dict:
+        return {"hands": self.you["hands"],
+                "opponents": [{"name": n, **{k: (_bb(v) if k.endswith("net") else v) for k, v in o.items()}}
+                              for n, o in sorted(self.opp.items())],
                 "positions": [{"position": p, "hands": v["hands"], "net_bb": _bb(v["net"])}
                               for p, v in self.pos.items()],
                 "you": dict(self.you),
                 "endings": [{"ending": e, "hands": v["hands"], "net_bb": _bb(v["net"])} for e, v in self.ends.items()],
                 "made": [{"made": m, "hands": v["hands"], "net_bb": _bb(v["net"])} for m, v in self.made.items()]}
-
 
 def _cbets(events: list[dict]) -> dict[str, set[int]]:
     """The chairs with each of Boards' continuation-bet counts in a hand

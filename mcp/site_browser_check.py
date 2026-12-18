@@ -769,6 +769,143 @@ def main():
             if shots:
                 page.screenshot(path=os.path.join(shots, "session-boards-1280.png"), full_page=True)
 
+        @step("VIEWS: each board and the chips chart has its own table picker (all tables, or one): one table's board is its "
+              "own hands', the others stay on all tables, its chips are its line alone; at 1280 and 390 the pickers sit "
+              "unobscured on the page; a poll while a picker is pressed leaves it in place")
+        def _():
+            pickers = ["chips", "opponents", "positions", "endings", "made"]
+            READ = """() => {
+  const panel = w => document.querySelector('select.view[data-view="' + w + '"]').closest('.panel');
+  const rows = w => [...panel(w).querySelectorAll('table.board tbody tr')].map(r => [...r.children].map(c => c.textContent));
+  const svg = panel('chips').querySelector('svg.chart'), t = [...svg.querySelectorAll('text')].map(e => e.textContent);
+  return {pickers: [...document.querySelectorAll('select.view')].map(s => [s.dataset.view, [...s.options].map(o => o.textContent), s.value]),
+          positions: rows('positions'), opponents: rows('opponents'), endings: rows('endings'), made: rows('made'),
+          paths: svg.querySelectorAll('path').length, axis: t[t.length - 1], note: panel('chips').querySelector('p.note').textContent};
+}"""
+            SEEN = """sel => {  // the picker on screen, and what is at its middle and corners is the picker itself
+  const e = document.querySelector(sel); e.scrollIntoView({block: 'center'});
+  const r = e.getBoundingClientRect(), pts = [[r.left + 2, r.top + 2], [r.right - 2, r.top + 2], [r.left + 2, r.bottom - 2],
+                                               [r.right - 2, r.bottom - 2], [(r.left + r.right) / 2, (r.top + r.bottom) / 2]];
+  return {inside: r.left >= 0 && r.right <= innerWidth && r.width >= 80 && r.height >= 30,
+          ok: pts.every(([x, y]) => document.elementFromPoint(x, y) === e)};
+}"""
+            def choose(w, value):  # as a press does it: the picker marked pressed and focused, then the table chosen
+                sel = f'select.view[data-view="{w}"]'
+                page.dispatch_event(sel, "pointerdown")
+                page.focus(sel)
+                page.select_option(sel, value)
+
+            api = page.evaluate("() => fetch('/table/sessions/api/s/alices/stats').then(r => r.json())")
+            by = api["by_table"]
+            assert sorted(by) == ["0", "1"] and by["0"]["hands"] + by["1"]["hands"] == api["hands"], sorted(by)
+            for width in (1280, 390):
+                page.set_viewport_size({"width": width, "height": 844})
+                page.goto(base + "/table/sessions/alices")
+                page.wait_for_selector("table.board tr.you", timeout=10000)
+                start = page.evaluate(READ)
+                assert start["pickers"] == [[w, ["All tables", "Table 0", "Table 1"], ""] for w in pickers], start["pickers"]
+                assert start["paths"] == 3 and start["axis"] == "hand 40 of each table", start
+                for w in pickers:
+                    got = page.evaluate(SEEN, f'select.view[data-view="{w}"]')
+                    assert got["inside"] and got["ok"], (width, w, got)
+                # Positions to table 1: its hands are table 1's; the opponents board stays on all tables.
+                choose("positions", "1")
+                got = page.evaluate(READ)
+                assert [int(r[1].replace(",", "")) for r in got["positions"]] == [p["hands"] for p in by["1"]["positions"]], got["positions"]
+                assert got["opponents"] == start["opponents"] and got["endings"] == start["endings"], got
+                # The opponents board to table 0: your row's hands and each bot's are table 0's.
+                choose("opponents", "0")
+                got = page.evaluate(READ)
+                assert got["opponents"][0][1] == f'{by["0"]["you"]["hands"]:,}', got["opponents"][0]
+                assert [r[0].split(" ")[0] for r in got["opponents"][1:]] == [o["name"] for o in by["0"]["opponents"]], got["opponents"]
+                assert [int(r[1].replace(",", "")) for r in got["positions"]] == [p["hands"] for p in by["1"]["positions"]], got
+                assert [s[2] for s in got["pickers"]] == ["", "0", "1", "", ""], got["pickers"]
+                # Endings and hands made, one table each.
+                choose("endings", "1")
+                choose("made", "0")
+                got = page.evaluate(READ)
+                assert [int(r[1].replace(",", "")) for r in got["endings"]] == [e["hands"] for e in by["1"]["endings"]], got["endings"]
+                assert [int(r[1].replace(",", "")) for r in got["made"]] == [m["hands"] for m in by["0"]["made"]], got["made"]
+                # The chips chart to table 1: its line alone, the bold one, by its own hands; then back to all tables.
+                choose("chips", "1")
+                got = page.evaluate(READ)
+                assert got["paths"] == 1 and got["axis"] == "hand 40", got
+                assert got["note"] == "Your net at table 1 alone, after each of its hands.", got["note"]
+                focused = page.evaluate("() => document.activeElement.dataset.key")
+                assert focused == "view-chips", focused  # the redraw gives the focus back
+                if shots:
+                    page.screenshot(path=os.path.join(shots, f"session-views-{width}.png"), full_page=True)
+                choose("chips", "")
+                got = page.evaluate(READ)
+                assert got["paths"] == 3 and got["opponents"][0][1] == f'{by["0"]["you"]["hands"]:,}', got
+                wide = page.evaluate(PHONE_PAGE)
+                assert not wide["wide"] and wide["width"] <= width, (width, wide)
+
+            # A session still playing redraws each poll; a picker being pressed is not redrawn under the finger.
+            one, stats, polls = "**/table/sessions/api/s/alices", "**/table/sessions/api/s/alices/stats*", [0]
+
+            ended, done_answers = [False], [0]
+
+            def live(route):  # running, until ended: then the fixture's own done session
+                body = route.fetch().json()
+                if ended[0]:
+                    done_answers[0] += 1
+                else:
+                    body["session"].update(state="running", result=None)
+                route.fulfill(json=body)
+
+            def growing(route):  # each answer a point more: every poll changes the page
+                body = route.fetch().json()
+                polls[0] += 1
+                body["chips"]["total"].append([41 + polls[0], 0.0])
+                route.fulfill(json=body)
+
+            route(one, live)
+            route(stats, growing)
+            try:
+                page.goto(base + "/table/sessions/alices")
+                page.wait_for_selector('select.view[data-view="chips"]', timeout=10000)
+                page.evaluate("() => { const s = document.querySelector('select.view[data-view=chips]'); window.__picker = s; "
+                              "s.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true})); }")
+                at = polls[0]
+                page.wait_for_timeout(2500)
+                assert polls[0] >= at + 2, polls  # it kept polling
+                assert page.evaluate("() => window.__picker === document.querySelector('select.view[data-view=chips]')"), "redrawn under the press"
+                choose("chips", "0")
+                page.wait_for_function("() => window.__picker !== document.querySelector('select.view[data-view=chips]') && "
+                                       "document.querySelectorAll('#chips svg.chart path').length === 1", timeout=5000)
+                now = polls[0]
+                page.wait_for_timeout(2500)
+                assert polls[0] >= now + 2 and page.evaluate("() => document.querySelector('select.view[data-view=chips]').value") == "0", polls
+                # The session ends while a picker is pressed: its end is held back with the rest (nothing polls after
+                # it), and drawn when the press ends, by leaving the picker or by Escape: the done page's boards show.
+                for end_press in ("blur", "Escape"):
+                    ended[0], done_answers[0] = False, 0
+                    page.goto(base + "/table/sessions/alices")
+                    page.wait_for_selector('select.view[data-view="chips"]', timeout=10000)
+                    assert page.locator("table.board tr.you").count() == 0  # live: no boards
+                    page.focus('select.view[data-view="chips"]')
+                    page.dispatch_event('select.view[data-view="chips"]', "pointerdown")
+                    page.evaluate("() => { window.__picker = document.querySelector('select.view[data-view=chips]'); }")
+                    ended[0] = True
+                    for _ in range(50):
+                        if done_answers[0]:
+                            break
+                        page.wait_for_timeout(100)
+                    page.wait_for_timeout(1500)  # the done answer drawn, if anything drew it
+                    assert done_answers[0] >= 1, done_answers
+                    assert page.locator("table.board tr.you").count() == 0, end_press  # held back under the press
+                    assert page.evaluate("() => window.__picker === document.querySelector('select.view[data-view=chips]')"), end_press
+                    if end_press == "blur":
+                        page.evaluate("() => document.activeElement.blur()")
+                    else:
+                        page.keyboard.press("Escape")
+                    page.wait_for_selector("table.board tr.you", timeout=5000)  # the done session's boards
+            finally:
+                unroute(one, live)
+                unroute(stats, growing)
+                page.set_viewport_size({"width": 1280, "height": 800})
+
         @step("WAVES: actual tables and hands; a given-up session keeps its recorded hands and has no live cards")
         def _():
             one = "**/table/sessions/api/s/alices"

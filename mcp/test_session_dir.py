@@ -51,6 +51,55 @@ def test_the_boards_add_up_to_the_records():
     assert sum(o["challenger_net"] for o in st["opponents"]) == pytest.approx(sum(nets.values()), abs=0.05)
 
 
+BOARDS = ("hands", "opponents", "positions", "you", "endings", "made")
+
+
+@pytest.mark.parametrize("focus", [None, "Badger"])
+def test_each_tables_boards_are_its_own_hands(focus):
+    """by_table: a table's boards are those of its hands alone, as boards of
+    that one table would be; and the tables' counts and nets sum to the
+    whole's (an opponent's copies is its most at one table)."""
+    st = SessionDir(FIXTURE).stats("fixture-1", focus=focus)
+    assert sorted(st["by_table"]) == ["0", "1"]
+    for t in (0, 1):
+        rec = json.loads((FIXTURE / "fixture-1" / "tables" / f"{t}.json").read_text())
+        alone = session_dir.Boards([rec], focus)
+        for h in hands():
+            if h["table"] == t:
+                alone.add(h)
+        want = alone.done(120)
+        assert st["by_table"][str(t)] == {k: want[k] for k in BOARDS} and want["by_table"] == {str(t): st["by_table"][str(t)]}
+        assert st["by_table"][str(t)]["hands"] == 40
+    one, two = st["by_table"]["0"], st["by_table"]["1"]
+    assert one["hands"] + two["hands"] == st["hands"] and one["you"]["vpip"] + two["you"]["vpip"] == st["you"]["vpip"]
+    for k, key in (("positions", "position"), ("endings", "ending"), ("made", "made")):
+        for a, b, whole in zip(one[k], two[k], st[k]):
+            assert a[key] == b[key] == whole[key] and a["hands"] + b["hands"] == whole["hands"]
+            assert a["net_bb"] + b["net_bb"] == pytest.approx(whole["net_bb"])
+    by = lambda board: {o["name"]: o for o in board["opponents"]}  # noqa: E731
+    for name, o in by(st).items():
+        parts = [by(b)[name] for b in (one, two) if name in by(b)]
+        assert sum(p["seat_hands"] for p in parts) == o["seat_hands"] and sum(p["hands"] for p in parts) == o["hands"]
+        assert sum(p["challenger_net"] for p in parts) == pytest.approx(o["challenger_net"])
+        assert max(p["copies"] for p in parts) == o["copies"]
+
+
+def test_the_boards_of_many_tables_stay_small():
+    """A done session's boards are filed in its index, one Firestore
+    document of at most 1 MiB, by_table with them: those of 64 tables
+    (twice the most a session runs at once) take a small part of it."""
+    recs = [json.loads((FIXTURE / "fixture-1" / "tables" / f"{t}.json").read_text()) for t in (0, 1)]
+    b = session_dir.Boards([{**recs[t % 2], "table": t} for t in range(64)])
+    for t in range(64):
+        for h in hands():
+            if h["table"] == t % 2:
+                b.add({**h, "table": t})
+    st = b.done(120)
+    assert len(st["by_table"]) == 64
+    size = len(json.dumps(st, separators=(",", ":")))
+    assert size < 256 << 10, size
+
+
 def test_positions_agree_with_the_blinds():
     chal = {}
     for t in (0, 1):

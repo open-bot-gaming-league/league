@@ -59,7 +59,7 @@ from starlette.responses import FileResponse, JSONResponse, RedirectResponse, Re
 
 import hands_db
 from boards import Standings
-from session_dir import SESSION_STOPS, STOPS, defense_row, run_log, seats, started_iso
+from session_dir import SESSION_STOPS, STOPS, defense_row, run_log, seats, shown, started_iso
 from session_queue import QueueError
 from session_start import SessionStarter
 from session_store import Expired, SessionStore
@@ -227,12 +227,13 @@ class SessionWeb:
         sid = request.path_params["id"]
         names = self._seats(account, sid)
         seat = request.query_params.get("seat", names[0] if names else "")
-        st = None
+        st = s = None
         if seat in names:
-            st = self.dir.stats(sid) if self.dir.session(sid)["plan"].get("owner") == account else self.dir.stats(sid, focus=seat)
+            s = self.dir.session(sid)
+            st = self.dir.stats(sid) if s["plan"].get("owner") == account else self.dir.stats(sid, focus=seat)
         if st is None:
             raise ApiError(404, "no such session")
-        return st
+        return shown(st, s["state"])  # a page polled while the session plays: no table's own boards
 
     async def hands(self, request: Request) -> Response:
         """The session's hand logs, one .jsonl.gz."""

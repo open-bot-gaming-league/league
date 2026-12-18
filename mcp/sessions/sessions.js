@@ -96,11 +96,37 @@
       "labelled with its hands a second over its whole play. The Hz above is the session\u2019s rate as its tables measured it.</p></div>";
   }
 
+  // A table picker (select.view) someone is choosing from: its list may be open, and a redraw would close it.
+  // Marked when pressed, cleared once chosen or left; a mark 10 s old is let go (its list was closed unseen).
+  // A redraw held back so is made once the press ends (again: the page's own redraw from its last answers),
+  // whatever the answer was: the last one may be the session's end, after which nothing polls.
+  var PICK_MS = 10000, held = false, again = null;
+  function release() {
+    if (held && again) { held = false; again(); }
+  }
+  function picking(el) {
+    var s = el.querySelector("select.view[data-picking]");
+    return !!s && Date.now() - Number(s.dataset.picking) < PICK_MS;
+  }
+  document.addEventListener("pointerdown", function (e) {
+    var s = e.target.closest && e.target.closest("select.view");
+    if (s) { s.dataset.picking = String(Date.now()); setTimeout(release, PICK_MS + 50); }
+  });
+  function unpick(e) {
+    if (!e.target.matches || !e.target.matches("select.view")) return;
+    delete e.target.dataset.picking;
+    release();
+  }
+  ["change", "focusout"].forEach(function (k) { document.addEventListener(k, unpick); });
+  document.addEventListener("keydown", function (e) { if (e.key === "Escape") unpick(e); });
+
   // Put html in el unless it is already there, keeping the focus on the
   // element with the same data-key, and where each box that scrolls
   // (data-scroll) was scrolled to: a redraw each poll must lose neither.
   function redraw(el, html) {
     if (el.dataset.drawn === html) return false;
+    if (picking(el)) { held = true; return false; }
+    held = false;
     var f = document.activeElement, key = f && el.contains(f) ? f.dataset.key : null, at = {};
     el.querySelectorAll("[data-scroll]").forEach(function (b) { at[b.dataset.scroll] = [b.scrollLeft, b.scrollTop]; });
     el.innerHTML = html;
@@ -172,9 +198,15 @@
   var CHIPS_NOTE = { time: "The bold line is your total over the session, all tables together; the faint lines are the tables, each from its first hand.",
                      ended: "The bold line is your total as the hands ended, all tables together; the faint lines are the tables, which ran at different speeds.",
                      hand: "The bold line is your total at each table\u2019s hand 1, 2, 3\u2026; the faint lines are the tables, which ran at different speeds." };
-  function chipsNote(chips) {
-    return '<p class="note">' + CHIPS_NOTE[timed(chips) ? "time" : ended(chips) ? "ended" : "hand"] + "</p>";
+  var TABLE_NOTE = { time: "Your net at table {t} alone, over the session\u2019s time: its line starts when the table dealt its first hand.",
+                     ended: "Your net at table {t} alone, as the session\u2019s hands ended, all tables\u2019 hands counted on the axis.",
+                     hand: "Your net at table {t} alone, after each of its hands." };
+  function chipsNote(chips, t) {  // t: the one table shown, if any
+    var k = timed(chips) ? "time" : ended(chips) ? "ended" : "hand";
+    return '<p class="note">' + (t == null ? CHIPS_NOTE[k] : TABLE_NOTE[k].replace("{t}", esc(t))) + "</p>";
   }
+  // The chips of one table alone: its line, drawn as the bold one, and no faint ones.
+  function oneTable(chips, t) { return { order: chips.order, tables: {}, total: chips.tables[t] }; }
   // The SDK's starter queries over a session's hand database, on GitHub.
   var SCRIPTS = "https://github.com/open-bot-gaming-league/league/tree/main/poker/engine/sdk/analysis";
   function clock(s) {  // 0:00, 4:05, 1:02:03
@@ -183,7 +215,7 @@
     return h ? h + ":" + String(m).padStart(2, "0") + ":" + ss : m + ":" + ss;
   }
 
-  function chart(chips) {
+  function chart(chips, one) {  // one: the chips of one table alone (oneTable)
     var W = 1000, H = 320, P = { l: 84, r: 16, t: 14, b: 30 };
     var tables = Object.keys(chips.tables).map(function (t) { return chips.tables[t]; });
     var all = [chips.total].concat(tables), ys = [0], last = timed(chips) ? 0 : 1;  // hands count from 1; time from 0 s
@@ -207,7 +239,7 @@
     svg += '<path d="' + path(chips.total) + '" fill="none" stroke="' + (end >= 0 ? "var(--win)" : "var(--loss)") + '" stroke-width="2.5"/>';
     svg += '<text x="' + P.l + '" y="' + (H - 8) + '" fill="var(--dim)" font-size="11">' + (timed(chips) ? "0:00" : "hand 0") + '</text><text x="' + (W - P.r) +
       '" y="' + (H - 8) + '" fill="var(--dim)" font-size="11" text-anchor="end">' +
-      (timed(chips) ? (last < 1 ? num(last, 1) + " s" : clock(last)) + " played" : "hand " + num(last) + (ended(chips) ? ", all tables" : " of each table")) + "</text></svg>";
+      (timed(chips) ? (last < 1 ? num(last, 1) + " s" : clock(last)) + " played" : "hand " + num(last) + (ended(chips) ? ", all tables" : one ? "" : " of each table")) + "</text></svg>";
     return svg;
   }
 
@@ -309,7 +341,30 @@
     return "<td>" + (b ? pct(a, b) + ' <span class="note">/' + num(b) + "</span>" : "\u2014") + "</td>";
   }
 
-  function boards(s, st, focus) {
+  // A widget's table picker: all tables, or one. Only where there is more than one table to choose from.
+  function picker(w, tables, cur) {
+    if (tables.length < 2) return "";
+    return '<select class="view" data-view="' + w + '" data-key="view-' + w + '" aria-label="Tables shown">' +
+      '<option value="">All tables</option>' + tables.map(function (t) {
+        return '<option value="' + esc(t) + '"' + (t === cur ? " selected" : "") + ">Table " + esc(t) + "</option>";
+      }).join("") + "</select>";
+  }
+  // A panel's heading, with its picker beside it when it has one.
+  function head(title, pick) {
+    return pick ? '<div class="phead"><h2>' + title + "</h2>" + pick + "</div>" : "<h2>" + title + "</h2>";
+  }
+  function tableKeys(o) { return Object.keys(o || {}).sort(function (a, b) { return a - b; }); }
+
+  // The boards, each from all tables or the one its picker names (view[w]: a table, or none for all).
+  // Boards filed before by_table have no pickers: their page reads as it did.
+  function boards(s, all, focus, view) {
+    var keys = tableKeys(all.by_table);
+    function one(w) {
+      var t = view[w];
+      return { st: t != null && all.by_table && all.by_table[t] ? all.by_table[t] : all, pick: picker(w, keys, t) };
+    }
+    var O = one("opponents"), P = one("positions"), E = one("endings"), M = one("made");
+    var st = O.st;
     // Boards filed before together_net, or before the continuation bets, have no such columns at all: their page reads as it did.
     var rate = st.opponents.some(function (o) { return o.together_net != null; });
     var cb = st.opponents.some(function (o) { return o.cbet_chances != null; });
@@ -323,15 +378,15 @@
     // Your own VPIP and PFR, to read beside theirs (boards filed before it have no `you`).
     var you = st.you ? '<tr class="you"><td>You</td><td>' + num(st.you.hands) + "</td><td>" + pct(st.you.vpip, st.you.hands) +
       "</td><td>" + pct(st.you.pfr, st.you.hands) + "</td>" + cbets(st.you) + "<td></td><td></td>" + (rate ? "<td></td>" : "") + "<td></td></tr>" : "";
-    var ends = (st.endings || []).map(function (e) {
-      return "<tr><td>" + (ENDINGS[e.ending] || esc(e.ending)) + "</td><td>" + num(e.hands) + "</td><td>" + pct(e.hands, st.hands) +
+    var ends = (E.st.endings || []).map(function (e) {
+      return "<tr><td>" + (ENDINGS[e.ending] || esc(e.ending)) + "</td><td>" + num(e.hands) + "</td><td>" + pct(e.hands, E.st.hands) +
         '</td><td class="' + cls(e.net_bb) + '">' + signed(e.net_bb, 1) + "</td></tr>";
     }).join("");
-    var made = (st.made || []).map(function (m) {
+    var made = (M.st.made || []).map(function (m) {
       return "<tr><td>" + (MADE[m.made] || esc(m.made)) + "</td><td>" + num(m.hands) + '</td><td class="' + cls(m.net_bb) + '">' + signed(m.net_bb, 1) +
         '</td><td class="' + cls(m.net_bb) + '">' + (m.hands ? signed(m.net_bb / m.hands * 100, 1) : "\u2014") + "</td></tr>";
     }).join("");
-    var pos = st.positions.map(function (p) {
+    var pos = P.st.positions.map(function (p) {
       return "<tr><td>" + p.position + "</td><td>" + num(p.hands) + '</td><td class="' + cls(p.net_bb) + '">' + signed(p.net_bb, 1) +
         '</td><td class="' + cls(p.net_bb) + '">' + (p.hands ? signed(p.net_bb / p.hands * 100, 1) : "\u2014") + "</td></tr>";
     }).join("");
@@ -342,16 +397,16 @@
         " s</td><td>" + stopWord(r.stop_reason) + (r.error ? ': <span class="error">' + esc(r.error) + "</span>" : "") + "</td></tr>";
     }).join("");
     return '<div class="boards">' +
-      '<div class="panel wide" data-scroll="opponents"><h2>Opponents</h2><table class="board"><thead><tr><th>Bot</th><th>Hands</th><th>VPIP</th><th>PFR</th>' +
+      '<div class="panel wide" data-scroll="opponents">' + head("Opponents", O.pick) + '<table class="board"><thead><tr><th>Bot</th><th>Hands</th><th>VPIP</th><th>PFR</th>' +
       (cb ? "<th>C-bet</th><th>Folds to c-bet</th>" : "") + "<th>Pots with you</th><th>Your net against it</th>" + (rate ? "<th>Your bb/100 in those hands</th>" : "") + "<th>Its net</th></tr></thead><tbody>" + you + opp + "</tbody></table>" +
       '<p class="note">\u00D7N: up to N copies of it at your table at once; hands count once however many sat in. VPIP and PFR: how often a copy put chips in, and raised, before the flop by choice.' +
       (cb ? " C-bet: how often it bet the flop when it made the last raise before it and no one had bet the flop yet. Folds to c-bet: how often it folded when such a bet came to it before any raise. /N: the chances it had." : "") +
       ' Pots with you: hands you both put chips in by choice (a call, bet or raise; a blind alone is not). Your net against it: each hand\u2019s chips go from those who lost them to those who won them, so these add up to your net.' + (rate ? " Your bb/100 in those hands: your net against it in the hands you both played, per 100 of those hands (each counted once, however many pots); the rest of your net against it is blinds and folds." : "") + '</p></div>' +
-      '<div class="panel"><h2>Your positions</h2><table class="board"><thead><tr><th>Seat</th><th>Hands</th><th>Net bb</th><th>bb/100</th></tr></thead><tbody>' +
+      '<div class="panel">' + head("Your positions", P.pick) + '<table class="board"><thead><tr><th>Seat</th><th>Hands</th><th>Net bb</th><th>bb/100</th></tr></thead><tbody>' +
       pos + "</tbody></table></div>" +
-      (ends ? '<div class="panel"><h2>Where your hands ended</h2><table class="board"><thead><tr><th></th><th>Hands</th><th>Share</th><th>Net bb</th></tr></thead><tbody>' +
+      (ends ? '<div class="panel">' + head("Where your hands ended", E.pick) + '<table class="board"><thead><tr><th></th><th>Hands</th><th>Share</th><th>Net bb</th></tr></thead><tbody>' +
         ends + '</tbody></table><p class="note">Each hand once: the round you folded in, or, if you never folded, whether it went to a showdown or everyone else folded. These add up to your hands and your net.</p></div>' : "") +
-      (made ? '<div class="panel"><h2>Your results by hand</h2><table class="board"><thead><tr><th>Best hand</th><th>Hands</th><th>Net bb</th><th>bb/100</th></tr></thead><tbody>' +
+      (made ? '<div class="panel">' + head("Your results by hand", M.pick) + '<table class="board"><thead><tr><th>Best hand</th><th>Hands</th><th>Net bb</th><th>bb/100</th></tr></thead><tbody>' +
         made + '</tbody></table><p class="note">By the best hand your two cards made with the board as dealt when the hand ended for you (a fold on the flop sees the flop only); the board\u2019s own cards count as yours, a pair on it included. Two pair or better takes in three of a kind, straights, flushes and up. Hands you folded before the flop are not counted here.</p></div>' : "") +
       "</div>" +
       '<div class="panel" data-scroll="tables"><h2>Tables</h2><table class="board"><thead><tr><th>Table</th><th>Hands</th><th>' + (focus ? esc(focus) + "\u2019s net bb" : "Net bb") + '</th><th>Hz</th><th>Load</th>' +
@@ -380,7 +435,9 @@
     var main = document.getElementById("content");
     var id = decodeURIComponent(location.pathname.slice(BASE.length + 1).replace(/\/$/, ""));
     var seat = new URLSearchParams(location.search).get("seat");  // a defending coach's version, if it has more than one here
+    var view = {}, last = null;  // each widget's table (none: all tables), kept across polls; the answers last drawn
     function draw(list, one, st) {
+      last = [list, one, st];
       header(list);
       var s = one.session, plan = s.plan, res = s.result, live = playing(s);
       var focus = one.defense ? seat || one.seats[0] : null;  // a defender's page counts its version's net, not the challenger's
@@ -418,14 +475,28 @@
           : st.partial ? (s.state === "failed" ? " The boards cover the hand logs received before the session was given up."
           : " The live boards stop at the hands read so far; the whole boards come with the result.") : "") + "</p>" +
         (live ? '<div class="panel"><h2>Tables</h2><div class="tgrid">' + s.tables.map(function (r, i) { return tableCard(r, s.table_progress[i], focus); }).join("") + "</div></div>" : "") +
-        '<div class="panel"><h2>Your chips over ' + (timed(st.chips) ? "time" : "hands") + "</h2>" + (st.hands ? chart(st.chips) + chipsNote(st.chips) : '<p class="empty">No hands yet.</p>') + "</div>" +
+        chipsPanel(st.chips, st.hands) +
         computePanel(s.compute, live) +
-        (live ? "" : boards(s, st, focus)) +
+        (live ? "" : boards(s, st, focus, view)) +
         logPanel(one.log, live));
       // Only waves are sealed on failure; a fixed run can still publish its result.
       if (s.state === "done" || (s.state === "failed" && !plan.tables)) return 0;
       return live ? POLL_MS : LATE_MS;
     }
+    // Your chips: all tables (the bold total and a faint line a table) or one table's line alone.
+    function chipsPanel(chips, hands) {
+      var t = view.chips != null && chips.tables[view.chips] ? view.chips : null;
+      return '<div class="panel" id="chips">' + head("Your chips over " + (timed(chips) ? "time" : "hands"), hands ? picker("chips", tableKeys(chips.tables), t) : "") +
+        (hands ? (t == null ? chart(chips) + chipsNote(chips) : chart(oneTable(chips, t), true) + chipsNote(chips, t)) : '<p class="empty">No hands yet.</p>') + "</div>";
+    }
+    again = function () { if (last) keep(function () { return draw(last[0], last[1], last[2]); }); };
+    main.addEventListener("change", function (e) {
+      var s = e.target.closest("select.view");
+      if (!s || !last) return;
+      delete s.dataset.picking;  // chosen: the redraw below may go ahead (the document's own listener comes after this one)
+      view[s.dataset.view] = s.value || null;
+      keep(function () { return draw(last[0], last[1], last[2]); });
+    });
     function keep(fn) {  // a redraw keeps the run log as the reader left it; fn's result passes through
       var d = main.querySelector("details"), l = main.querySelector(".log");
       var was = d ? { open: d.open, top: l.scrollTop } : null;
