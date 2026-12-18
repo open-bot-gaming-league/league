@@ -628,6 +628,11 @@ function ui() {
   const d = deciding();
   showTurn(d);
   sizer(d);
+  // The keys' help bubble sits beside the moves, and only while they show (the keys work then too).
+  // Its bubble is the site's help.js: only a page the league serves (with its header) has it.
+  const keys = $('keys-help');
+  keys.hidden = !d || !document.querySelector('script[src$="/league.js"]');
+  if (!keys.hidden && !keys.dataset.ready) { keys.dataset.ready = '1'; withHelp(keys); }
   if (!d) return;
   const l = st.legal;
   const button = (kind, html, key, onclick) => {
@@ -787,14 +792,9 @@ async function newTable(play) {
   $('log').innerHTML = '';
   return s;
 }
-// Playing (a chair is the user's) or watching, and what the note under the table says of it.
+// Playing (a seat is the user's) or watching.
 function showMode(s) {
   document.body.classList.toggle('playing', playing());
-  $('note').textContent = replayed ? 'A recorded table: every seat is a bot, and every seat\u2019s cards show.' : playing()
-    ? 'You sit at the bottom; the other five seats are bots, or AIs you give a seat to. Change Player on any seat says who plays it: you, your agent, both of you, or a bot. You see your own cards, and the others\u2019 only at a showdown. A seat that runs out of chips, yours, an AI\u2019s or a bot\u2019s, buys in again for 200 bb and keeps its place; a bot that stops stands up and another sits down.'
-    : owned()
-      ? 'You are watching your own table. While every seat is a bot you see all their cards. Change Player on any seat sits you down there from the next hand, or gives it to your agent or a bot you pick; once you or an AI sit down, you see your own cards, and the others\u2019 only at a showdown.'
-      : 'Every seat is a bot, and a watched table shows every seat\u2019s cards. A bot that runs out of chips buys in again for 200 bb in its seat; one that stops stands up and another sits down.';
 }
 function show(s) {                                // a table as it stands: its seats, and a hand in play from its deal
   clearHand();

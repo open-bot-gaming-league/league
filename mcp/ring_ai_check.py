@@ -371,7 +371,7 @@ def main():
             assert watched == played, (watched, played)
             wait(lambda: all(plate(i).locator(".ai button", has_text="Change Player").count() == 1 for i in range(6)), 10,
                  "a chair of the watched table has no Change Player")
-            assert "watching your own table" in page.locator("#note").inner_text(), page.locator("#note").inner_text()
+            assert page.locator("body.playing").count() == 0 and page.locator("#note").count() == 0  # watching, said by no note
             plate(4).locator(".ai button", has_text="Change Player").click()
             wait(lambda: page.locator("#chair").is_visible(), 10, "no Change Player dialog for chair 4")
             sit = page.locator('#chair-choices button[data-to="me"]')

@@ -370,6 +370,38 @@ def main():
                 page.set_viewport_size(size)
                 page.wait_for_timeout(400)
 
+        @step("KEYS-HELP: no notes under the table; at the person's decision a (?) beside the moves, in the dock, lists the keys; "
+              "its bubble wholly on screen at 1280 and 390 wide; with no decision it is gone")
+        def _():
+            wait(lambda: page.locator("#actions button[data-key=F]").count() == 1, 5, "no Fold button at the person's decision")
+            assert page.locator("#note, #side .note").count() == 0, "a note under the table"
+            assert "Space pauses" not in page.locator("#side").inner_text()
+            was = page.viewport_size
+            for width in (1280, 390):
+                page.set_viewport_size({"width": width, "height": 844})
+                page.wait_for_timeout(300)
+                q = page.locator("#keys-help .help-q")
+                wait(q.is_visible, 5, "no keys help beside the moves at %d" % width)
+                q.click()
+                text = page.locator("#keys-help .help-text")
+                wait(text.is_visible, 3, "the keys help did not open at %d" % width)
+                said = " ".join(text.inner_text().split())
+                assert all(k in said for k in ("F fold", "C check or call", "R or Enter", "1", "6 pick a size", "Space pauses")), said
+                fit = page.evaluate("""() => { const q = document.querySelector('#keys-help .help-q').getBoundingClientRect(),
+                  t = document.querySelector('#keys-help .help-text').getBoundingClientRect(),
+                  d = document.getElementById('dock').getBoundingClientRect(),
+                  hit = [...document.querySelectorAll('#actions button, #turn')].filter(e => { const r = e.getBoundingClientRect();
+                    return e.id !== 'turn' && r.left < q.right && r.right > q.left && r.top < q.bottom && r.bottom > q.top; }).map(e => e.textContent);
+                  return {inDock: q.left >= d.left && q.right <= d.right && q.top >= d.top && q.bottom <= d.bottom,
+                          left: t.left, right: t.right, hit}; }""")
+                assert fit["inDock"] and fit["left"] >= 0 and fit["right"] <= width and not fit["hit"], (width, fit)
+                if os.environ.get("OBGL_BROWSER_SHOTS"):
+                    page.screenshot(path=os.path.join(os.environ["OBGL_BROWSER_SHOTS"], "keys-help-%d.png" % width))
+                page.keyboard.press("Escape")
+                wait(text.is_hidden, 3, "Escape did not close the keys help")
+            page.set_viewport_size(was)
+            page.wait_for_timeout(300)
+
         @step("HEADER-KEYS: at the person's decision, Enter, R, F, C, K and Space on a focused header link send no move")
         def _():
             wait(lambda: page.locator("#actions button[data-key=F]").count() == 1, 5, "no Fold button at the person's decision")
@@ -411,6 +443,8 @@ def main():
             page.keyboard.press("f")
             wait(lambda: len(Fake.acts) == n + 1, 2, "F sent no move awake: the step cannot see the guard")
             assert Fake.acts[-1].get("kind") == "fold", Fake.acts[-1]
+            wait(lambda: page.locator("#actions button").count() == 0, 5, "the moves stayed after folding")
+            assert page.locator("#keys-help").is_hidden(), "the keys help outlasted the moves"
 
         @step("AGENT: at a table played, asleep asks nothing; awake, a move made elsewhere is shown and keeps it awake")
         def _():

@@ -56,15 +56,18 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:18px;padding:16p
 #log li.stopped{color:var(--muted);font-style:italic}#chair-left{color:var(--warm)}
 .compile{font-size:13px;margin:8px 0}
 #unsaved{font-size:12px;margin:6px 0 0}#unsaved a{color:var(--accent)}
-.note{font-size:11px;color:var(--muted);border-top:1px solid #ffffff10;padding-top:8px;margin-top:12px}
 #stage{min-width:0;display:flex;flex-direction:column;gap:10px}
 .seat.you{border-color:#7fd6a8aa}
 .keys{display:none}.playing .keys{display:block}
 kbd{font:700 .75em ui-monospace,monospace;background:#0005;border:1px solid #fff3;border-radius:4px;padding:0 4px;color:#fffc;margin-left:6px}
-.keys kbd{margin:0 1px}
+#keys-help kbd{margin:0 1px}
 /* the dock: the person's moves, and the sizer above them */
 #dock{max-width:620px;width:100%;margin:0 auto;display:flex;flex-direction:column;gap:8px}
 #dock[hidden]{display:none}
+#dock{position:relative}  /* for the keys' help (?), at the right of the turn line */
+#keys-help{position:absolute;top:8px;right:8px;margin:0;color:var(--muted)}
+#keys-help[hidden]{display:none}
+#turn{padding-right:28px}
 #turn{min-height:20px;text-align:center;color:var(--muted)}#turn b{color:var(--warm)}
 #actions{display:grid;grid-template-columns:1fr 1fr 1.35fr;gap:8px}
 #actions:empty{display:none}
@@ -116,14 +119,14 @@ body.with-league-header #top .brand{display:none}
   #actions{gap:6px}
   #actions button{font-size:14px;padding:7px 4px;border-radius:8px;white-space:nowrap;min-width:0}
   #actions button.bet{font-size:clamp(11px,1.45cqw,14px)}  /* the wager on one line, smaller in the narrowest panel (from 1100 px) */
-  #actions button kbd{display:none}  /* no room for a key on each move: the keys are listed under the table */
+  #actions button kbd{display:none}  /* no room for a key on each move: the keys' help bubble lists them */
   #detents{gap:4px}#detents button{padding:3px 2px;font-size:12px;white-space:nowrap}#detents kbd{display:none}
   #trackrow{gap:8px}#track,#size-range{height:26px}
   #size-amount{font-size:14px;width:64px;padding:4px 6px}
 }
 @media (max-width:640px){#top{padding:8px 10px}main{padding:8px}#table{aspect-ratio:3/4}.seat{min-width:92px;max-width:110px;padding:5px 7px}.seat .name{font-size:11px}.seat #ai-help{padding:0 3px;line-height:12px}.seat #ai-help .wide{display:none}.seat .stack,.seat .said{font-size:10px}.brand small{display:none}.tablemark{display:none}#felt{left:8%;right:8%;top:12%;bottom:14%}}
-@media (max-width:640px){.ctl{gap:6px;flex-wrap:wrap;width:100%}.speed input{width:56px}#actions button{font-size:14px;padding:12px 4px}#actions button.bet{flex-direction:column;gap:0;line-height:1.15}kbd{display:none}}
-@media (pointer:coarse) and (hover:none){kbd{display:none}}
+@media (max-width:640px){.ctl{gap:6px;flex-wrap:wrap;width:100%}.speed input{width:56px}#actions button{font-size:14px;padding:12px 4px}#actions button.bet{flex-direction:column;gap:0;line-height:1.15}#dock button kbd{display:none}}
+@media (pointer:coarse) and (hover:none){kbd{display:none}#keys-help{display:none}}  /* a touch screen has no keys */
 @media (prefers-reduced-motion:reduce){.dealer,.seat{transition:none}}
 /* asleep: the pause screen over the table (ring.js) */
 #asleep{position:fixed;inset:0;z-index:100000;display:flex;align-items:center;justify-content:center;background:#090b0fe6;text-align:center}
