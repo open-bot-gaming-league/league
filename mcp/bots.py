@@ -35,8 +35,9 @@ being checked at a time. An account has at most one open submission: starting an
 drops the first and its uploads, unless it declares the same files under
 the same name, which picks the first up where it left off.
 
-A submission names its division (division_pool.DIVISIONS; League if it names
-none), and its version keeps it: a division is never changed after.
+A submission names its division (division_pool.OPEN: Practice is not open;
+League if it names none), and its version keeps it: a division is never
+changed after.
 
 A submission gives its version's number, a semver (MAJOR.MINOR.PATCH),
 which the version is shown by; "version" stays the league's own count of
@@ -799,11 +800,13 @@ class Bots:
 
 
 def _division(body: Mapping) -> str:
-    """The division a submission asks for (division_pool.DIVISIONS; League if it
+    """The division a submission asks for (division_pool.OPEN; League if it
     names none), or Refused."""
     division = body.get("division", division_pool.LEAGUE)
-    if division not in division_pool.DIVISIONS:
-        raise Refused(400, ["division: " + ", ".join(division_pool.DIVISIONS[:-1]) + " or " + division_pool.DIVISIONS[-1]])
+    if division == division_pool.PRACTICE:
+        raise Refused(400, [division_pool.NOT_OPEN])
+    if division not in division_pool.OPEN:
+        raise Refused(400, ["division: " + " or ".join(division_pool.OPEN)])
     return division
 
 

@@ -47,16 +47,16 @@ type BotVersion struct {
 // Divisions are the divisions a version can be submitted to, fixed once it is:
 //
 //   - beginner: it plays the five beginner fish.
-//   - practice: it plays bots other coaches have entered in League, with
+//   - league: it plays bots other coaches have entered in League, with
 //     beginner fish in the seats until enough other coaches have League
-//     bots. It never defends.
-//   - league: the same as practice, and for 7 days after the league
-//     accepts it, it also defends in other coaches' sessions if it is a
-//     six-seat build. One bot per
+//     bots, and for 7 days after the league accepts it, it also defends
+//     in other coaches' sessions if it is a six-seat build. One bot per
 //     coach at any session table. A League entry can't be withdrawn.
 //
-// To choose differently, submit again: the same files are not uploaded twice.
-var Divisions = []string{"beginner", "practice", "league"}
+// To choose differently, submit again: the same files are not uploaded
+// twice. (A version submitted to practice, before it closed, is listed as
+// a Practice Bot and plays no more sessions.)
+var Divisions = []string{"beginner", "league"}
 
 // semverRe is a version's number as the league takes it (bots.py's SEMVER).
 var semverRe = regexp.MustCompile(`^(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})$`)

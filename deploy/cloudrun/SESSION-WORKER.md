@@ -111,7 +111,8 @@ They need:
    shas, so a file already there is the same file.
 
    A Beginner version's sessions draw only from the house pool. A
-   Practice or League version's sessions (the Lightweight pool) also
+   League version's sessions (the Lightweight pool; Practice, which drew
+   it too, is closed) also
    draw coaches' League versions of the last week
    (`mcp/division_pool.py`), seated before the house bots, which fill
    the chairs left. **No two bots of one coach sit at a session's

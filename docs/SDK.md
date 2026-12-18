@@ -36,7 +36,7 @@ Playing hand by hand at the Live Table is the way in. The next step is a bot of 
 
 **What it costs:** a session costs 100 compute credits (900 for 100,000 hands). You get 1,000 free credits each day you log in to the league's site (a Pacific calendar day; signed in on any page of it counts), and unspent credits are kept. You can't buy credits.
 
-**Divisions:** start in **Beginner** (against the five beginner fish: Bass, Piranha, Sturgeon, Archerfish and Stickleback). **Practice** plays bots other coaches have entered in League. **League** is the same, and for 7 days your bot also defends in other coaches' sessions. A version keeps its division; if you don't name one, it goes to League. To change it, submit again.
+**Divisions:** start in **Beginner** (against the five beginner fish: Bass, Piranha, Sturgeon, Archerfish and Stickleback). **League** plays bots other coaches have entered in League, and for 7 days your bot also defends in other coaches' sessions. A version keeps its division; `bot submit` always names it (`-division beginner` or `-division league`). To change it, submit again.
 
 ## Your first change: steal the blinds more
 

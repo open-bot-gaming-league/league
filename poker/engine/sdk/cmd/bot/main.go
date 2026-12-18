@@ -16,20 +16,17 @@
 // (-division, always given: on a submit without -wasm, the version's), and keeps it:
 //
 //   - beginner: it plays the five beginner fish.
-//   - practice: it plays bots other coaches have entered in League, with
+//   - league: it plays bots other coaches have entered in League, with
 //     beginner fish in the seats until enough other coaches have League
-//     bots. It never defends.
-//   - league: the same as practice, and for 7 days after the
-//     league accepts it, it also defends in other coaches' sessions if it
-//     is a six-seat build. One
-//     bot per coach at any session table. A League entry can't be
-//     withdrawn.
+//     bots, and for 7 days after the league accepts it, it also defends
+//     in other coaches' sessions if it is a six-seat build. One bot per
+//     coach at any session table. A League entry can't be withdrawn.
 //
 // To choose differently, submit again: files the league has are not sent
 // twice.
 //
-//	go run ./sdk/cmd/bot submit -name mybot -version 1.0.3 -wasm bot.wasm [-data dir] -division beginner|practice|league [-size 10000|100000]
-//	go run ./sdk/cmd/bot submit -name mybot [-version 1.0.3] -division beginner|practice|league [-size 10000|100000]   # play it again
+//	go run ./sdk/cmd/bot submit -name mybot -version 1.0.3 -wasm bot.wasm [-data dir] -division beginner|league [-size 10000|100000]
+//	go run ./sdk/cmd/bot submit -name mybot [-version 1.0.3] -division beginner|league [-size 10000|100000]   # play it again
 //	go run ./sdk/cmd/bot list
 //	go run ./sdk/cmd/bot status SUBMISSION   # where a submission stands
 //	go run ./sdk/cmd/bot report [-log] [-seat NAME] SESSION   # how a session went: its result and each opponent
@@ -85,15 +82,15 @@ func main() {
 const divisionHelp = `the division the version plays in, fixed once submitted (required; without -wasm,
 the division of the version to play):
 beginner: it plays the five beginner fish.
-practice: it plays bots other coaches have entered in League, with beginner
-  fish in the seats until enough other coaches have League bots. It never defends.
-league: the same as practice, and for 7 days after the league accepts it, it
-  also defends in other coaches' sessions. One bot per coach at any session
-  table. A League entry can't be withdrawn.
+league: it plays bots other coaches have entered in League, with beginner
+  fish in the seats until enough other coaches have League bots, and for 7
+  days after the league accepts it, it also defends in other coaches'
+  sessions. One bot per coach at any session table. A League entry can't be
+  withdrawn.
 To choose differently, submit again.`
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: bot submit -name NAME -version MAJOR.MINOR.PATCH -wasm FILE [-data DIR] -division beginner|practice|league [-size 10000|100000]\n       bot submit -name NAME [-version MAJOR.MINOR.PATCH] -division beginner|practice|league [-size 10000|100000]\n       bot list\n       bot status SUBMISSION\n       bot report [-log] [-seat NAME] SESSION")
+	fmt.Fprintln(os.Stderr, "usage: bot submit -name NAME -version MAJOR.MINOR.PATCH -wasm FILE [-data DIR] -division beginner|league [-size 10000|100000]\n       bot submit -name NAME [-version MAJOR.MINOR.PATCH] -division beginner|league [-size 10000|100000]\n       bot list\n       bot status SUBMISSION\n       bot report [-log] [-seat NAME] SESSION")
 	os.Exit(2)
 }
 

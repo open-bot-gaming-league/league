@@ -395,7 +395,7 @@ func TestSubmitBotAsksForItsTrack(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, "bot.wasm"), []byte("\x00asm\x01\x00\x00\x00"))
 	wasm := filepath.Join(dir, "bot.wasm")
-	for _, division := range []string{"beginner", "practice"} {
+	for _, division := range []string{"beginner", "league"} {
 		f.mu.Lock()
 		f.state, f.looks = "open", 0
 		f.mu.Unlock()
@@ -403,13 +403,13 @@ func TestSubmitBotAsksForItsTrack(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if f.asked[0]["division"] != "beginner" || f.asked[1]["division"] != "practice" {
+	if f.asked[0]["division"] != "beginner" || f.asked[1]["division"] != "league" {
 		t.Errorf("asked %v", f.asked)
 	}
-	// None, or one the league has not: refused here, before anything is sent.
-	for _, division := range []string{"", "lightweight"} {
+	// None, one the league has not, or practice (not open): refused here, before anything is sent.
+	for _, division := range []string{"", "lightweight", "practice"} {
 		if _, err := table.SubmitBot(context.Background(), SubmitOptions{Name: "mybot", Semver: "1.0.0", Wasm: wasm, Division: division}); err == nil ||
-			!strings.Contains(err.Error(), "beginner, practice, league") || len(f.asked) != 2 {
+			!strings.Contains(err.Error(), "beginner, league") || len(f.asked) != 2 {
 			t.Errorf("%q: %v after %d asks", division, err, len(f.asked))
 		}
 	}

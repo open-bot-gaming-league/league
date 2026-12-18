@@ -219,10 +219,11 @@ async def test_a_submission_becomes_a_version_and_its_files_are_kept_by_sha256(e
 @pytest.mark.asyncio
 async def test_the_list_gives_each_version_its_division_and_one_from_before_divisions_is_beginner(env):
     bots, _ = env
-    sub = await bots.create(ALICE, {**manifest(), "division": "practice"})
+    sub = await bots.create(ALICE, {**manifest(), "division": "beginner"})
     upload_all(bots, sub, by_sha(WASM))
     bot = (await checked(bots, ALICE, sub["id"]))["bot"]
-    assert bot["division"] == "practice"
+    bot = {**bot, "division": "practice"}  # as one filed before Practice closed is kept
+    await bots.store.update("account-bots", ALICE, lambda i: {**i, "versions": [bot]})
     old = {k: v for k, v in bot.items() if k != "division"} | {"name": "older"}  # as a version filed before divisions is kept
     await bots.store.update("account-bots", ALICE, lambda i: {**i, "versions": [*i["versions"], old]})
     assert [(v["name"], v["division"]) for v in (await bots.list(ALICE))["bots"]] == [("mybot", "practice"), ("older", "beginner")]

@@ -68,6 +68,17 @@ class World:
     def submit(self, account, name="mybot", wasm=WASM, **body):
         return asyncio.run(submit(self.bots, account, wasm=wasm + name.encode() + account.encode() + os.urandom(4), name=name, **body))
 
+    def practice(self, account, name="mybot"):
+        """A Practice version, as one filed before Practice closed: filed
+        (to Beginner, as none is now filed to Practice), then kept as a
+        Practice one."""
+        bot = self.submit(account, name, division="beginner")["bot"]
+
+        def moved(i):
+            return {**i, "versions": [{**e, "division": "practice"} if e == bot else e for e in i["versions"]]}
+        asyncio.run(self.store.update("account-bots", account, moved))
+        return {**bot, "division": "practice"}
+
     def start(self, account=ME, bot="mybot", **kw):
         started = asyncio.run(self.starter.start(account, bot, **kw))
         return started, asyncio.run(self.store.get("sessions", started["session"]))
@@ -110,17 +121,19 @@ def test_divisions_and_their_pools():
 
 def test_a_submission_names_its_division_league_if_none_and_only_league_is_pooled(sessionplan, fish_file, tmp_path):
     w = World(sessionplan, fish_file, tmp_path)
-    w.submit("github:3", "p0", division="practice")
-    assert w.pool() is None  # a Practice filing leaves the pool record alone (every filing would contend for it)
+    w.submit("github:3", "b0", division="beginner")
+    assert w.pool() is None  # a Beginner filing leaves the pool record alone (every filing would contend for it)
     assert w.submit("github:2")["bot"]["division"] == "league"
     assert w.pool() == {"entries": [{"account": "github:2", "name": "mybot", "version": 1, "created_at": int(NOW)}]}
-    assert w.submit("github:3", "p", division="practice")["bot"]["division"] == "practice"
     assert w.submit("github:3", "b", division="beginner")["bot"]["division"] == "beginner"
-    assert len(w.pool()["entries"]) == 1  # Practice and Beginner: filed, not pooled
+    assert len(w.pool()["entries"]) == 1  # Beginner: filed, not pooled
+    with pytest.raises(Refused) as e:
+        w.submit("github:3", "p", division="practice")
+    assert e.value.status == 400 and e.value.problems == ["Practice is not open: submit to beginner or league"]
     for bad in ({"division": "lightweight"}, {"division": None}, {"division": ["league"]}, {"division": 1}):
         with pytest.raises(Refused) as e:
             w.submit("github:2", "bad", **bad)
-        assert e.value.status == 400
+        assert e.value.status == 400 and e.value.problems == ["division: beginner or league"]
 
 
 def test_a_heads_up_version_never_enters_the_pool(sessionplan, fish_file, tmp_path):
@@ -138,12 +151,11 @@ def _league(w, n, start=10):
         w.submit(f"github:{start + i}")
 
 
-@pytest.mark.parametrize("division", ["league", "practice"])
 @pytest.mark.parametrize("n", [0, 2, 7])
-def test_a_lightweight_session_seats_five_defenders_the_pool_first_and_fish_fill_never_perch(sessionplan, fish_file, tmp_path, n, division):
+def test_a_lightweight_session_seats_five_defenders_the_pool_first_and_fish_fill_never_perch(sessionplan, fish_file, tmp_path, n):
     w = World(sessionplan, fish_file, tmp_path)
     _league(w, n)
-    w.submit(ME, division=division)
+    w.submit(ME, division="league")
     _, ix = w.start()
     plan = ix["plan"]
     assert ix["pool"] == "lightweight" and plan.get("league", 0) == n
@@ -206,11 +218,11 @@ def test_a_version_from_before_divisions_plays_beginner(sessionplan, fish_file, 
 def test_practice_old_and_own_versions_are_never_drawn(sessionplan, fish_file, tmp_path):
     w = World(sessionplan, fish_file, tmp_path)
     w.submit("github:2", "league")
-    w.submit("github:3", "practice", division="practice")
+    w.practice("github:3", "practice")
     w.submit(ME, "mine")
     w.now[0] = NOW + dp.WINDOW + 1
     w.submit("github:4", "fresh")  # NOW + a week + 1: github:2's is past the window
-    w.submit(ME, division="practice")
+    w.submit(ME)
     _, ix = w.start()
     assert [e["name"] for e in ix["plan"]["pool"] if e.get("account")] == ["fresh v1"]
 
@@ -257,7 +269,7 @@ def test_same_labels_get_names_of_their_own(sessionplan, fish_file, tmp_path):
     assert sorted(names) == ["mybot v1 #2", "mybot v1 #3"] and ix["plan"]["challenger"]["name"] == "mybot v1"
 
 
-@pytest.mark.parametrize("division", ["league", "practice", "beginner"])
+@pytest.mark.parametrize("division", ["league", "beginner"])
 def test_the_index_names_the_division_and_each_coachs_bot_and_version(sessionplan, fish_file, tmp_path, division):
     """What the boards read from a session's index: the challenger's
     division (Practice and League share a pool), and each coach's version
@@ -437,7 +449,7 @@ def test_a_defense_session_is_in_each_defending_coachs_list(sessionplan, fish_fi
     week), and in no one else's; only the owner is charged."""
     w = World(sessionplan, fish_file, tmp_path)
     _league(w, 2)
-    w.submit("github:30", division="practice")  # plays the pool, never defends
+    w.practice("github:30")  # never defends
     w.submit(ME)
     started, ix = w.start()
     sid = started["session"]
@@ -446,3 +458,20 @@ def test_a_defense_session_is_in_each_defending_coachs_list(sessionplan, fish_fi
         assert got["ids"] == [sid] and got["queued"] == {sid: ix["queued_at"]}, a
     assert asyncio.run(w.store.get("account-sessions", "github:30")) is None
     assert asyncio.run(w.store.get("credits", "github:10")) is None
+
+
+def test_a_practice_version_plays_no_more_sessions(sessionplan, fish_file, tmp_path):
+    """Practice is not open: a version filed to it before keeps its record
+    (listed as Practice) but a session for it is refused, charging
+    nothing, and none is started in Practice by name."""
+    w = World(sessionplan, fish_file, tmp_path)
+    _league(w, 2)
+    kept = w.practice(ME)
+    credits = asyncio.run(w.store.get("credits", ME))
+    with pytest.raises(QueueError, match=r"mybot 1\.0\.\d+ is a Practice version, and Practice is not open: "
+                                         "submit it again to beginner or league"):
+        w.start()
+    with pytest.raises(QueueError, match="^Practice is not open: submit to beginner or league$"):
+        w.start(division="practice")
+    assert asyncio.run(w.store.get("credits", ME)) == credits
+    assert [(v["version"], v["division"]) for v in asyncio.run(w.bots.list(ME))["bots"]] == [(kept["version"], "practice")]

@@ -570,7 +570,7 @@ async def test_a_semver_in_two_divisions_needs_its_division(sessionplan, pool_fi
     with pytest.raises(QueueError, match="mybot 1.0.0 is a version in beginner and league: say which division") as e:
         await starter.start(ME, "mybot", "1.0.0")
     assert e.value.status == 409 and not ran.requests
-    with pytest.raises(QueueError, match="division: beginner or practice or league"):
+    with pytest.raises(QueueError, match="^division: beginner or league$"):
         await starter.start(ME, "mybot", "1.0.0", division="lightweight")
     with pytest.raises(QueueError, match="you have no bot 'mybot' at version 2.0.0 in beginner"):
         await starter.start(ME, "mybot", "2.0.0", division="beginner")

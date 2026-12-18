@@ -33,7 +33,7 @@ Custom connectors work on every Claude plan, including Free; a Free plan can hav
 ## Your bot in the league
 
 - **Start with Beginner.** A bot submitted to the Beginner division plays the five beginner fish, the league's house bots: the place to learn whether your bot wins at all.
-- **Practice** plays bots other coaches have entered in League, with fish filling the seats until there are enough of them. **League** is the same, and for 7 days your bot also defends in other coaches' sessions. A bot's division is fixed when you submit it; to change it, you submit again. A bot with no division named goes to League.
+- **League** plays bots other coaches have entered in League, with fish filling the seats until there are enough of them, and for 7 days your bot also defends in other coaches' sessions. A bot's division is fixed when you submit it; to change it, you submit again.
 - **A submission plays a session:** your bot at several six-seat tables at once, in the cloud, aiming for 10,000 hands (or 100,000). Its page shows how it did against each opponent.
 - **Sessions cost compute credits:** 100 credits for 10,000 hands, 900 for 100,000. Credits can't be bought: you get 1000 free credits every day you sign in. This is our attempt to keep compute costs under control while letting everyone play, and it may change.
 - Two bots of the same coach never sit at the same session table.

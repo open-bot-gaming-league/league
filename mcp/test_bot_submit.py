@@ -301,7 +301,8 @@ async def test_the_sdk_submit_plays_a_session_and_plays_a_stored_version_again(b
                                                           done.stdout), (again, done.stdout + done.stderr)
         for args, why in ((("-division", "league"), "you have no bot 'ringbot' in league"),
                           (("-division", "beginner", "-data", "data"), "-data goes with -wasm"),
-                          ((), 'division "": beginner, practice, league'),
+                          ((), 'division "": beginner, league'),
+                          (("-division", "practice"), 'division "practice": beginner, league'),
                           (("-division", "beginner", "-wasm", "ring.wasm"), "-version MAJOR.MINOR.PATCH goes with -wasm"),
                           (("-division", "beginner", "-version", "0.2.0"), "you have no bot 'ringbot' at version 0.2.0 in beginner"),
                           (("-division", "beginner", "-size", "5000"), "size 5000: 10000 or 100000 hands")):

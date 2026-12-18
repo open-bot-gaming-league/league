@@ -158,9 +158,8 @@ words. Then:
   calendar day), and unspent credits are kept; your program token's
   calls don't count as a log in.
 - **Start with Beginner.** In the Beginner division their bot plays the five
-  beginner fish. Practice plays bots other coaches have entered in League;
-  League is the same, and the bot also defends in other coaches' sessions
-  for 7 days. A version keeps its division; to change it, they submit again.
+  beginner fish. League plays bots other coaches have entered in League,
+  and the bot also defends in other coaches' sessions for 7 days. A version keeps its division; to change it, they submit again.
   `bot submit` always names the division (`-division`).
 - Their coding agent builds the bot and submits it with one command,
   `bot submit`, which uploads it and plays its session. Offer this prompt to paste into it:

@@ -157,8 +157,8 @@ class SessionStarter:
         queued by the first start that gives it, found by any later one.
         It draws from its version's division's pool: its defenders are the
         house fish (a Beginner version), or drawn from the Lightweight pool
-        with fish filling the chairs it leaves (a Practice or League one:
-        defenders).
+        with fish filling the chairs it leaves (a League one: defenders).
+        A Practice version (filed before Practice closed) is refused.
         Raises QueueError for one it refuses (no such bot, a heads-up bot,
         anything SessionQueue.add refuses), with a sentence the coach can act on."""
         if not isinstance(bot, str) or not bot or not (
@@ -167,8 +167,10 @@ class SessionStarter:
         if request is not None and not (isinstance(request, str) and REQUEST.fullmatch(request)):
             raise QueueError("a request key is 16 to 100 of A-Z a-z 0-9 _ - (a random one, made once per start: a UUID will do)")
         size = credits.DEFAULT_SIZE if size is None else size  # SessionQueue.add refuses one that is not a size
-        if division is not None and division not in division_pool.DIVISIONS:
-            raise QueueError("division: " + " or ".join(division_pool.DIVISIONS))
+        if division == division_pool.PRACTICE:
+            raise QueueError(division_pool.NOT_OPEN)
+        if division is not None and division not in division_pool.OPEN:
+            raise QueueError("division: " + " or ".join(division_pool.OPEN))
         try:
             entry = await self.bots.version(account, bot, version, division)
         except Refused as e:
@@ -201,6 +203,9 @@ class SessionStarter:
         Raises QueueError for one it refuses."""
         label = f"{entry['name']} v{entry['version']}"  # its seat's name, as the session pages know it
         division = division_pool.division_of(entry)
+        if division not in division_pool.OPEN:  # filed before Practice closed: kept, but plays no more
+            raise QueueError(f"{label_of(entry)} is a Practice version, and Practice is not open: "
+                             "submit it again to beginner or league")
         module = entry["wasm"]["sha256"]
         # The artifact the league compiled of the module when it checked it
         # (bots.Bots._native), if there is one: a wave loads the bot from it.

@@ -333,13 +333,14 @@ A version is submitted to a division, `-division` (always given), and
 keeps it (`list` and Your bots say which):
 
 - `beginner`: it plays the five beginner fish.
-- `practice` (a Practice Bot): it plays bots other coaches have entered in
+- `league` (a League Bot): it plays bots other coaches have entered in
   League, with beginner fish in the seats until enough other coaches have
-  League bots. It never defends.
-- `league` (a League Bot): the same as practice, and for 7
-  days after the league accepts it, it also defends in other coaches'
-  sessions. One bot per coach at any session table. A League entry can't
-  be withdrawn.
+  League bots, and for 7 days after the league accepts it, it also defends
+  in other coaches' sessions. One bot per coach at any session table. A
+  League entry can't be withdrawn.
+
+Practice is not open: a version submitted to it before it closed is
+listed as a Practice Bot and plays no more sessions.
 
 To choose differently, submit again: the files are not sent twice.
 

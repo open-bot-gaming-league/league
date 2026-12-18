@@ -528,9 +528,10 @@ def _register_session_tools(server: MCPServer, starter: SessionStarter, account:
         `bot submit` with no -wasm does): it plays
         about a minute at each of several six-seat tables at once, in the
         cloud, and its report is at url. Who it plays is its version's
-        division: a Beginner version plays five house fish; a Practice or
-        League one plays other coaches' League versions, with fish filling
-        the seats they leave. bot is the
+        division: a Beginner version plays five house fish; a League one
+        plays other coaches' League versions, with fish filling the seats
+        they leave (Practice is not open: a Practice version plays no
+        more sessions). bot is the
         bot's name as submitted; version, its semver as submitted ("1.0.3";
         default: its highest semver; a version submitted before semvers: the
         number the league gave it); division, the version's division

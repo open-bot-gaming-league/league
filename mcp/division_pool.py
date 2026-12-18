@@ -13,6 +13,10 @@ in it: it defends in other coaches' Lightweight sessions). One filed before
 divisions is a Beginner one. To move a bot to another division its coach submits
 it again. A session's pool is its challenger's (pool_of).
 
+Practice is not open (OPEN): no version is submitted to it, and none plays
+a session in it, but those filed before stay listed and their sessions
+readable.
+
 The store has no queries across accounts, so the pool is one record kept
 in step with the versions: a League version enters it in the transaction
 that files it (bots.Bots.check), and an account's versions leave it when
@@ -30,7 +34,9 @@ from typing import Any
 KEY = ("division-pool", "lightweight")
 WINDOW = 7 * 24 * 60 * 60  # a version is drawn for this long after it was filed
 BEGINNER, PRACTICE, LEAGUE = "beginner", "practice", "league"
-DIVISIONS = (BEGINNER, PRACTICE, LEAGUE)
+DIVISIONS = (BEGINNER, PRACTICE, LEAGUE)  # every division a record may name
+OPEN = (BEGINNER, LEAGUE)  # the divisions a version is submitted to, and plays sessions in, now
+NOT_OPEN = "Practice is not open: submit to beginner or league"
 LIGHTWEIGHT = "lightweight"
 POOLS = (BEGINNER, LIGHTWEIGHT)
 
