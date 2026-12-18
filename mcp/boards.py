@@ -173,18 +173,15 @@ def version_key(account: str, bot: str, version: int) -> str:
     return f"{account}~{bot}~{version}"
 
 
-def exact_points(*summed: Mapping[str, Any]) -> dict:
-    """{"points_q": the entries' points summed exactly}, or {} if one of
-    them has only its float (filed before points_q was)."""
-    if not all("points_q" in e for e in summed):
-        return {}
-    return {"points_q": str(sum((Fraction(e["points_q"]) for e in summed), Fraction(0)))}
+def exact_points(*summed: Mapping[str, Any]) -> str:
+    """The entries' points_q summed, exactly."""
+    return str(sum((Fraction(e["points_q"]) for e in summed), Fraction(0)))
 
 
 def logged(log: Mapping[str, Any] | None, sid: str, at: float, row: Mapping[str, Any]) -> dict:
     """A version's log (module docstring) with session `sid`'s row added,
     closed at `at`."""
-    entries = [{"sid": sid, "at": at, **{k: row[k] for k in SUMS}, "sumsq": row["sumsq"], **exact_points(row)},
+    entries = [{"sid": sid, "at": at, **{k: row[k] for k in SUMS}, "sumsq": row["sumsq"], "points_q": row["points_q"]},
                *(log or {}).get("entries", [])]
     entries.sort(key=lambda e: e["at"], reverse=True)
     kept, hands = [], 0
@@ -196,7 +193,7 @@ def logged(log: Mapping[str, Any] | None, sid: str, at: float, row: Mapping[str,
     while len(kept) > ENTRIES_MAX:
         newer, older = kept[-2], kept[-1]
         kept[-2:] = [{"sid": "merged", "at": newer["at"], **{k: newer[k] + older[k] for k in SUMS},
-                      "sumsq": str(int(newer["sumsq"]) + int(older["sumsq"])), **exact_points(newer, older)}]
+                      "sumsq": str(int(newer["sumsq"]) + int(older["sumsq"])), "points_q": exact_points(newer, older)}]
     return {"sessions": (log or {}).get("sessions", 0) + row["sessions"], "entries": kept}
 
 
@@ -205,7 +202,7 @@ def standing(row: Mapping[str, Any], log: Mapping[str, Any], at: float) -> dict:
     entries = log["entries"]
     return {"account": row["account"], "bot": row["bot"], "version": row["version"], "sessions": log["sessions"],
             **{k: sum(e[k] for e in entries) for k in SUMS},
-            "sumsq": str(sum(int(e["sumsq"]) for e in entries)), **exact_points(*entries), "updated": at}
+            "sumsq": str(sum(int(e["sumsq"]) for e in entries)), "points_q": exact_points(*entries), "updated": at}
 
 
 async def board(store: AuthStore, sid: str) -> bool:
@@ -254,7 +251,6 @@ async def board(store: AuthStore, sid: str) -> bool:
 # ---- reading the boards ---------------------------------------------------------------
 
 BOARDS = ("bb100", "points")  # a board: by bb/100 (the premier board), or by placement points a table
-ROWS = ("versions", "coaches")  # a row a version, or a coach's best-ranked version
 TOP = 100  # the most rows a board answers
 CACHE_S = 60.0  # how long the standings read are kept
 FAILED_S = 5.0  # how long a failed read is kept before another is tried
@@ -280,53 +276,45 @@ def row(st: Mapping[str, Any]) -> dict:
             "points_per_table": st["points"] / st["tables"] if st["tables"] else 0.0}
 
 
-def rank(standings: Mapping[str, Mapping[str, Any]], board: str, rows: str) -> list[dict]:
-    """A board's rows, best first, numbered (equal scores share a rank,
-    the next after them skips): each version with a League session of its
-    own and a hand sampled, scored by bb/100 (board "bb100") or points a
-    table ("points"); ties then by more hands, then by label. With rows
-    "coaches", each coach's best-ranked version only."""
-    ranked = [(st["account"], exact(st, board), row(st)) for st in standings.values()
-              if st["sessions"] >= 1 and st["hands"] > 0]
-    ranked.sort(key=lambda a: (-a[1], -a[2]["hands"], a[2]["label"]))
-    if rows == "coaches":
-        seen: set[str] = set()
-        ranked = [a for a in ranked if not (a[0] in seen or seen.add(a[0]))]
+def rank(standings: Mapping[str, Mapping[str, Any]], board: str) -> list[dict]:
+    """A board's rows, a row a version, best first, numbered (equal scores
+    share a rank, the next after them skips): each version with a League
+    session of its own and a hand sampled, scored by bb/100 (board
+    "bb100") or points a table ("points"); ties then by more hands, then
+    by label."""
+    ranked = [(exact(st, board), row(st)) for st in standings.values() if st["sessions"] >= 1 and st["hands"] > 0]
+    ranked.sort(key=lambda a: (-a[0], -a[1]["hands"], a[1]["label"]))
     out: list[dict] = []
     last = None
-    for _, score, r in ranked:
+    for score, r in ranked:
         out.append({"rank": out[-1]["rank"] if out and score == last else len(out) + 1, **r})
         last = score
     return out
-
-
-# A standing filed before points_q has only its points' float sum: read
-# back to the nearest fraction with a denominator dividing lcm(1..9) =
-# 2520, exact while no more than 9 bots tied at any of its tables.
-POINTS_DENOMINATOR = 2520
 
 
 def exact(st: Mapping[str, Any], board: str) -> Fraction:
     """The score a board ranks a standing by, exact (the rows' floats are
     for showing: two equal scores can differ in their last bits): its net
     a hand ("bb100", in proportion to bb/100), or its points a table
-    (points_q; a standing without it, from its float)."""
+    (points_q)."""
     if board == "bb100":
         return Fraction(st["net"], st["hands"])
     if not st["tables"]:
         return Fraction(0)
-    if "points_q" in st:
-        return Fraction(st["points_q"]) / st["tables"]
-    return Fraction(st["points"]).limit_denominator(POINTS_DENOMINATOR) / st["tables"]
+    return Fraction(st["points_q"]) / st["tables"]
+
+
+class Unread(Exception):
+    """The standings could not be read, and there is no earlier read to give."""
 
 
 class Standings:
     """The boards as read: every standing (one scan), kept CACHE_S seconds.
-    Every caller while a read is under way waits for that one read and gets
-    its result or its failure. A failed read is kept FAILED_S seconds (no
-    read is tried before then); while one is kept, or when a read fails,
-    callers get the last good read, if there is one (its read_at says how
-    old), else the failure."""
+    Past that, a caller gets the last good read at once (its read_at says
+    how old) while one read again runs; with no good read yet, callers
+    wait for that one read. A failed read is kept FAILED_S seconds (no
+    read is tried before then); callers with no good read to get then get
+    Unread, a new one each, its cause the failure."""
 
     def __init__(self, store: AuthStore, clock: Callable[[], float] = time.time) -> None:
         self.store, self.clock = store, clock
@@ -338,41 +326,38 @@ class Standings:
         now = self.clock()
         if self._read is not None and now - self._read[0] < CACHE_S:
             return self._read
-        if self._failed is not None and now - self._failed[0] < FAILED_S:
-            if self._read is not None:
-                return self._read
-            raise self._failed[1]
-        if self._reading is None:
-            self._reading = asyncio.ensure_future(self._scan())
-        try:
-            # Shielded: a caller that goes away doesn't end the read the others wait on.
-            return await asyncio.shield(self._reading)
-        except Exception:
-            if self._read is not None:
-                return self._read
-            raise
+        if self._failed is None or now - self._failed[0] >= FAILED_S:
+            if self._reading is None:
+                self._reading = asyncio.ensure_future(self._scan())
+            if self._read is None:
+                # Shielded: a caller that goes away doesn't end the read the others wait on.
+                await asyncio.shield(self._reading)
+        if self._read is not None:
+            return self._read
+        raise Unread("the boards could not be read") from self._failed[1]
 
-    async def _scan(self) -> tuple[float, dict[str, dict]]:
+    async def _scan(self) -> None:
+        """One read: its result kept, or its failure (never raised: no
+        caller need be waiting for it)."""
         at = self.clock()
         try:
             self._read = (at, await self.store.scan(STANDING))
-            return self._read
         except Exception as e:
             self._failed = (self.clock(), e)
             log.warning("boards: reading the standings failed: %r%s", e,
                         "; serving the read of %.0f" % self._read[0] if self._read else "")
-            raise
         finally:
             self._reading = None
 
-    async def board(self, board: str, rows: str) -> dict:
-        """GET /table/boards/api?board=&rows= (defaults bb100, versions):
-        {board, rows, read_at, ranked, standings}; read_at: when the
-        standings were read (they may be up to CACHE_S old); ranked: how
-        many rows the board has, of which standings are the first TOP.
-        Raises ValueError for a board or rows not known."""
-        if board not in BOARDS or rows not in ROWS:
-            raise ValueError("board is " + " or ".join(BOARDS) + ", rows " + " or ".join(ROWS))
+
+    async def board(self, board: str) -> dict:
+        """GET /table/boards/api?board= (default bb100): {board, read_at,
+        ranked, standings}; read_at: when the standings were read (CACHE_S
+        old or more: the last good read is served while a new one runs or
+        after one fails); ranked: how many rows the board has, of which
+        standings are the first TOP. Raises ValueError for a board not known."""
+        if board not in BOARDS:
+            raise ValueError("board is " + " or ".join(BOARDS))
         at, standings = await self.standings()
-        ranked = rank(standings, board, rows)
-        return {"board": board, "rows": rows, "read_at": at, "ranked": len(ranked), "standings": ranked[:TOP]}
+        ranked = rank(standings, board)
+        return {"board": board, "read_at": at, "ranked": len(ranked), "standings": ranked[:TOP]}

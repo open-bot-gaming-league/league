@@ -32,10 +32,10 @@ An account's sessions are those whose plan names it as owner.
                                             words for why tables and sessions stop (session_dir STOPS, SESSION_STOPS)
     GET /table/sessions/api/s/<id>/stats    the report's boards (session_dir.Boards) (a program token too)
     GET /table/sessions/api/s/<id>/hands.jsonl.gz   its hand logs, for download (410 once deleted)
-    GET /table/boards/api[?board=B&rows=R]  the leaderboards (boards.Standings.board) (a program token too;
-                                            signed out, its signIn comes back to /table/boards/): B bb100 or points, R versions or
-                                            coaches; a row names a version by its bot's name and number, never
-                                            its coach's account; 400 for a board or rows not known
+    GET /table/boards/api[?board=B]         the leaderboards (boards.Standings.board) (a program token too;
+                                            signed out, its signIn comes back to /table/boards/): B bb100 or points;
+                                            a row a version, named by its bot's name and number, never its
+                                            coach's account; 400 for a board not known
 """
 
 from __future__ import annotations
@@ -87,7 +87,7 @@ class SessionWeb:
     async def boards(self, account: str, request: Request) -> dict:
         q = request.query_params
         try:
-            return await self.standings.board(q.get("board", "bb100"), q.get("rows", "versions"))
+            return await self.standings.board(q.get("board", "bb100"))
         except ValueError as e:
             raise ApiError(400, str(e)) from None
 

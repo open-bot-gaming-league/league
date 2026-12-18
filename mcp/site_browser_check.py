@@ -452,7 +452,7 @@ def main():
             row = {"rank": 1, "bot": "jaguar", "version": 2, "label": "jaguar v2", "sessions": 3, "hands": 1_000_000,
                    "bb_per_100": 4.125, "se_bb_per_100": 1.5, "spread_hands": 1_000_000, "tables": 300, "points_per_table": 5.25}
             long = "a" * 30 + "-long-name-for-a-bot v12"  # a bot's name may be long: the board wraps it
-            bb = {"board": "bb100", "rows": "versions", "read_at": 1_765_000_000, "ranked": 150, "standings": [
+            bb = {"board": "bb100", "read_at": 1_765_000_000, "ranked": 150, "standings": [
                 row, {**row, "rank": 2, "label": long, "bb_per_100": -2.5, "se_bb_per_100": None, "spread_hands": 400, "hands": 900},
                 {**row, "rank": 2, "label": "badger v1", "bb_per_100": -2.5, "se_bb_per_100": None, "spread_hands": 1, "hands": 1},
                 {**row, "rank": 4, "label": "flat v1", "bb_per_100": -0.001, "se_bb_per_100": 0.004}]}  # rounds to 0.00

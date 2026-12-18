@@ -1,5 +1,5 @@
 // The leaderboards page (session_web.py, GET /table/boards/): the two boards from
-// /table/boards/api, a row a bot version (rows=versions). No coach is named here.
+// /table/boards/api, a row a bot version. No coach is named here.
 (function () {
   "use strict";
   var API = "/table/boards/api";
@@ -84,7 +84,7 @@
 
   function load(board) {
     var box = document.querySelector("#board-" + board + " .scroll");
-    fetch(API + "?board=" + board + "&rows=versions", { credentials: "same-origin" }).then(function (r) {
+    fetch(API + "?board=" + board, { credentials: "same-origin" }).then(function (r) {
       // Signed out meanwhile: reloaded, the page asks for sign-in. The page and its API take one sign-in, the
       // league's cookies (account_web.py: _page's signed_in and the API's caller read the same ones), so a 401 here means the page's is gone too.
       if (r.status === 401) { location.reload(); return; }

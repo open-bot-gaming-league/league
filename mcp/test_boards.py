@@ -1,4 +1,5 @@
 """boards.py: a closed session's leaderboard rows, and filing them."""
+import asyncio
 import math
 from fractions import Fraction
 
@@ -45,8 +46,7 @@ def test_placement_points_by_chips_won_ties_shared():
 
 def test_placement_points_are_kept_exact_however_many_bots_tie(monkeypatch):
     """With bots replaced at a table more than nine can tie: 11, 19 and 17
-    tied (all even) give shares 26/11, 26/19 and 26/17, whose float sum
-    no fraction with a denominator up to 2520 recovers. The log and the
+    tied (all even) give shares 26/11, 26/19 and 26/17. The log and the
     standing carry the sum exactly, merged entries too, and the points
     board ranks by it: equal to one table's worth at the same average."""
     tied = [{"table": t, "entries": [entry("Me" if k == 0 else f"x{k}", 0) for k in range(size)]}
@@ -54,10 +54,6 @@ def test_placement_points_are_kept_exact_however_many_bots_tie(monkeypatch):
     exact = Fraction(26, 11) + Fraction(26, 19) + Fraction(26, 17)
     tables, points = boards.placements(tied)["Me"]
     assert (tables, points) == (3, exact)
-    floats = 0.0
-    for share in (26 / 11, 26 / 19, 26 / 17):
-        floats += share
-    assert Fraction(floats).limit_denominator(boards.POINTS_DENOMINATOR) != exact  # what the float alone would rank by
     monkeypatch.setattr(boards, "ENTRIES_MAX", 2)
     log = None
     for k, q in enumerate((Fraction(26, 11), Fraction(26, 19), Fraction(26, 17))):  # three sessions, the oldest two merged
@@ -65,14 +61,11 @@ def test_placement_points_are_kept_exact_however_many_bots_tie(monkeypatch):
     assert [e["sid"] for e in log["entries"]] == ["s-2", "merged"]
     me = boards.standing({"account": ME, "bot": "me", "version": 1}, log, 9.0)
     assert Fraction(me["points_q"]) == exact and me["tables"] == 3
-    # The same average from one table, and a version filed before points_q: read from its float, as before.
-    one = {**st(YOU, "one", 1, tables=1, points=float(exact / 3)), "points_q": str(exact / 3)}
-    old = st(YOU, "old", 1, tables=2, points=10.0)
-    got = boards.rank({0: me, 1: one, 2: old}, "points", "versions")
-    assert [(r["rank"], r["label"]) for r in got] == [(1, "old v1"), (2, "one v1"), (2, "me v1")]
-    # An entry without points_q (filed before it) leaves the standing without it: its float is read.
-    log = boards.logged(log, "s-9", 10.0, row(10, sessions=1))
-    assert "points_q" not in boards.standing({"account": ME, "bot": "me", "version": 1}, log, 11.0)
+    # The same average from one table.
+    one = st(YOU, "one", 1, tables=1, points=float(exact / 3), points_q=str(exact / 3))
+    better = st(YOU, "better", 1, tables=2, points=10.0)
+    got = boards.rank({0: me, 1: one, 2: better}, "points")
+    assert [(r["rank"], r["label"]) for r in got] == [(1, "better v1"), (2, "one v1"), (2, "me v1")]
 
 
 SEATS = {"mybot v2": {"account": ME, "bot": "mybot", "version": 2},
@@ -158,8 +151,8 @@ def test_a_table_merged_with_its_log_cut_short_gives_its_defenders_no_spread():
 # ---- the log and its window -----------------------------------------------------
 
 def row(hands, sessions=0, **more):
-    return {"hands": hands, "net": hands, "n": hands, "sum": hands, "tables": 1, "points": 1.0, "sumsq": str(hands),
-            "sessions": sessions, **more}
+    return {"hands": hands, "net": hands, "n": hands, "sum": hands, "tables": 1, "points": 1.0, "points_q": "1",
+            "sumsq": str(hands), "sessions": sessions, **more}
 
 
 def test_the_window_keeps_whole_sessions_newest_first_to_the_one_that_crosses_it(monkeypatch):
@@ -396,11 +389,11 @@ def test_a_table_its_result_did_not_merge_is_never_read(monkeypatch):
 
 # ---- reading the boards -----------------------------------------------------------
 
-def st(account, bot, version, hands=1000, net=0, n=None, sumsq=None, sessions=1, tables=10, points=30.0):
+def st(account, bot, version, hands=1000, net=0, n=None, sumsq=None, sessions=1, tables=10, points=30.0, points_q=None):
     n = hands if n is None else n
     return {"account": account, "bot": bot, "version": version, "sessions": sessions, "hands": hands, "net": net,
             "n": n, "sum": net if n == hands else 0, "sumsq": str(sumsq if sumsq is not None else n * 100 ** 2),
-            "tables": tables, "points": points, "updated": 0.0}
+            "tables": tables, "points": points, "points_q": points_q or str(Fraction(points)), "updated": 0.0}
 
 
 def test_a_row_is_bb_per_100_over_the_hands_sampled_and_its_range_from_the_known_spread():
@@ -416,17 +409,16 @@ def test_a_row_is_bb_per_100_over_the_hands_sampled_and_its_range_from_the_known
     assert "account" not in boards.row(st(ME, "b", 1))
 
 
-def test_the_ranking_ties_share_a_rank_and_a_coach_row_is_its_best_version():
+def test_the_ranking_ties_share_a_rank_a_row_a_version():
     standings = {k: s for k, s in enumerate([
         st(ME, "a", 1, net=3000), st(ME, "a", 2, net=1000), st(YOU, "z", 1, net=1000, hands=2000),
         st(YOU, "y", 1, net=1000), st("github:3", "c", 1, net=9000, sessions=0),  # defenses only: not ranked
         st("github:4", "d", 1, hands=0, net=0)])}  # no hand sampled: not ranked
-    got = boards.rank(standings, "bb100", "versions")
+    got = boards.rank(standings, "bb100")
     assert [(r["rank"], r["label"]) for r in got] == [(1, "a v1"), (2, "a v2"), (2, "y v1"), (4, "z v1")]
-    assert [r["label"] for r in boards.rank(standings, "bb100", "coaches")] == ["a v1", "y v1"]
-    standings[0]["points"] = 1.0
-    # Points a table all 3.0 but a v1's: more hands first (z v1), then each coach's best.
-    assert [r["label"] for r in boards.rank(standings, "points", "coaches")] == ["z v1", "a v2"]
+    standings[0].update(points=1.0, points_q="1")
+    # Points a table all 3.0 but a v1's: more hands first (z v1), then by label; a coach's versions each a row.
+    assert [r["label"] for r in boards.rank(standings, "points")] == ["z v1", "a v2", "y v1", "a v1"]
 
 
 def test_the_ranking_compares_exact_scores_not_the_shown_floats():
@@ -435,14 +427,15 @@ def test_the_ranking_compares_exact_scores_not_the_shown_floats():
     points sums that are equal as fractions but not as floats."""
     a, b = st(ME, "a", 1, hands=3, net=1), st(YOU, "b", 1, hands=9, net=3)
     assert boards.row(a)["bb_per_100"] != boards.row(b)["bb_per_100"]  # the floats differ
-    got = boards.rank({0: a, 1: b}, "bb100", "versions")
+    got = boards.rank({0: a, 1: b}, "bb100")
     assert [(r["rank"], r["label"]) for r in got] == [(1, "b v1"), (1, "a v1")]
     summed = 0.0
     for share in (8 / 3, 17.0, 14 / 3):  # as a board's log sums them: 73/3, not quite as a float
         summed += share
-    c, d = st(ME, "c", 1, tables=3, points=summed), st(YOU, "d", 1, tables=3, points=73 / 3, hands=2000)
+    c = st(ME, "c", 1, tables=3, points=summed, points_q="73/3")  # the float shown; the exact sum ranked
+    d = st(YOU, "d", 1, tables=3, points=73 / 3, points_q="73/3", hands=2000)
     assert summed != 73 / 3
-    assert [(r["rank"], r["label"]) for r in boards.rank({0: c, 1: d}, "points", "versions")] == [(1, "d v1"), (1, "c v1")]
+    assert [(r["rank"], r["label"]) for r in boards.rank({0: c, 1: d}, "points")] == [(1, "d v1"), (1, "c v1")]
 
 
 def test_the_board_reads_the_standings_once_a_minute_and_answers_the_top(monkeypatch):
@@ -456,64 +449,92 @@ def test_the_board_reads_the_standings_once_a_minute_and_answers_the_top(monkeyp
 
     monkeypatch.setattr(store, "scan", scan)
     monkeypatch.setattr(boards, "TOP", 2)
-    for v in range(1, 4):
-        run(store.put(boards.STANDING, boards.version_key(ME, "b", v), st(ME, "b", v, net=v)))
-    s = boards.Standings(store, clock=lambda: now[0])
-    got = run(s.board("bb100", "versions"))
-    assert (got["ranked"], [r["version"] for r in got["standings"]], got["read_at"]) == (3, [3, 2], 100.0)
-    run(store.put(boards.STANDING, boards.version_key(ME, "b", 9), st(ME, "b", 9, net=99)))
-    now[0] += boards.CACHE_S - 1
-    assert run(s.board("points", "coaches"))["ranked"] == 1 and scans == ["board"]  # the read kept
-    now[0] += 1
-    assert run(s.board("bb100", "versions"))["standings"][0]["version"] == 9 and scans == ["board", "board"]
-    with pytest.raises(ValueError):
-        run(s.board("total", "versions"))
+
+    async def check():  # one event loop: a re-read runs on in it after the caller that started it has its answer
+        for v in range(1, 4):
+            await store.put(boards.STANDING, boards.version_key(ME, "b", v), st(ME, "b", v, net=v))
+        s = boards.Standings(store, clock=lambda: now[0])
+        got = await s.board("bb100")
+        assert (got["ranked"], [r["version"] for r in got["standings"]], got["read_at"]) == (3, [3, 2], 100.0)
+        await store.put(boards.STANDING, boards.version_key(ME, "b", 9), st(ME, "b", 9, net=99))
+        now[0] += boards.CACHE_S - 1
+        assert (await s.board("points"))["ranked"] == 3 and scans == ["board"]  # the read kept: not v9
+        # Past CACHE_S: the read before, at once, while one reads again; then the new one.
+        now[0] += 1
+        assert (await s.board("bb100"))["read_at"] == 100.0
+        for _ in range(5):
+            await asyncio.sleep(0)  # the re-read runs
+        assert scans == ["board", "board"]
+        got = await s.board("bb100")
+        assert (got["standings"][0]["version"], got["read_at"]) == (9, now[0]) and scans == ["board", "board"]
+        with pytest.raises(ValueError):
+            await s.board("total")
+
+    run(asyncio.wait_for(check(), 10))  # a reader held by a re-read would hang: fail instead
 
 
-def test_readers_share_one_read_and_its_failure_and_a_failed_re_read_serves_the_last_good_one(monkeypatch):
-    import asyncio
+def test_readers_share_one_read_and_a_failure_is_kept_and_a_slow_re_read_holds_no_one(monkeypatch):
     from oauth.store import MemoryStore
-    store, now, scans, fail = MemoryStore(), [100.0], [], [False]
+    store, now, scans, fail, gate = MemoryStore(), [100.0], [], [False], []
     real = store.scan
 
     async def scan(kind):
         scans.append(kind)
-        await asyncio.sleep(0.01)  # under way while the other readers arrive
+        await gate[0].wait()  # under way until the check lets it end
         if fail[0]:
             raise TimeoutError("scan")
         return await real(kind)
 
     monkeypatch.setattr(store, "scan", scan)
-    run(store.put(boards.STANDING, boards.version_key(ME, "b", 1), st(ME, "b", 1)))
-    s = boards.Standings(store, clock=lambda: now[0])
 
-    async def readers(n, cancel_first=False):
-        tasks = [asyncio.ensure_future(s.board("bb100", "versions")) for _ in range(n)]
-        if cancel_first:
+    async def check():
+        await store.put(boards.STANDING, boards.version_key(ME, "b", 1), st(ME, "b", 1))
+        s = boards.Standings(store, clock=lambda: now[0])
+
+        async def readers(n, cancel_first=False):
+            gate[:] = [asyncio.Event()]
+            tasks = [asyncio.ensure_future(s.board("bb100")) for _ in range(n)]
             await asyncio.sleep(0)
-            tasks[0].cancel()  # a reader that goes away doesn't end the read
-        return await asyncio.gather(*tasks, return_exceptions=True)
+            if cancel_first:
+                tasks[0].cancel()  # a reader that goes away doesn't end the read
+                await asyncio.sleep(0)
+            gate[0].set()
+            return await asyncio.gather(*tasks, return_exceptions=True)
 
-    # No good read yet: five readers, one scan, and all five get its failure.
-    fail[0] = True
-    got = run(readers(5))
-    assert scans == ["board"] and all(isinstance(g, TimeoutError) for g in got)
-    # The failure is kept FAILED_S: no read before then.
-    now[0] += boards.FAILED_S - 1
-    with pytest.raises(TimeoutError):
-        run(s.board("bb100", "versions"))
-    assert scans == ["board"]
-    # Then one read again, shared, even with a reader gone.
-    now[0] += 1
-    fail[0] = False
-    got = run(readers(5, cancel_first=True))
-    assert scans == ["board"] * 2 and isinstance(got[0], asyncio.CancelledError)
-    assert all(g["read_at"] == now[0] and g["ranked"] == 1 for g in got[1:])
-    good = now[0]
-    # Past CACHE_S a re-read fails: every reader gets the last good read, its read_at its age.
-    now[0] += boards.CACHE_S
-    fail[0] = True
-    got = run(readers(3))
-    assert scans == ["board"] * 3 and all(g["read_at"] == good and g["ranked"] == 1 for g in got)
-    now[0] += boards.FAILED_S - 1  # and while that failure is kept, still without a read
-    assert run(s.board("points", "coaches"))["read_at"] == good and scans == ["board"] * 3
+        # No good read yet: five readers, one scan, and each gets its own Unread, the scan's failure its cause.
+        fail[0] = True
+        got = await readers(5)
+        assert scans == ["board"] and all(type(g) is boards.Unread and isinstance(g.__cause__, TimeoutError) for g in got)
+        assert len({id(g) for g in got}) == 5  # a new one each: no shared traceback grows
+        # The failure is kept FAILED_S: no read before then.
+        now[0] += boards.FAILED_S - 1
+        with pytest.raises(boards.Unread):
+            await s.board("bb100")
+        assert scans == ["board"]
+        # Then one read again, shared, even with a reader gone.
+        now[0] += 1
+        fail[0] = False
+        got = await readers(5, cancel_first=True)
+        assert scans == ["board"] * 2 and isinstance(got[0], asyncio.CancelledError)
+        assert all(g["read_at"] == now[0] and g["ranked"] == 1 for g in got[1:])
+        good = now[0]
+        # Past CACHE_S, a re-read under way holds no one: every reader has the last good read at once.
+        now[0] += boards.CACHE_S
+        fail[0] = True
+        gate[:] = [asyncio.Event()]
+        got = [await s.board("bb100") for _ in range(3)]
+        await asyncio.sleep(0)
+        assert scans == ["board"] * 3 and all(g["read_at"] == good for g in got)
+        gate[0].set()
+        for _ in range(3):
+            await asyncio.sleep(0)
+        # It failed: while that failure is kept, still the last good read, and no read.
+        now[0] += boards.FAILED_S - 1
+        assert (await s.board("points"))["read_at"] == good and scans == ["board"] * 3
+        now[0] += 1  # then one again
+        assert (await s.board("points"))["read_at"] == good
+        await asyncio.sleep(0)
+        assert scans == ["board"] * 4
+        gate[0].set()
+
+    run(asyncio.wait_for(check(), 10))  # a reader held by a re-read would hang: fail instead

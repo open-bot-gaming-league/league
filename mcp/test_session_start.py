@@ -407,8 +407,9 @@ async def test_the_boards_rank_versions_and_name_no_account(start_site):
     with start_site(Ran()) as site:
         store = site.wiring.session_starter.queue.store
         mine = {"account": ME, "bot": "mybot", "version": 2, "sessions": 1, "hands": 1000, "net": 5000, "n": 1000,
-                "sum": 5000, "sumsq": str(1000 * 400 ** 2), "tables": 10, "points": 40.0, "updated": 1.0}
-        theirs = {**mine, "account": f"github:{USER_B['id']}", "bot": "other", "version": 1, "net": -2000, "sum": -2000, "points": 60.0}
+                "sum": 5000, "sumsq": str(1000 * 400 ** 2), "tables": 10, "points": 40.0, "points_q": "40", "updated": 1.0}
+        theirs = {**mine, "account": f"github:{USER_B['id']}", "bot": "other", "version": 1, "net": -2000, "sum": -2000, "points": 60.0,
+                  "points_q": "60"}
         unranked = {**mine, "version": 3, "sessions": 0, "net": 99_000}  # only defenses: not on the board yet
         for st in (mine, theirs, unranked):
             await store.put(boards.STANDING, boards.version_key(st["account"], st["bot"], st["version"]), st)
@@ -416,11 +417,11 @@ async def test_the_boards_rank_versions_and_name_no_account(start_site):
             r = await alice.get("/table/boards/api")
             assert r.status_code == 200, r.text
             got = r.json()
-            assert (got["board"], got["rows"], got["ranked"]) == ("bb100", "versions", 2)
+            assert (got["board"], got["ranked"]) == ("bb100", 2) and set(got) == {"board", "read_at", "ranked", "standings"}
             assert [(s["rank"], s["label"], s["hands"]) for s in got["standings"]] == [(1, "mybot v2", 1000), (2, "other v1", 1000)]
             assert got["standings"][0]["bb_per_100"] == 5.0 and got["standings"][0]["se_bb_per_100"] > 0
             assert ME not in r.text and f"github:{USER_B['id']}" not in r.text and "account" not in r.text
-            pts = (await alice.get("/table/boards/api?board=points&rows=coaches")).json()
+            pts = (await alice.get("/table/boards/api?board=points")).json()
             assert [(s["label"], s["points_per_table"]) for s in pts["standings"]] == [("other v1", 6.0), ("mybot v2", 4.0)]
             assert (await alice.get("/table/boards/api?board=total")).status_code == 400
             token = (await alice.post("/table/api/token", json={"label": "boards"})).json()["token"]

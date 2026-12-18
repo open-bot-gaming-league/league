@@ -79,7 +79,7 @@ async def _populate(store, account, sessions, old_sessions=0):
         key = f"{account}~{bot}~{version}"
         await store.put("board-log", key, {"sessions": 1, "entries": []})
         await store.put("board", key, {"account": account, "bot": bot, "version": version, "sessions": 1, "hands": 100,
-                                       "net": 0, "n": 0, "sum": 0, "sumsq": "0", "tables": 1, "points": 1.0, "updated": 1.0})
+                                       "net": 0, "n": 0, "sum": 0, "sumsq": "0", "tables": 1, "points": 1.0, "points_q": "1", "updated": 1.0})
     programs = ProgramTokens(store)
     used = await programs.create(account, "one")
     assert await programs.check(used["token"]) is not None  # writes its program-usage record
@@ -98,10 +98,10 @@ async def test_dry_run_lists_then_delete_removes_only_that_account():
     other_token = await _populate(store, OTHER, 2)
     ten = "github:10"  # an account id ME's is the start of: none of its records is ME's
     await store.put("board", f"{ten}~x~1", {"account": ten, "bot": "x", "version": 1, "sessions": 1, "hands": 10, "net": 0,
-                                           "n": 0, "sum": 0, "sumsq": "0", "tables": 1, "points": 0.0, "updated": 1.0})
+                                           "n": 0, "sum": 0, "sumsq": "0", "tables": 1, "points": 0.0, "points_q": "0", "updated": 1.0})
     await store.put("board-log", f"{ten}~x~1", {"sessions": 1, "entries": []})
     labels = lambda got: sorted(r["label"] for r in got["standings"])  # noqa: E731
-    assert labels(await boards.Standings(store).board("bb100", "versions")) == ["gone v3", "gone v3", "mybot v1", "mybot v1", "x v1"]
+    assert labels(await boards.Standings(store).board("bb100")) == ["gone v3", "gone v3", "mybot v1", "mybot v1", "x v1"]
 
     dry = _run(project, ME)
     assert dry.returncode == 0, dry.stderr
@@ -163,7 +163,7 @@ async def test_dry_run_lists_then_delete_removes_only_that_account():
     for kind in ("board", "board-log"):
         assert await store.get(kind, f"{ME}~mybot~1") is None and await store.get(kind, f"{ME}~gone~3") is None, kind
         assert await store.get(kind, f"{OTHER}~mybot~1") is not None and await store.get(kind, f"{ten}~x~1") is not None, kind
-    after = await boards.Standings(store).board("bb100", "versions")
+    after = await boards.Standings(store).board("bb100")
     assert labels(after) == ["gone v3", "mybot v1", "x v1"] and ME not in json.dumps(after)
 
     again = _run(project, ME)
