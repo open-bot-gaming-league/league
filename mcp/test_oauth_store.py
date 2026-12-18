@@ -93,6 +93,22 @@ async def test_callers_get_copies(store):
 
 
 @pytest.mark.asyncio
+async def test_a_scannable_kind_reads_whole_and_no_other_does(store):
+    await store.put("board", "a~b~1", {"x": 1})
+    await store.put("board", "c~d~2", {"x": 2})
+    await store.put("sessions", "s-1", {"x": 3})
+    got = await store.scan("board")
+    assert got == {"a~b~1": {"x": 1}, "c~d~2": {"x": 2}}
+    got["a~b~1"]["x"] = 9  # the caller's own copy
+    assert (await store.scan("board"))["a~b~1"] == {"x": 1}
+    await store.delete("board", "a~b~1")
+    assert list(await store.scan("board")) == ["c~d~2"]
+    for kind in ("sessions", "access", "nope"):
+        with pytest.raises(ValueError):
+            await store.scan(kind)
+
+
+@pytest.mark.asyncio
 async def test_kinds_are_separate(store):
     for kind in KINDS:
         await store.put(kind, "same-key", {"kind": kind})

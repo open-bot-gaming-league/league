@@ -31,6 +31,10 @@ An account's sessions are those whose plan names it as owner.
                                             words for why tables and sessions stop (session_dir STOPS, SESSION_STOPS)
     GET /table/sessions/api/s/<id>/stats    the report's boards (session_dir.Boards) (a program token too)
     GET /table/sessions/api/s/<id>/hands.jsonl.gz   its hand logs, for download (410 once deleted)
+    GET /table/boards/api[?board=B&rows=R]  the leaderboards (boards.Standings.board), where sessions are
+                                            queued here (a program token too): B bb100 or points, R versions or
+                                            coaches; a row names a version by its bot's name and number, never
+                                            its coach's account; 400 for a board or rows not known
 """
 
 from __future__ import annotations
@@ -48,12 +52,14 @@ import anyio
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 
+from boards import Standings
 from session_dir import SESSION_STOPS, STOPS, defense_row, run_log, seats, started_iso
 from session_queue import QueueError
 from session_start import SessionStarter
 from session_store import Expired, SessionStore
 from account_web import _PAGE_HEADERS, BROWSER, PROGRAM, SESSIONS_PATH, AccountWeb, ApiError, _here
 
+BOARDS_PATH = "/table/boards"
 STATIC = Path(__file__).parent / "sessions"
 FILES = ("sessions.js", "sessions.css")
 PAGE = 25  # rows a page of the list
@@ -67,8 +73,17 @@ class SessionWeb:
     def __init__(self, web: AccountWeb, sessions: SessionStore, starter: SessionStarter | None = None,
                  clock: Callable[[], float] = time.time) -> None:
         """starter: where a session is started (session_start.py); None:
-        sessions are only read here, and api/new is not served."""
+        sessions are only read here, and api/new and the boards are not
+        served (the boards are filed where sessions are queued)."""
         self.web, self.dir, self.starter, self.clock = web, sessions, starter, clock
+        self.standings = Standings(starter.queue.store, clock) if starter is not None else None
+
+    async def boards(self, account: str, request: Request) -> dict:
+        q = request.query_params
+        try:
+            return await self.standings.board(q.get("board", "bb100"), q.get("rows", "versions"))
+        except ValueError as e:
+            raise ApiError(400, str(e)) from None
 
     def _page(self, name: str) -> Callable[[Request], Awaitable[Response]]:
         async def page(request: Request) -> Response:
@@ -260,6 +275,7 @@ def register_session_routes(server, sessions: SessionWeb) -> None:
     server.custom_route(SESSIONS_PATH + "/api/list", methods=["GET"])(sessions.api(sessions.list))
     if sessions.starter is not None:
         server.custom_route(SESSIONS_PATH + "/api/new", methods=["POST"])(sessions.api(sessions.new))
+        server.custom_route(BOARDS_PATH + "/api", methods=["GET"])(sessions.api(sessions.boards, programs=True))
     server.custom_route(SESSIONS_PATH + "/api/s/{id}", methods=["GET"])(sessions.api(sessions.one, programs=True))
     server.custom_route(SESSIONS_PATH + "/api/s/{id}/stats", methods=["GET"])(sessions.api(sessions.stats, programs=True))
     server.custom_route(SESSIONS_PATH + "/api/s/{id}/hands.jsonl.gz", methods=["GET"])(sessions.hands)

@@ -92,6 +92,10 @@ KINDS = (
     "live-tables", "live-seats", "ring-visitor-rate", "ring-input",
 )
 
+# The kinds that may be read whole (scan): the boards' standings, one
+# small record a version, read together to rank them.
+SCANNABLE = ("board",)
+
 Record = dict[str, Any]
 Key = tuple[str, str]  # (kind, key): one record
 
@@ -126,6 +130,12 @@ class AuthStore(Protocol):
         nothing but compute. Returns what was filed (or None)."""
         ...
 
+    async def scan(self, kind: str) -> dict[str, Record]:
+        """Every record of a kind, by key (each the caller's own copy). Only
+        for a kind in SCANNABLE: a whole kind is read at once, so only one
+        meant to be read whole (the boards' standings) may be."""
+        ...
+
     async def transact(self, keys: Sequence[Key],
                        change: Callable[[dict[Key, Record | None]], Mapping[Key, Record] | None]) -> Mapping[Key, Record]:
         """update() over several records at once: `change` gets each of
@@ -153,6 +163,12 @@ def _check_kind(kind: str) -> None:
         raise ValueError(f"unknown record kind {kind!r}")
 
 
+def _check_scannable(kind: str) -> None:
+    _check_kind(kind)
+    if kind not in SCANNABLE:
+        raise ValueError(f"record kind {kind!r} is not read whole")
+
+
 class MemoryStore:
     """In-process dicts. Lost when the process exits. Every method body
     runs without an await, so on one event loop each call is atomic."""
@@ -165,6 +181,10 @@ class MemoryStore:
         _check_doc_id(key)
         value = self._data[kind].get(key)
         return copy.deepcopy(value) if value is not None else None
+
+    async def scan(self, kind: str) -> dict[str, Record]:
+        _check_scannable(kind)
+        return {k: copy.deepcopy(v) for k, v in self._data[kind].items()}
 
     async def put(self, kind: str, key: str, value: Record) -> None:
         _check_kind(kind)
@@ -361,6 +381,21 @@ class FirestoreStore:
     async def get(self, kind: str, key: str) -> Record | None:
         return self._live(await self._read(self._doc(kind, key)))
 
+    async def scan(self, kind: str) -> dict[str, Record]:
+        """The kind's documents, streamed, in SCAN_TIMEOUT all told (a
+        TimeoutError past it); not retried: a caller reads again later."""
+        _check_scannable(kind)
+
+        async def read() -> dict[str, Record]:
+            out = {}
+            async for snap in self._db().collection(f"oauth_{kind}").stream(retry=None, timeout=SCAN_TIMEOUT):
+                value = self._live(snap)
+                if value is not None:
+                    out[snap.id] = value
+            return out
+
+        return await asyncio.wait_for(read(), SCAN_TIMEOUT)
+
     def _body(self, value: Record) -> dict[str, Any]:
         body: dict[str, Any] = {"record": json.dumps(value, separators=(",", ":"))}
         expires_at = value.get("expires_at")
@@ -476,6 +511,7 @@ class FirestoreStore:
 
 READ_TRIES = 3  # a read's tries when Firestore answers UNAVAILABLE (_read)
 READ_PAUSE = 0.2  # s: the pause before a read's second try; then twice that
+SCAN_TIMEOUT = 30.0  # s: a whole kind read at once (scan), its stream included
 READ_TIMEOUT = 5.0  # s: one try of a read, its answer included (a read takes milliseconds)
 TRANSACT_ATTEMPTS = 5  # a Firestore transaction's tries under contention before it gives up (then transact() starts it over). Each refused commit can wait out a 2 s lock timeout: 5 keeps one run near 10 s, under TRANSACT_DEADLINE, so the paced start-over gets its turns
 TRANSACT_PAUSE = 0.02  # s: transact()'s first pause before starting over is at random up to this; the bound doubles

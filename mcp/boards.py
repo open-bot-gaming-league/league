@@ -41,6 +41,10 @@ two records, in one transaction with the session's index (marked
 
 <version> is version_key(). The log keeps when each entry was played, so
 a board over a time window can be read from it too.
+
+Standings reads the boards (GET /table/boards/api, session_web.py): every
+standing at once (the store's scan), kept CACHE_S seconds, ranked as
+rank() says.
 """
 
 from __future__ import annotations
@@ -48,7 +52,12 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+import asyncio
 import logging
+import math
+import time
+from collections.abc import Callable
+from fractions import Fraction
 
 import division_pool
 import session_open
@@ -230,3 +239,128 @@ async def board(store: AuthStore, sid: str) -> bool:
     except Exception:
         log.exception("session %s done, but its boards were not filed (a sweep will)", sid)
         return False
+
+
+# ---- reading the boards ---------------------------------------------------------------
+
+BOARDS = ("bb100", "points")  # a board: by bb/100 (the premier board), or by placement points a table
+ROWS = ("versions", "coaches")  # a row a version, or a coach's best-ranked version
+TOP = 100  # the most rows a board answers
+CACHE_S = 60.0  # how long the standings read are kept
+FAILED_S = 5.0  # how long a failed read is kept before another is tried
+
+
+def row(st: Mapping[str, Any]) -> dict:
+    """A standing as a board shows it: the version (its bot's name and
+    number; its coach's account is not shown), its hands sampled, bb/100
+    over them, and its range: the standard error of bb/100, given only
+    when the spread of every hand sampled is known (spread_hands, n, equal
+    to hands) and there are at least 2; else None. A spread of some of the
+    hands says nothing about the rest, so it bounds nothing; spread_hands
+    says how many it would have covered. And its placement points a table,
+    over the same sessions."""
+    hands, n, total = st["hands"], st["n"], st["sum"]
+    se = None
+    if n == hands and n >= 2:
+        var = (Fraction(int(st["sumsq"])) - Fraction(total * total, n)) / (n - 1)
+        se = math.sqrt(float(var) / n) / BIG_BLIND * 100
+    return {"bot": st["bot"], "version": st["version"], "label": f"{st['bot']} v{st['version']}",
+            "sessions": st["sessions"], "hands": hands, "bb_per_100": st["net"] / BIG_BLIND / hands * 100,
+            "se_bb_per_100": se, "spread_hands": n, "tables": st["tables"],
+            "points_per_table": st["points"] / st["tables"] if st["tables"] else 0.0}
+
+
+def rank(standings: Mapping[str, Mapping[str, Any]], board: str, rows: str) -> list[dict]:
+    """A board's rows, best first, numbered (equal scores share a rank,
+    the next after them skips): each version with a League session of its
+    own and a hand sampled, scored by bb/100 (board "bb100") or points a
+    table ("points"); ties then by more hands, then by label. With rows
+    "coaches", each coach's best-ranked version only."""
+    ranked = [(st["account"], exact(st, board), row(st)) for st in standings.values()
+              if st["sessions"] >= 1 and st["hands"] > 0]
+    ranked.sort(key=lambda a: (-a[1], -a[2]["hands"], a[2]["label"]))
+    if rows == "coaches":
+        seen: set[str] = set()
+        ranked = [a for a in ranked if not (a[0] in seen or seen.add(a[0]))]
+    out: list[dict] = []
+    last = None
+    for _, score, r in ranked:
+        out.append({"rank": out[-1]["rank"] if out and score == last else len(out) + 1, **r})
+        last = score
+    return out
+
+
+# A table's placement points are whole, or shared evenly by k tied bots
+# (placements): a sum of them is a fraction whose denominator divides
+# lcm(1..9) = 2520 while fewer than 10 bots tie, which a float sum, read
+# back to the nearest such fraction, gives exactly.
+POINTS_DENOMINATOR = 2520
+
+
+def exact(st: Mapping[str, Any], board: str) -> Fraction:
+    """The score a board ranks a standing by, exact (the rows' floats are
+    for showing: two equal scores can differ in their last bits): its net
+    a hand ("bb100", in proportion to bb/100), or its points a table."""
+    if board == "bb100":
+        return Fraction(st["net"], st["hands"])
+    if not st["tables"]:
+        return Fraction(0)
+    return Fraction(st["points"]).limit_denominator(POINTS_DENOMINATOR) / st["tables"]
+
+
+class Standings:
+    """The boards as read: every standing (one scan), kept CACHE_S seconds.
+    Every caller while a read is under way waits for that one read and gets
+    its result or its failure. A failed read is kept FAILED_S seconds (no
+    read is tried before then); while one is kept, or when a read fails,
+    callers get the last good read, if there is one (its read_at says how
+    old), else the failure."""
+
+    def __init__(self, store: AuthStore, clock: Callable[[], float] = time.time) -> None:
+        self.store, self.clock = store, clock
+        self._read: tuple[float, dict[str, dict]] | None = None  # the last good read
+        self._failed: tuple[float, BaseException] | None = None  # the last read's failure, if it failed
+        self._reading: asyncio.Task | None = None
+
+    async def standings(self) -> tuple[float, dict[str, dict]]:
+        now = self.clock()
+        if self._read is not None and now - self._read[0] < CACHE_S:
+            return self._read
+        if self._failed is not None and now - self._failed[0] < FAILED_S:
+            if self._read is not None:
+                return self._read
+            raise self._failed[1]
+        if self._reading is None:
+            self._reading = asyncio.ensure_future(self._scan())
+        try:
+            # Shielded: a caller that goes away doesn't end the read the others wait on.
+            return await asyncio.shield(self._reading)
+        except Exception:
+            if self._read is not None:
+                return self._read
+            raise
+
+    async def _scan(self) -> tuple[float, dict[str, dict]]:
+        at = self.clock()
+        try:
+            self._read = (at, await self.store.scan(STANDING))
+            return self._read
+        except Exception as e:
+            self._failed = (self.clock(), e)
+            log.warning("boards: reading the standings failed: %r%s", e,
+                        "; serving the read of %.0f" % self._read[0] if self._read else "")
+            raise
+        finally:
+            self._reading = None
+
+    async def board(self, board: str, rows: str) -> dict:
+        """GET /table/boards/api?board=&rows= (defaults bb100, versions):
+        {board, rows, read_at, ranked, standings}; read_at: when the
+        standings were read (they may be up to CACHE_S old); ranked: how
+        many rows the board has, of which standings are the first TOP.
+        Raises ValueError for a board or rows not known."""
+        if board not in BOARDS or rows not in ROWS:
+            raise ValueError("board is " + " or ".join(BOARDS) + ", rows " + " or ".join(ROWS))
+        at, standings = await self.standings()
+        ranked = rank(standings, board, rows)
+        return {"board": board, "rows": rows, "read_at": at, "ranked": len(ranked), "standings": ranked[:TOP]}

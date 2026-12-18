@@ -398,6 +398,38 @@ async def test_the_session_pages_see_a_signed_in_coach(start_site):
 
 
 
+@pytest.mark.asyncio
+async def test_the_boards_rank_versions_and_name_no_account(start_site):
+    """GET /table/boards/api: the standings filed (boards.py) ranked, for a
+    signed-in browser or a program token; a row names a version by its
+    bot's name and number, and no account id is in the answer."""
+    import boards
+    with start_site(Ran()) as site:
+        store = site.wiring.session_starter.queue.store
+        mine = {"account": ME, "bot": "mybot", "version": 2, "sessions": 1, "hands": 1000, "net": 5000, "n": 1000,
+                "sum": 5000, "sumsq": str(1000 * 400 ** 2), "tables": 10, "points": 40.0, "updated": 1.0}
+        theirs = {**mine, "account": f"github:{USER_B['id']}", "bot": "other", "version": 1, "net": -2000, "sum": -2000, "points": 60.0}
+        unranked = {**mine, "version": 3, "sessions": 0, "net": 99_000}  # only defenses: not on the board yet
+        for st in (mine, theirs, unranked):
+            await store.put(boards.STANDING, boards.version_key(st["account"], st["bot"], st["version"]), st)
+        async with site.browser(USER_A) as alice:
+            r = await alice.get("/table/boards/api")
+            assert r.status_code == 200, r.text
+            got = r.json()
+            assert (got["board"], got["rows"], got["ranked"]) == ("bb100", "versions", 2)
+            assert [(s["rank"], s["label"], s["hands"]) for s in got["standings"]] == [(1, "mybot v2", 1000), (2, "other v1", 1000)]
+            assert got["standings"][0]["bb_per_100"] == 5.0 and got["standings"][0]["se_bb_per_100"] > 0
+            assert ME not in r.text and f"github:{USER_B['id']}" not in r.text and "account" not in r.text
+            pts = (await alice.get("/table/boards/api?board=points&rows=coaches")).json()
+            assert [(s["label"], s["points_per_table"]) for s in pts["standings"]] == [("other v1", 6.0), ("mybot v2", 4.0)]
+            assert (await alice.get("/table/boards/api?board=total")).status_code == 400
+            token = (await alice.post("/table/api/token", json={"label": "boards"})).json()["token"]
+        async with httpx2.AsyncClient(base_url=site.base, timeout=10) as anon:
+            assert (await anon.get("/table/boards/api")).status_code == 401
+            r = await anon.get("/table/boards/api", headers={"Authorization": f"Bearer {token}"})
+            assert r.status_code == 200 and r.json()["ranked"] == 2
+
+
 async def _balance(store):
     return (await store.get("credits", ME) or {"balance": 1000})["balance"]
 
