@@ -253,6 +253,111 @@ def test_boards_that_fail_to_file_keep_it_open_and_a_sweep_files_them(monkeypatc
     assert all(log and st for log, st in filed(store).values())
 
 
+def test_boards_that_never_file_are_given_up_after_their_tries(monkeypatch, caplog):
+    """A board write that fails every time: each failure is counted on the
+    index, and the BOARD_TRIES-th closes the session without its rows (out
+    of the open record), with one ERROR line naming it and the last error;
+    no sweep tries again after that."""
+    w, store = league_world()
+    real = type(store).transact
+    tries = [0]
+
+    async def transact(self, keys, change):
+        if any(k[0] == boards.LOG for k in keys):
+            tries[0] += 1
+            raise RuntimeError(f"no room for it, try {tries[0]}")
+        return await real(self, keys, change)
+
+    monkeypatch.setattr(type(store), "transact", transact)
+    for m in tables_messages():
+        w.send(m)
+    assert tries[0] == 1 and w.index()["board_tries"] == 1  # the close's own try
+    sweep = session_sweep.Sweep(store, w.v.fail, w.v.tick, clock=lambda: 1000.0)
+    for n in range(2, boards.BOARD_TRIES):
+        run(sweep.run())
+        ix = w.index()
+        assert (tries[0], ix["board_tries"]) == (n, n) and "board_failed" not in ix
+        assert SID in run(store.get(session_sweep.KIND, session_sweep.OPEN))
+    assert not [r for r in caplog.records if r.levelname == "ERROR"]
+    run(sweep.run())  # the last try
+    ix = w.index()
+    assert ix["board_failed"] is True and ix["board_tries"] == boards.BOARD_TRIES and "boarded" not in ix
+    assert ix["board_error"] == f"RuntimeError: no room for it, try {boards.BOARD_TRIES}" and ix["state"] == "done"
+    assert run(store.get(session_sweep.KIND, session_sweep.OPEN)) == {}
+    errors = [r.getMessage() for r in caplog.records if r.levelname == "ERROR"]
+    assert len(errors) == 1 and SID in errors[0] and f"no room for it, try {boards.BOARD_TRIES}" in errors[0], errors
+    assert all(log is None and st is None for log, st in filed(store).values())
+    run(sweep.run())
+    assert run(boards.board(store, SID)) is True and tries[0] == boards.BOARD_TRIES  # given up: never tried again
+    assert len([r for r in caplog.records if r.levelname == "ERROR"]) == 1
+
+
+def test_a_write_in_flight_files_nothing_once_its_session_is_given_up(monkeypatch):
+    """One board() is past its reads when another's last failure gives the
+    session up: the first's write then files nothing (given up is final)."""
+    w, store = league_world()
+    real = type(store).transact
+    paused = [False]
+    ready, release = asyncio.Event(), asyncio.Event()
+
+    async def transact(self, keys, change):
+        if not any(k[0] == boards.LOG for k in keys):
+            return await real(self, keys, change)
+        if paused[0] and not ready.is_set():
+            ready.set()
+            await release.wait()
+            return await real(self, keys, change)
+        raise RuntimeError("the store went away")
+
+    monkeypatch.setattr(type(store), "transact", transact)
+    for m in tables_messages():
+        w.send(m)
+    for _ in range(boards.BOARD_TRIES - 2):
+        assert run(boards.board(store, SID)) is False
+    assert w.index()["board_tries"] == boards.BOARD_TRIES - 1
+    paused[0] = True
+
+    async def race():
+        slow = asyncio.ensure_future(boards.board(store, SID))
+        try:
+            await asyncio.wait_for(ready.wait(), 2)
+            assert await boards.board(store, SID) is True  # the last try: given up
+        finally:
+            release.set()
+        assert await slow is True
+
+    run(race())
+    ix = w.index()
+    assert ix["board_failed"] is True and "boarded" not in ix
+    assert all(log is None and st is None for log, st in filed(store).values())
+
+
+def test_a_board_write_that_fails_a_while_still_files_on_a_later_try(monkeypatch, caplog):
+    """Failures short of BOARD_TRIES are only counted: the try that works
+    files the rows, once, as if none had failed."""
+    w, store = league_world()
+    real = type(store).transact
+    failing = [boards.BOARD_TRIES - 1]
+
+    async def transact(self, keys, change):
+        if failing[0] and any(k[0] == boards.LOG for k in keys):
+            failing[0] -= 1
+            raise RuntimeError("the store went away")
+        return await real(self, keys, change)
+
+    monkeypatch.setattr(type(store), "transact", transact)
+    for m in tables_messages():
+        w.send(m)
+    sweep = session_sweep.Sweep(store, w.v.fail, w.v.tick, clock=lambda: 1000.0)
+    for _ in range(boards.BOARD_TRIES):
+        run(sweep.run())
+    ix = w.index()
+    assert ix["boarded"] is True and "board_failed" not in ix and ix["board_tries"] == boards.BOARD_TRIES - 1
+    assert run(store.get(session_sweep.KIND, session_sweep.OPEN)) == {}
+    assert all(len(log["entries"]) == 1 and st for log, st in filed(store).values())
+    assert not [r for r in caplog.records if r.levelname == "ERROR"]
+
+
 def test_a_session_given_up_files_no_boards():
     """Its stats are partial (a table never sent its last record): nothing
     of it boards."""

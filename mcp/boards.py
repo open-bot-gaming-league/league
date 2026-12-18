@@ -44,6 +44,10 @@ two records, in one transaction with the session's index (marked
 <version> is version_key(). The log keeps when each entry was played, so
 a board over a time window can be read from it too.
 
+A session whose rows can't be filed stays open for the sweep to try again;
+after BOARD_TRIES failures it is closed without them ("board_failed" on its
+index, with the last error) and one ERROR line says so.
+
 Standings reads the boards (GET /table/boards/api, session_web.py): every
 standing at once (the store's scan), kept CACHE_S seconds, ranked as
 rank() says.
@@ -205,26 +209,35 @@ def standing(row: Mapping[str, Any], log: Mapping[str, Any], at: float) -> dict:
             "sumsq": str(sum(int(e["sumsq"]) for e in entries)), "points_q": exact_points(*entries), "updated": at}
 
 
+# A session whose boards fail this many times is closed without them (board()).
+BOARD_TRIES = 5
+BOARD_ERROR_MAX = 500  # the most of the last error kept on its index
+
+
 async def board(store: AuthStore, sid: str) -> bool:
     """File a done session's rows (module docstring), once: its index
     marked boarded with them. Its records are its merged tables' (its
     result's: every one of them read, else nothing is filed and it waits
     for a sweep), its spread its stats; a session not done (a failed one's
     stats are partial) files none. True when nothing is left to do (done
-    now or before, or nothing to file); False if it could not be filed
-    (logged, never raised): its sweep entry should stay, so a sweep files
-    it (session_sweep)."""
+    now or before, or nothing to file, or given up); False if it could not
+    be filed (logged, never raised): its sweep entry should stay, so a
+    sweep files it (session_sweep). Each such failure is counted on its
+    index (board_tries, board_error); the BOARD_TRIES-th gives up
+    (board_failed: closed without its rows, one ERROR line), so a write
+    that never succeeds is not tried each sweep for ever."""
     try:
         index = await store.get(SESSIONS, sid)
-        if index is None or index.get("state") != "done" or index.get("boarded") or not any(counts(index)):
+        if (index is None or index.get("state") != "done" or index.get("boarded") or index.get("board_failed")
+                or not any(counts(index))):
             return True
         merged = {t["table"] for t in index["result"]["table"]}
         docs = {t: await store.get(*session_open.table_key(sid, t)) for t in sorted(merged)}  # its tables only
         records = {t: d["record"] for t, d in docs.items() if d is not None and d.get("record") is not None}
         if set(records) != merged:  # a table read short would board part of its hands with all of its spread
-            log.warning("session %s done, but tables %s of its result could not be read: its boards wait for a sweep",
-                        sid, sorted(merged - set(records)))
-            return False
+            why = f"tables {sorted(merged - set(records))} of its result could not be read"
+            log.warning("session %s done, but %s: its boards wait for a sweep", sid, why)
+            return await _failed(store, sid, why)
         rows = contributions(index, [records[t] for t in sorted(records)], index.get("stats"))
         at = index.get("updated", 0)
         keys = {version_key(r["account"], r["bot"], r["version"]) for r in rows}
@@ -232,7 +245,7 @@ async def board(store: AuthStore, sid: str) -> bool:
 
         def change(got):
             ix = got[ix_key]
-            if ix is None or ix.get("boarded"):  # filed before (a retry, a sweep)
+            if ix is None or ix.get("boarded") or ix.get("board_failed"):  # filed or given up meanwhile
                 return None
             out = {ix_key: {**ix, "boarded": True}}
             for r in rows:
@@ -243,9 +256,36 @@ async def board(store: AuthStore, sid: str) -> bool:
 
         await store.transact([ix_key, *((kind, k) for k in sorted(keys) for kind in (LOG, STANDING))], change)
         return True
+    except Exception as e:
+        log.warning("session %s done, but its boards were not filed (a sweep will)", sid, exc_info=True)
+        return await _failed(store, sid, f"{type(e).__name__}: {e}")
+
+
+async def _failed(store: AuthStore, sid: str, why: str) -> bool:
+    """Count a failed board() on the session's index; True once it is the
+    BOARD_TRIES-th (given up, logged once as an ERROR naming the last
+    error), else False (a sweep tries again). A count that cannot be
+    written is a try not counted (False)."""
+    key = (SESSIONS, sid)
+
+    def change(got):
+        ix = got[key]
+        if ix is None or ix.get("boarded") or ix.get("board_failed"):
+            return None
+        tries = ix.get("board_tries", 0) + 1
+        return {key: {**ix, "board_tries": tries, "board_error": why[:BOARD_ERROR_MAX],
+                      **({"board_failed": True} if tries >= BOARD_TRIES else {})}}
+
+    try:
+        got = (await store.transact([key], change)).get(key)
     except Exception:
-        log.exception("session %s done, but its boards were not filed (a sweep will)", sid)
+        log.exception("session %s: its failed boards try could not be counted", sid)
         return False
+    if got is None or not got.get("board_failed"):
+        return False
+    log.error("session %s: its boards could not be filed in %d tries; it is closed without them. Last error: %s",
+              sid, got["board_tries"], why)
+    return True
 
 
 # ---- reading the boards ---------------------------------------------------------------
