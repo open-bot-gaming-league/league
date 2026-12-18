@@ -96,7 +96,7 @@ RING_SERVICE=obgl-ring
 RING_TIMEOUT=90
 BOTS_BUCKET=$PROJECT-bots
 SECRETS=(obgl-github-client-id obgl-github-client-secret obgl-google-client-id obgl-google-client-secret)
-TTL_COLLECTIONS=(oauth_pending oauth_codes oauth_access oauth_refresh oauth_feedback-rate oauth_ring-visitor-rate oauth_ring-input)
+TTL_COLLECTIONS=(oauth_pending oauth_codes oauth_access oauth_refresh oauth_feedback-rate oauth_ring-visitor-rate oauth_ring-input oauth_submit-keys)
 
 sa() { echo "$1@$PROJECT.iam.gserviceaccount.com"; }
 LOCATION=$(printf %s "$REGION" | tr '[:lower:]' '[:upper:]')  # as a bucket reports it

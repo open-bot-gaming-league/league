@@ -131,14 +131,24 @@ func FindToken() (string, error) {
 		" (Your bots, " + LeagueBots + ": Make a token downloads it) in this folder or one above it")
 }
 
+// SubmitKeyPrefix begins a submit key: a key the league's New Bot Version
+// page gives a coach's agent, in its prompt, to submit one version of the
+// coach's bot within the hour. Set as OBGL_TOKEN (or Table.Token), it
+// works as a program token does for SubmitBot and Submission, and nothing
+// else.
+const SubmitKeyPrefix = "obgl_sk_"
+
 // TableError is a request the table answered with an error.
 type TableError struct {
 	Status  int
 	Message string
+	// Key: the request carried a submit key (SubmitKeyPrefix), whose
+	// refusals say themselves how to get another.
+	Key bool
 }
 
 func (e *TableError) Error() string {
-	if e.Status == http.StatusUnauthorized {
+	if e.Status == http.StatusUnauthorized && !e.Key {
 		return fmt.Sprintf("%d %s (the table needs your account: make a program token on Your bots, "+
 			LeagueBots+", and set OBGL_TOKEN to it)", e.Status, e.Message)
 	}
@@ -201,7 +211,7 @@ func (t *Table) call(ctx context.Context, method, path string, body, out any) er
 		if json.Unmarshal(data, &e) != nil || e.Error == "" {
 			e.Error = strings.TrimSpace(string(data))
 		}
-		return &TableError{Status: res.StatusCode, Message: e.Error}
+		return &TableError{Status: res.StatusCode, Message: e.Error, Key: strings.HasPrefix(t.Token, SubmitKeyPrefix)}
 	}
 	if err := json.Unmarshal(data, out); err != nil {
 		return fmt.Errorf("sdk: %s %s: %w", method, path, err)

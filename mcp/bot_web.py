@@ -1,6 +1,8 @@
 """The bot submission routes, on the league's API (account_web.py): the
 same auth as the rest of it (a program token, or the signed-in page),
-the same rate limit and error shape. bots.py has the rules; bot_files.py
+the same rate limit and error shape. A submit key (submit_keys.py) may
+start, finalize and read a submission, and read only those it started;
+the list and the sessions route refuse it. bots.py has the rules; bot_files.py
 the storage and, for a local store, the upload routes.
 
     POST /table/api/bots/submissions               {name, wasm: {size, sha256}, data: [{path, size, sha256}],
@@ -45,7 +47,7 @@ from jobs import starter_from_env
 from oauth.store import AuthStore
 from session_queue import QueueError
 from session_start import SessionStarter
-from account_web import SESSIONS_PATH, TABLE_PATH, AccountWeb, ApiError
+from account_web import SESSIONS_PATH, SUBMIT, TABLE_PATH, AccountWeb, ApiError
 
 
 def bots_from_env(env: Mapping[str, str], store: AuthStore, public_url: str) -> Bots | None:
@@ -74,18 +76,22 @@ def bots_from_env(env: Mapping[str, str], store: AuthStore, public_url: str) -> 
 def register_bot_routes(server: MCPServer, web: AccountWeb, bots: Bots | None,
                         sessions: SessionStarter | None = None) -> None:
     """sessions: where a stored version's session is started (session_start.py); None: the sessions route answers 503."""
-    def run(step):
-        async def handler(request: Request, account: str, party) -> dict:  # noqa: ARG001
+    def run(step, *, submit: bool = False):
+        """A route; submit: a submit key may call it too, and the step gets
+        the key (its sha256; None for any other caller)."""
+        async def handler(request: Request, account: str, party) -> dict:
             if bots is None:
                 raise ApiError(503, "bot submissions are not set up on this server")
             try:
+                if submit:
+                    return await step(request, account, party.key if party.kind == SUBMIT else None)
                 return await step(request, account)
             except Refused as e:
                 raise ApiError(e.status, "; ".join(e.problems), problems=e.problems) from None
-        return web.api(handler)
+        return web.api(handler, submit=submit)
 
-    async def create(request: Request, account: str) -> dict:
-        return shown(await bots.create(account, await web.json_body(request)))
+    async def create(request: Request, account: str, key: str | None) -> dict:
+        return shown(await bots.create(account, await web.json_body(request), key=key))
 
     def shown(sub: dict) -> dict:
         """A submission as the API shows it: a finalized one with its session's page."""
@@ -93,12 +99,12 @@ def register_bot_routes(server: MCPServer, web: AccountWeb, bots: Bots | None,
             sub = {**sub, "session_url": f"{SESSIONS_PATH}/{sub['session_id']}"}
         return sub
 
-    async def status(request: Request, account: str) -> dict:
-        return shown(await bots.status(account, request.path_params["id"]))
+    async def status(request: Request, account: str, key: str | None) -> dict:
+        return shown(await bots.status(account, request.path_params["id"], key=key))
 
-    async def finalize(request: Request, account: str) -> dict:
+    async def finalize(request: Request, account: str, key: str | None) -> dict:
         web.check_origin(request)
-        return shown(await bots.finalize(account, request.path_params["id"]))
+        return shown(await bots.finalize(account, request.path_params["id"], key=key))
 
     async def again(request: Request, account: str) -> dict:
         """A stored version's session: the submit command run again with no upload."""
@@ -115,9 +121,10 @@ def register_bot_routes(server: MCPServer, web: AccountWeb, bots: Bots | None,
         return await bots.list(account)
 
     api = f"{TABLE_PATH}/api/bots"
-    server.custom_route(f"{api}/submissions", methods=["POST"])(run(create))
-    server.custom_route(api + "/submissions/{id}", methods=["GET"])(run(status))
-    server.custom_route(api + "/submissions/{id}/finalize", methods=["POST"])(run(finalize))
+    # A submit key (submit_keys.py) submits through these three, and nothing else.
+    server.custom_route(f"{api}/submissions", methods=["POST"])(run(create, submit=True))
+    server.custom_route(api + "/submissions/{id}", methods=["GET"])(run(status, submit=True))
+    server.custom_route(api + "/submissions/{id}/finalize", methods=["POST"])(run(finalize, submit=True))
     server.custom_route(api, methods=["GET"])(run(listing))
     server.custom_route(f"{api}/sessions", methods=["POST"])(run(again))
     if bots is not None and isinstance(bots.files, LocalFiles):

@@ -20,6 +20,7 @@ with a durable backend, across restarts) is a JSON object filed under a
     account-programs  an account's program tokens (ids, labels; never the tokens), by account id
     program-usage     when a program token was last used, by token id
     (the last three belong to mcp/programs.py)
+    submit-keys       a submit key -> its account, by sha256 of the key (mcp/submit_keys.py)
     bot-submissions   a bot submission: its files, its state, by submission id
     account-bots      an account's bot versions, its open submission and the one being checked, by account id
     finalize-queue    the submissions waiting to be checked, in order (one record, key "queue")
@@ -80,7 +81,7 @@ from typing import Any, Protocol
 KINDS = (
     "clients", "pending", "codes", "access", "refresh", "accounts",
     "table-sessions", "watch-tokens", "account-tables",
-    "program-tokens", "account-programs", "program-usage",
+    "program-tokens", "account-programs", "program-usage", "submit-keys",
     "bot-submissions", "account-bots", "finalize-queue",
     "ranked-tables", "account-ranked", "ranked-queue",
     "account-badges",

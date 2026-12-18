@@ -7,7 +7,8 @@ program token (programs.py), on the table's API (bot_web.py has the routes).
                      data: [{path, size, sha256}], division, size, state, created_at,
                      sessions: {sha256: upload session} while open,
                      lease_until, attempts while a runner checks it,
-                     version, bot, session_id once finalized, ...}
+                     version, bot, session_id once finalized, key (a submit
+                     key's sha256, when one started it), ...}
                      state: open (uploading) -> checking (queued to be checked)
                             -> finalized (a version) | rejected (problems)
                             | superseded (the account started another)
@@ -54,6 +55,14 @@ tests), versions are filed with no session and no charge.
 How often an account submits is not limited: each version a check
 files takes its session's price with it (above), so credits bound it.
 
+A submit key (submit_keys.py: a coach's agent's, minted on the New Bot
+Version page) submits as its account, but reads and finalizes only the
+submissions it started, and only while it may submit (its hour, and no
+version of its filed yet). Filing a version it submitted spends it, in
+the transaction that files the version; a rejected one does not. Its
+record is read in that transaction, so of two of its submissions at
+most one is ever filed (the account checks one at a time besides).
+
 Records that change together are written in one transaction
 (AuthStore.transact), so none is ever seen half done: asking to finalize
 (the account's record, the submission, the finalize queue), filing a
@@ -85,6 +94,7 @@ import anyio.to_thread
 
 import credits
 import division_pool
+import submit_keys
 from bot_files import BotFiles, Changed, bot_key, native_key, upload_key
 from jobs import JobStarter, kick, taken
 from oauth.store import AuthStore
@@ -412,18 +422,24 @@ class Bots:
 
     # ---- the API ------------------------------------------------------------------
 
-    async def create(self, account: str, body: Mapping) -> dict:
+    async def create(self, account: str, body: Mapping, key: str | None = None) -> dict:
         """A new open submission (or the account's open one, or the one
-        being checked, if it declares the same files under the same name):
-        its status()."""
+        being checked, if it declares the same files under the same name,
+        by the same caller): its status(). key: the submit key asking (its
+        sha256; submit_keys.py), filed with the submission; Refused(403) if
+        it may no longer submit."""
         name, wasm, data = self._manifest(body)
         division, size = _division(body), _size(body)
         async with self._lock(account):
+            if key is not None:
+                why = submit_keys.unusable(await self.store.get(submit_keys.KIND, key), self.clock())
+                if why:
+                    raise Refused(403, [why])
             index = await self._index(account)
             for kept, state in ((index.get("checking"), "checking"), (index["open"], "open")):
                 old = await self.store.get("bot-submissions", kept) if kept else None
                 if old is not None and old["state"] == state and (state == "checking" or old["expires_at"] > self.clock()) \
-                        and (old["name"], old["wasm"], old["data"]) == (name, wasm, data) \
+                        and old.get("key") == key and (old["name"], old["wasm"], old["data"]) == (name, wasm, data) \
                         and division_pool.division_of(old) == division and _size_of(old) == size:
                     return await self._status(kept, old)
             if index["open"]:
@@ -432,18 +448,21 @@ class Bots:
             now = int(self.clock())
             sub = {"account": account, "name": name, "wasm": wasm, "data": data, "state": "open",
                    "created_at": now, "expires_at": now + OPEN_FOR, "division": division, "size": size}
+            if key is not None:
+                sub["key"] = key
             await self.store.put("bot-submissions", sid, sub)
             await self.store.update("account-bots", account, lambda i: {**(i or {"versions": []}), "open": sid})
             return await self._status(sid, sub)
 
-    async def status(self, account: str, sid: str) -> dict:
+    async def status(self, account: str, sid: str, key: str | None = None) -> dict:
         """The submission now. One being checked starts the check's runner
         if none is on it (the start when it was queued may have failed);
         one being checked but not on the finalize queue is put back on it
         first: a record left by the writer before transactions, stopped
-        between marking it checking and queuing it."""
+        between marking it checking and queuing it. key: a submit key
+        reads only the submissions it started."""
         async with self._lock(account):
-            sub = await self._own(account, sid)
+            sub = await self._own(account, sid, key)
             if sub["state"] == "checking":
                 def requeue(r):
                     q = r[FINALIZE_QUEUE] or {"submissions": []}
@@ -460,16 +479,18 @@ class Bots:
                     await self.queue.kick()
             return await self._status(sid, sub)
 
-    async def finalize(self, account: str, sid: str) -> dict:
+    async def finalize(self, account: str, sid: str, key: str | None = None) -> dict:
         """Queue the submission to be checked (finalize.py checks it: every
         file and the module, then files the version or rejects it): its
         status(), state checking. Asked again while it is checked: the same.
         Refused(409) if it is not open, or another of the account's is
         being checked; Refused(402) if its balance is short of the price of the session it
         asks for (it stays open, either way). The account's record, the submission and the queue
-        are written in one transaction."""
+        are written in one transaction. key: a submit key finalizes only
+        a submission it started, and only while it may submit (Refused(403)
+        else), read in the same transaction."""
         async with self._lock(account):
-            sub = await self._own(account, sid)
+            sub = await self._own(account, sid, key)
             if sub["state"] == "checking":
                 return await self._status(sid, sub)
             index = await self._index(account)
@@ -478,6 +499,8 @@ class Bots:
             keys = [("account-bots", account), ("bot-submissions", sid), FINALIZE_QUEUE, (credits.KIND, account)]
             if other:
                 keys.append(("bot-submissions", other))
+            if key is not None:
+                keys.append((submit_keys.KIND, key))
 
             def ask(r):
                 s = r[("bot-submissions", sid)]
@@ -493,6 +516,9 @@ class Bots:
                 if (i.get("checking") or None) not in (other, sid) or (o is not None and o["state"] == "checking"):
                     raise Refused(409, [BUSY_CHECKING])
                 now = self.clock()
+                why = submit_keys.unusable(r[(submit_keys.KIND, key)], now) if key is not None else None
+                if why:
+                    raise Refused(403, [why])
                 price = credits.SIZES[_size_of(s)]
                 if self.sessions is not None and credits.balance(r[(credits.KIND, account)]) < price:
                     # Read only: the version's session is paid for when it is filed (check), with the version.
@@ -548,6 +574,9 @@ class Bots:
             return
         await anyio.to_thread.run_sync(lambda: self._native(account, sid, sub))
         keys = [("account-bots", account), ("bot-submissions", sid), FINALIZE_QUEUE, division_pool.KEY]
+        key = sub.get("key")  # the submit key it came by, which filing it spends (submit_keys.py)
+        if key is not None:
+            keys.append((submit_keys.KIND, key))
         filing = None
         if self.sessions is not None:
             # Its session, drawn now (outside the transaction: it runs the planner), filed in the
@@ -585,6 +614,10 @@ class Bots:
             if division_pool.division_of(entry) == division_pool.LEAGUE:
                 # A League version defends from now on.
                 writes[division_pool.KEY] = division_pool.entered(r[division_pool.KEY], account, entry, self.clock())
+            if key is not None and (k := r[(submit_keys.KIND, key)]) is not None:  # gone: past its reading time, unspent
+                if "spent_at" in k:
+                    raise _KeySpent()
+                writes[(submit_keys.KIND, key)] = submit_keys.spent(k, entry["version"], self.clock())
             return writes
 
         try:
@@ -592,6 +625,9 @@ class Bots:
                 return
         except NotEnoughCredits as e:
             await self.reject(sid, sub, [str(e)])
+            return
+        except _KeySpent:  # another version it submitted was filed first: a key files one
+            await self.reject(sid, sub, [submit_keys.SPENT_AGAIN])
             return
         except _Redraw:
             raise RuntimeError(f"submission {sid}: the account's versions changed while its session was drawn") from None
@@ -680,9 +716,10 @@ class Bots:
 
     # ---- the steps ------------------------------------------------------------------
 
-    async def _own(self, account: str, sid: str) -> dict:
+    async def _own(self, account: str, sid: str, key: str | None = None) -> dict:
+        """The account's submission sid (a submit key's: only one it started)."""
         sub = await self.store.get("bot-submissions", sid) if re.fullmatch(r"[0-9a-f]{32}", sid) else None
-        if sub is None or sub["account"] != account:
+        if sub is None or sub["account"] != account or key is not None and sub.get("key") != key:
             raise Refused(404, ["no such submission"])
         if sub["state"] == "open" and sub["expires_at"] <= self.clock():
             raise Refused(409, ["this submission has expired: start again"])
@@ -908,6 +945,10 @@ def _size(body: Mapping) -> int:
 def _size_of(sub: Mapping) -> int:
     """A submission's session size: as it asked, or the default (one made before submissions had sizes)."""
     return sub.get("size", credits.DEFAULT_SIZE)
+
+
+class _KeySpent(Exception):
+    """The submit key a submission came by already filed a version."""
 
 
 class _Redraw(Exception):

@@ -1,6 +1,10 @@
 package sdk
 
 import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -103,6 +107,26 @@ func TestFindTokenNamesAMisnamedFile(t *testing.T) {
 		}
 		if _, err := FindToken(); err == nil || strings.Contains(err.Error(), name) {
 			t.Fatalf("%s is not the token file misnamed: %v", name, err)
+		}
+	}
+}
+
+// A refusal of a submit key says itself how to get another: the program
+// token's hint is for a program token's refusals only.
+func TestARefusedSubmitKeyIsNotToldToMakeAProgramToken(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		w.Write([]byte(`{"error": "that submit key has expired"}`))
+	}))
+	defer srv.Close()
+	for token, hint := range map[string]bool{SubmitKeyPrefix + "x": false, "obgl_pt_x": true} {
+		_, err := (&Table{URL: srv.URL + "/table/", Token: token}).Submission(context.Background(), "0123456789abcdef0123456789abcdef")
+		var te *TableError
+		if !errors.As(err, &te) || te.Status != http.StatusUnauthorized || !strings.Contains(err.Error(), "that submit key has expired") {
+			t.Fatalf("%s: %v", token, err)
+		}
+		if got := strings.Contains(err.Error(), "make a program token"); got != hint {
+			t.Fatalf("%s: program token hint %v, want %v: %v", token, got, hint, err)
 		}
 	}
 }

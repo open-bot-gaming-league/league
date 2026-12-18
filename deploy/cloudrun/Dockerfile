@@ -72,7 +72,7 @@ WORKDIR /app
 # and installs exactly those files or fails.
 COPY mcp/requirements.txt ./mcp/requirements.txt
 RUN pip install --no-cache-dir -r ./mcp/requirements.txt
-COPY mcp/server.py mcp/doc_address.py mcp/table_client.py mcp/pages.py mcp/markdown_lite.py mcp/programs.py mcp/ring_view.py mcp/play_web.py ./mcp/
+COPY mcp/server.py mcp/doc_address.py mcp/table_client.py mcp/pages.py mcp/markdown_lite.py mcp/programs.py mcp/submit_keys.py mcp/ring_view.py mcp/play_web.py ./mcp/
 # The site's sign-in, header and Your bots (mcp/account_web.py), and the six-seat table's proxy (mcp/ring_web.py),
 # which keeps each account's table (mcp/live_tables.py), and a visitor's in the ring table (mcp/visitors.py),
 # and deals only while someone is there (mcp/idle.py).

@@ -180,6 +180,22 @@ async def test_a_program_token_reads_its_own_sessions_report_and_nothing_else(se
 
 
 @pytest.mark.asyncio
+async def test_a_submit_key_reads_no_session(sessions_site):
+    """A submit key submits a bot and nothing else: every session route,
+    the hand logs' download too, refuses it in words (403), not a 500."""
+    async with sessions_site.browser(USER_A) as alice:
+        r = await alice.post("/table/api/submit-key", json={})
+        assert r.status_code == 200, r.text
+        auth = {"Authorization": f"Bearer {r.json()['key']}"}
+    async with httpx2.AsyncClient(base_url=sessions_site.base, timeout=10) as http:
+        for path in ("/table/sessions/api/list", "/table/sessions/api/s/alices", "/table/sessions/api/s/alices/stats",
+                     "/table/sessions/api/s/alices/hands.jsonl.gz"):
+            r = await http.get(path, headers=auth)
+            assert r.status_code == 403 and r.headers["cache-control"] == "no-store", (path, r.status_code, r.text)
+            assert "a submit key only submits a bot" in r.text and "set-cookie" not in r.headers, (path, r.text)
+
+
+@pytest.mark.asyncio
 async def test_no_session_pages_without_a_sessions_dir(serve_asgi, free_port, monkeypatch):
     monkeypatch.delenv("OBGL_SESSIONS_DIR", raising=False)
     with _site(serve_asgi, free_port, MemoryStore()) as site:

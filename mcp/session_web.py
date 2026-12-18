@@ -212,7 +212,10 @@ class SessionWeb:
     async def hands(self, request: Request) -> Response:
         """The session's hand logs, one .jsonl.gz, for its owner and its defending coaches (every seat's cards: each sees all)."""
         headers = {"Cache-Control": "no-store"}
-        account, fresh, party = await self.web.caller(request)
+        try:
+            account, fresh, party = await self.web.caller(request)
+        except ApiError as e:  # a token refused (a submit key here, a program token's rate): its words, its status
+            return Response(e.body.get("error", ""), status_code=e.status, headers={**headers, **e.headers})
         sid = request.path_params["id"]
         if account is None or party is None or party.kind != BROWSER:
             response = Response("sign in first", status_code=401, headers=headers)

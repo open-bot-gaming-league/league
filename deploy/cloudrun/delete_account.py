@@ -42,7 +42,8 @@ def find(db, account):
                                    "oauth_live-tables")
             if db.collection(c).document(account).get().exists]
     for collection, field in (("table-sessions", "owner"), ("access", "subject"), ("refresh", "subject"), ("codes", "subject"),
-                              ("program-tokens", "account"), ("program-usage", "account"), ("bot-submissions", "account"),
+                              ("program-tokens", "account"), ("program-usage", "account"), ("submit-keys", "account"),
+                              ("bot-submissions", "account"),
                               ("ranked-tables", "account"), ("sessions", "owner"), ("session-secrets", "owner"),
                               ("feedback", "account"), ("live-seats", "account")):
         for doc in db.collection(f"oauth_{collection}").stream():

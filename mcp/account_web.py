@@ -34,11 +34,15 @@ links and API answer as below.
     POST /table/api/token            {label}: make your program token, shown this once; 409 if you have one
     POST /table/api/token/regenerate [{label}]: revoke it and make a new one, shown this once
     POST /table/api/token/revoke     revoke it
+    POST /table/api/submit-key       a new submit key (submit_keys.py), shown this once: {key, use_until}; 429 with
+                                     Retry-After for an account minting too fast
 
 The APIs a program plays or submits through take its token as
 `Authorization: Bearer obgl_pt_...` by AccountWeb.api and caller: the
 bot submissions (bot_web.py) and the six-seat table's (ring_web.py). A program over its rate
-(programs.py) gets 429 with Retry-After.
+(programs.py) gets 429 with Retry-After. A submit key (`obgl_sk_...`) is
+taken the same way by the bot submission routes alone (AccountWeb.api with
+submit): every other route that reads a bearer token refuses it with 403.
 
 Sign-in. The site is an OAuth client of this same server (registered
 here at start as "Open Bot Gaming League", public, PKCE): /table/signin sends the
@@ -84,6 +88,7 @@ from starlette.responses import FileResponse, HTMLResponse, JSONResponse, Redire
 
 import feedback
 import programs
+import submit_keys
 from credits import Credits
 from feedback import Feedback
 from league_header import FEEDBACK_PAGE, FEEDBACK_PATH, REPLAY_FILES, REPLAY_PATH, SITE_FILES, SITE_PATH
@@ -91,6 +96,7 @@ from oauth.provider import LeagueOAuthProvider, pkce_pair
 from oauth.web import SITE_CLIENT_ID, league_page
 from pages import render
 from programs import ProgramTokens
+from submit_keys import SubmitKeys
 
 TABLE_CLIENT_ID = SITE_CLIENT_ID  # the sign-in page knows it as the site's own (oauth/web.py)
 TABLE_CLIENT_NAME = "Open Bot Gaming League"
@@ -137,12 +143,14 @@ BODY_MAX = 64 << 10
 
 BROWSER = "browser"
 PROGRAM = "program"
+SUBMIT = "submit"  # a submit key (submit_keys.py): the bot submission routes only
 
 
 @dataclass(frozen=True)
 class Party:
-    """Who is asking: the owner in the browser, or a program (`key`: its
-    token id, `label`: what the owner called it)."""
+    """Who is asking: the owner in the browser, a program (`key`: its
+    token id, `label`: what the owner called it), or a submit key (`key`:
+    its sha256)."""
 
     kind: str
     key: str | None = None
@@ -156,11 +164,17 @@ class Party:
     def program(cls, token_id: str, label: str) -> Party:
         return cls(PROGRAM, token_id, label)
 
+    @classmethod
+    def submit(cls, key: str) -> Party:
+        return cls(SUBMIT, key)
+
     @property
     def name(self) -> str:
         """In words, for the owner: "you", "your program “my bot”"."""
         if self.kind == BROWSER:
             return "you"
+        if self.kind == SUBMIT:
+            return "your agent's submit key"
         return f"your program \u201c{self.label}\u201d"
 
 
@@ -226,6 +240,7 @@ class AccountWeb:
         # The account's compute credits, for the header: set where sessions are queued (server.py).
         self.credits: Credits | None = None
         self.feedback = Feedback(provider.store)
+        self.keys = SubmitKeys(provider.store)
 
     # ---- sign-in ----------------------------------------------------------------
 
@@ -382,16 +397,21 @@ class AccountWeb:
             raise ApiError(400, "send a JSON object")
         return body
 
-    async def caller(self, request: Request) -> tuple[str | None, OAuthToken | None, Party | None]:
+    async def caller(self, request: Request, *, submit: bool = False) -> tuple[str | None, OAuthToken | None, Party | None]:
         """(account, fresh tokens to set or None, party). A request with an
-        Authorization header is a program's: its program token, and nothing
-        else, says who it is (cookies are not looked at). Otherwise the
-        browser's sign-in cookies. (None, None, None): neither."""
+        Authorization header is a program's: its program token, or with
+        submit (the bot submission routes) a submit key, and nothing else,
+        says who it is (cookies are not looked at); a submit key anywhere
+        else is refused (403). Otherwise the browser's sign-in cookies.
+        (None, None, None): neither."""
         auth = request.headers.get("authorization")
         if auth is not None:
             scheme, _, token = auth.partition(" ")
+            token = token.strip()
+            if scheme.lower() == "bearer" and token.startswith(submit_keys.PREFIX):
+                return await self._submit_key(token, submit)
             try:
-                program = await self.programs.check(token.strip()) if scheme.lower() == "bearer" else None
+                program = await self.programs.check(token) if scheme.lower() == "bearer" else None
             except programs.RateLimited as e:
                 raise ApiError(429, f"slow down: at most {programs.RATE:g} requests a second per program token "
                                     "(for volume, play bot against bot with the SDK's local runner)",
@@ -403,11 +423,30 @@ class AccountWeb:
         account, fresh = await self.signed_in(request)
         return account, fresh, Party.browser() if account else None
 
-    def api(self, handler: Callable, *, auth: bool = True, browser_only: bool = False) -> Callable:
+    async def _submit_key(self, token: str, submit: bool) -> tuple[str, None, Party]:
+        """A request with a submit key: counted against the same per-token
+        rate as a program token, before anything is read."""
+        try:
+            self.programs.take(token)
+        except programs.RateLimited as e:
+            raise ApiError(429, f"slow down: at most {programs.RATE:g} requests a second per key",
+                           headers={"Retry-After": str(max(1, math.ceil(e.wait)))}) from None
+        key = await self.keys.check(token)
+        if key is None:
+            raise ApiError(401, "that submit key has expired, or is not one of this league's: "
+                                f"open New session, New Bot Version, on {self.public_url}{SESSIONS_PATH}/ for a new one")
+        if not submit:
+            raise ApiError(403, "a submit key only submits a bot (the bot submission routes): "
+                                f"for the rest, a program token from Your bots, {self.public_url}{BOTS_PATH}/")
+        return key.account, None, Party.submit(key.key)
+
+    def api(self, handler: Callable, *, auth: bool = True, browser_only: bool = False, submit: bool = False) -> Callable:
+        """A route of the league's API; submit: a submit key may call it too
+        (the bot submission routes)."""
         async def route(request: Request) -> Response:
             fresh, headers = None, {"Cache-Control": "no-store"}
             try:
-                account, fresh, party = await self.caller(request)
+                account, fresh, party = await self.caller(request, submit=submit)
                 if auth and account is None:
                     raise ApiError(401, "sign in first", signIn=self.signin_url(SIGNED_IN_HOME))
                 if browser_only and party is not None and party.kind != BROWSER:
@@ -540,6 +579,14 @@ class AccountWeb:
             raise ApiError(404, "you have no program token")
         return {"revoked": True}
 
+    async def mint_key(self, request: Request, account: str, party: Party) -> dict:
+        """A new submit key for the account (submit_keys.py): {key, use_until}."""
+        await self.json_body(request)
+        try:
+            return await self.keys.mint(account)
+        except submit_keys.TooFast as e:
+            raise ApiError(429, str(e), headers={"Retry-After": str(max(1, math.ceil(e.wait)))}) from None
+
 
 def register_account_routes(server: MCPServer, web: AccountWeb) -> None:
     """Sign-in, the site's header and Feedback, Your bots, the program
@@ -595,5 +642,6 @@ def register_account_routes(server: MCPServer, web: AccountWeb) -> None:
         ("POST", "token"): web.make_token,
         ("POST", "token/regenerate"): web.regenerate_token,
         ("POST", "token/revoke"): web.revoke_token,
+        ("POST", "submit-key"): web.mint_key,
     }.items():
         server.custom_route(f"{TABLE_PATH}/api/{name}", methods=[method])(web.api(handler, browser_only=True))

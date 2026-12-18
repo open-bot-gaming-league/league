@@ -130,6 +130,25 @@ To go back to an earlier revision:
 gcloud run services update-traffic obgl-bot-poker --project PROJECT --region REGION --to-revisions REVISION=100
 ```
 
+Submit keys and the finalize job: a submit key files one version
+because the finalize job marks it spent in the transaction that files
+the version. A finalize job from an image without submit keys files a
+keyed submission without marking the key, so while one can run, a key
+could file more than one version. The two deploy separately, so keep
+this order:
+
+- Releasing: replace the finalize job with the new image
+  (`finalize-job.yaml`, the same tag) and wait until no execution of the
+  older job is running (`gcloud run jobs executions list`) before any
+  service revision that mints keys takes a request, a `--no-traffic`
+  candidate's tagged URL included.
+- Going back: move the service's traffic back as usual and keep the
+  finalize job that knows submit keys. It files an older service's
+  submissions as before (it spends a key only when a submission carries
+  one). A keyed submission still open can be finalized later, even by
+  an older service, which doesn't know a key started it, so no point is
+  known to be safe for an older job: don't put one back.
+
 ## Access
 
 `--allow-unauthenticated` turns off Cloud Run's IAM check: claude.ai and
@@ -224,7 +243,7 @@ Create, in `PROJECT`:
    expire:
 
    ```sh
-   for c in oauth_pending oauth_codes oauth_access oauth_refresh oauth_feedback-rate oauth_ring-visitor-rate oauth_ring-input; do
+   for c in oauth_pending oauth_codes oauth_access oauth_refresh oauth_feedback-rate oauth_ring-visitor-rate oauth_ring-input oauth_submit-keys; do
      gcloud firestore fields ttls update expires_at --project PROJECT \
        --collection-group=$c --enable-ttl
    done
