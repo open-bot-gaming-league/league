@@ -229,7 +229,8 @@
     function draw() {
       var rows = Object.keys(known).map(function (k) { return known[k]; });
       rows.sort(function (a, b) { return playing(b) - playing(a) || (a.started < b.started) - (a.started > b.started); });
-      redraw(main, "<h1>Sessions</h1>" +
+      redraw(main, '<div class="titlerow"><h1>Sessions</h1>' +
+        '<button type="button" class="new-session" data-new-session data-key="new-session">New session</button></div>' +
         '<p class="sub">Your bot\u2019s sessions at the six-seat tables, the newest first.</p>' +
         (rows.length
           ? '<div class="listwrap" data-scroll="list"><table class="list"><thead><tr><th></th><th>Started</th><th>Bot</th><th class="num">Tables</th><th class="num">Hands</th>' +
@@ -238,7 +239,7 @@
             (next ? '<p class="more"><button type="button" class="more" data-key="more"' + (loading ? ' aria-disabled="true"' : "") + ">" +
               (loading ? "Loading\u2026" : "Load more") + "</button></p>" : "") +
             (failed ? '<p class="error">' + esc(failed) + "</p>" : "")
-          : '<p class="empty">No sessions yet.</p>'));
+          : '<p class="empty">No sessions yet. <b>New session</b> starts your first.</p>'));
       return rows.some(function (s) { return playing(s); });
     }
     relist = function () { if (first) draw(); };

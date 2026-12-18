@@ -16,6 +16,7 @@ MARK = Path(__file__).parent / "oauth" / "marks" / "o13.svg"  # the league's mar
 # What /table/site/<name> serves, by name.
 SITE_FILES = {"league.js": SITE_STATIC / "league.js", "league.css": SITE_STATIC / "league.css", "o13.svg": MARK,
               "help.js": SITE_STATIC / "help.js", "help.css": SITE_STATIC / "help.css",  # help: a (?) bubble, for any page
+              "newsession.js": SITE_STATIC / "newsession.js", "newsession.css": SITE_STATIC / "newsession.css",  # New session (Sessions, Your bots)
               "ways.css": SITE_STATIC / "ways.css",  # the ways into the league and their icons (landing page, its table)
               "fish-table.json": SITE_STATIC / "fish-table.json"}  # the landing page's recorded table (REPLAY_PATH)
 # A recorded table to replay, for any page to frame (the landing page): the six-seat table's own page

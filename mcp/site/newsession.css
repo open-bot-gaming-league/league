@@ -1,0 +1,29 @@
+/* New session (newsession.js): the dialog Sessions and Your bots open. A box in the
+   middle of the screen; at a phone's width, a sheet from the bottom. */
+dialog.ns { background: #161b22; color: #d8dee6; border: 1px solid #2a333e; border-radius: 10px; padding: 20px 18px 16px; width: min(440px, calc(100vw - 32px));
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; font-size: 14px; }
+dialog.ns::backdrop { background: rgba(5, 8, 12, .7); }
+dialog.ns h2 { font-size: 17px; margin: 0 28px 14px 0; }
+.ns-card { display: flex; flex-direction: column; gap: 4px; width: 100%; text-align: left; font: inherit; color: inherit; background: #1d242e;
+  border: 1px solid #34404d; border-radius: 8px; padding: 12px 14px; margin: 0 0 10px; cursor: pointer; text-decoration: none; }
+.ns-card b { font-size: 15px; color: #e8eef3; }
+.ns-card span { color: #8b96a3; line-height: 1.4; }
+a.ns-card:hover, .ns-card:not([aria-disabled=true]):hover { border-color: #4fb3ff; text-decoration: none; }
+.ns-card[aria-disabled=true] { opacity: .55; cursor: default; }
+.ns-card .ns-why:empty { display: none; }
+.ns-field { display: flex; flex-direction: column; gap: 6px; color: #8b96a3; margin: 0 0 10px; }
+.ns-field select { font: inherit; color: #d8dee6; background: #0b0e10; border: 1px solid #2a333e; border-radius: 6px; padding: 7px 8px; }
+.ns-line { margin: 0 0 8px; }
+.ns-line.ns-short, .ns-error { color: #ff9d8f; }
+.ns-error:empty { display: none; }
+.ns-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 14px; }
+.ns-row button { font: inherit; border-radius: 6px; padding: 8px 14px; cursor: pointer; }
+.ns-row .link { background: none; border: 0; color: #4fb3ff; padding: 8px 4px; }
+.ns-start { color: #10161c; background: #b9794c; border: 1px solid #b9794c; font-weight: 700; }
+.ns-start[aria-disabled=true] { opacity: .55; cursor: default; }
+.ns-close { position: absolute; top: 10px; right: 10px; background: none; border: 0; color: #8b96a3; font-size: 22px; line-height: 1; cursor: pointer; padding: 4px 8px; }
+[hidden] { display: none !important; }
+button.new-session { font: inherit; font-weight: 700; color: #10161c; background: #b9794c; border: 1px solid #b9794c; border-radius: 6px; padding: 6px 14px; cursor: pointer; }
+@media (max-width: 640px) {
+  dialog.ns { width: 100vw; max-width: 100vw; margin: auto 0 0; border-radius: 12px 12px 0 0; border-bottom: 0; padding-bottom: 22px; }
+}

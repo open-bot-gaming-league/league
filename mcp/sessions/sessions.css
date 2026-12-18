@@ -98,3 +98,5 @@ body[data-page=boards] table.board td:first-child { color: var(--dim); width: 2.
 body[data-page=boards] button.why { margin-left: .4em; vertical-align: middle; }
 body[data-page=boards] tr.why-row td { text-align: left; background: var(--panel2); }
 .why-text { position: sticky; left: 12px; color: var(--text); font-size: 13px; white-space: normal; }  /* stays in view however the board is scrolled */
+.titlerow { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }  /* the title, and New session (newsession.js) */
+.titlerow h1 { margin-bottom: 4px; }

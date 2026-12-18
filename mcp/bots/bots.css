@@ -41,3 +41,5 @@ table.list td.division.beginner { color: var(--dim); }
 #prompt-error { color: var(--bad); }
 #newbot-docs ul { margin: 0; padding-left: 1.2rem; line-height: 1.7; }
 @media (max-width: 640px) { #prompt-box { flex-direction: column; } #prompt-copy { border-left: 0; border-top: 1px solid #2d3a44; padding: .5rem; } }
+.titlerow { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }  /* the title, and New session (newsession.js) */
+.titlerow h1 { margin-bottom: 4px; }

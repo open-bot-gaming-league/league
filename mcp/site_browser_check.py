@@ -492,6 +492,146 @@ def main():
                 unroute(mint, busy)
                 page.set_viewport_size({"width": 1280, "height": 800})
 
+        @step("NEWSESSION: New session on Sessions and Your bots: two cards, New Bot Version (to its page) and Resubmit (greyed until a "
+              "six-seat version is on file); Resubmit picks a version newest first, says the money, and Start starts one session for "
+              "any number of presses, the same request key on a retry after a 500 (Back and a reload between) and a new one after a refusal; short of credits (unless retrying a start with no clear answer) "
+              "it says so; Escape closes; at 390 px a sheet from the bottom")
+        def _():
+            credits = [1000]
+            bots_api, header_api, new_api = "**/table/api/bots", "**/table/site/api/header", "**/table/sessions/api/new"
+
+            def header_(route):
+                got = route.fetch()
+                route.fulfill(response=got, json={**got.json(), "credits": credits[0]})
+
+            def none(route):
+                route.fulfill(json={"bots": [], "open": None})
+
+            def some(route):
+                route.fulfill(json={"open": None, "bots": [
+                    {"name": "alpha", "version": 1, "created_at": 1765000000, "abi": 2, "division": "beginner"},
+                    {"name": "old", "version": 1, "created_at": 1765300000, "abi": 1, "division": "league"},
+                    {"name": "beta", "version": 3, "created_at": 1765200000, "abi": 2, "division": "league"},
+                    {"name": "<b>x</b>", "version": 1, "created_at": 1765100000, "abi": 2, "division": "league"}]})
+
+            asked, held = [], []
+
+            def new(route):  # held until the test answers it, so presses land while a start is pending
+                asked.append(json.loads(route.request.post_data))
+                held.append(route)
+
+            def answer(status, body):
+                deadline = time.monotonic() + 5
+                while not held and time.monotonic() < deadline:
+                    page.wait_for_timeout(50)
+                held.pop(0).fulfill(status=status, json=body)
+
+            def opened():
+                return page.evaluate("() => !!document.querySelector('dialog.ns') && document.querySelector('dialog.ns').open")
+
+            route(header_api, header_)
+            route(bots_api, none)
+            try:
+                page.set_viewport_size({"width": 1280, "height": 800})
+                page.goto(base + "/table/sessions/")
+                page.locator("button[data-new-session]").click()
+                assert opened()
+                page.wait_for_function("() => document.getElementById('ns-why').textContent.startsWith('Once')", timeout=5000)
+                assert page.locator("#ns-again").get_attribute("aria-disabled") == "true"
+                assert page.locator("#ns-new").get_attribute("href") == "/table/bots/new"
+                page.locator("#ns-again").click(force=True)  # greyed (aria-disabled, so a forced press): nothing
+                assert page.locator("[data-view=again]").is_hidden()
+                page.keyboard.press("Escape")
+                assert not opened()
+                unroute(bots_api, none)
+                route(bots_api, some)
+                route(new_api, new)
+                page.goto(base + "/table/bots/")  # the same button on Your bots
+                page.locator("button[data-new-session]").click()
+                page.wait_for_function("() => document.getElementById('ns-again').getAttribute('aria-disabled') === 'false'", timeout=5000)
+                if shots:
+                    page.screenshot(path=os.path.join(shots, "newsession-1280.png"))
+                page.locator("#ns-again").click()
+                options = page.evaluate("() => [...document.querySelectorAll('#ns-version option')].map(o => o.textContent)")
+                assert [o.split(" \u00b7 ")[0] for o in options] == ["beta v3", "<b>x</b> v1", "alpha v1"], options  # six-seat, newest first
+                assert page.locator("#ns-money").inner_text() == "You have 1,000 credits. This session: 100. After: 900."
+                assert page.locator("#ns-start").inner_text() == "Start \u00b7 100 credits"
+                # A 500: maybe started, so the retry sends the same key; a refusal: the next try has a new key.
+                page.locator("#ns-start").click()
+                page.wait_for_timeout(100)
+                assert page.locator("#ns-start").inner_text() == "Starting\u2026"
+                page.locator("#ns-start").click(force=True)  # pending: aria-disabled, pressed anyway
+                page.keyboard.press("Enter")
+                page.wait_for_timeout(300)
+                assert len(asked) == 1 and asked[0]["bot"] == "beta" and asked[0]["version"] == 3 and asked[0]["size"] == 10000, asked
+                answer(500, {"error": "The league's server failed on this."})
+                page.wait_for_function("() => document.getElementById('ns-error').textContent !== ''", timeout=5000)
+                # Back, then Resubmit the same version: the unsettled start's key is still the one sent.
+                page.locator("#ns-back").click()
+                page.locator("#ns-again").click()
+                page.locator("#ns-start").click()
+                page.wait_for_timeout(300)
+                assert len(asked) == 2 and asked[1]["request"] == asked[0]["request"], asked
+                answer(500, {"error": "The league's server failed on this."})
+                page.wait_for_function("() => document.getElementById('ns-error').textContent !== ''", timeout=5000)
+                # A reload too: the key is kept for the version until the answer is definite.
+                page.reload()
+                page.locator("button[data-new-session]").click()
+                page.wait_for_function("() => document.getElementById('ns-again').getAttribute('aria-disabled') === 'false'", timeout=5000)
+                page.locator("#ns-again").click()
+                page.locator("#ns-start").click()
+                answer(400, {"error": "no such version"})
+                page.wait_for_function("() => document.getElementById('ns-error').textContent === 'no such version'", timeout=5000)
+                assert len(asked) == 3 and asked[2]["request"] == asked[0]["request"] and asked[2]["bot"] == "beta", asked
+                # Refused: settled, so the next Start of that version is a new start with a new key.
+                with page.expect_navigation(timeout=10000):
+                    page.locator("#ns-start").click()
+                    answer(200, {"session": "s-1", "state": "queued", "tables": 2, "url": "/table/sessions/alices"})
+                assert page.url == base + "/table/sessions/alices" and len(asked) == 4, (page.url, asked)
+                assert asked[3]["request"] != asked[2]["request"] and asked[3]["bot"] == "beta", asked
+                assert page.evaluate("() => sessionStorage.length") == 0  # started: settled, nothing kept
+                # Short of credits: said, and no Start.
+                credits[0] = 40
+                page.set_viewport_size({"width": 390, "height": 844})
+                page.goto(base + "/table/sessions/")
+                page.locator("button[data-new-session]").click()
+                page.wait_for_function("() => document.getElementById('ns-again').getAttribute('aria-disabled') === 'false'", timeout=5000)
+                box = page.locator("dialog.ns").bounding_box()
+                assert abs(box["y"] + box["height"] - 844) <= 1 and abs(box["width"] - 390) <= 1, box  # a sheet from the bottom
+                if shots:
+                    page.screenshot(path=os.path.join(shots, "newsession-390.png"))
+                page.locator("#ns-again").click()
+                said = page.locator("#ns-money").inner_text()
+                assert said.startswith("You have 40 credits; this session costs 100.") and "1,000 free credits each day you sign in" in said, said
+                assert page.locator("#ns-start").get_attribute("aria-disabled") == "true"
+                page.locator("#ns-start").click(force=True)
+                assert len(asked) == 4, asked
+                wide = page.evaluate(PHONE_PAGE)
+                assert wide["width"] <= 390 and not wide["wide"], wide
+                if shots:
+                    page.screenshot(path=os.path.join(shots, "newsession-short-390.png"))
+                page.keyboard.press("Escape")
+                # Short, but an earlier start of this version had no clear answer: its key may go again
+                # (it finds that session, no second charge); a new start of another version may not.
+                page.evaluate("() => sessionStorage.setItem('obgl-new-session:beta:3', 'kept-for-beta-0123456789')")
+                page.reload()
+                page.locator("button[data-new-session]").click()
+                page.wait_for_function("() => document.getElementById('ns-again').getAttribute('aria-disabled') === 'false'", timeout=5000)
+                page.locator("#ns-again").click()
+                assert page.locator("#ns-money").inner_text().startswith("Your last start of this version had no clear answer.")
+                assert page.locator("#ns-start").get_attribute("aria-disabled") == "false"
+                page.select_option("#ns-version", index=2)
+                assert page.locator("#ns-start").get_attribute("aria-disabled") == "true"
+                page.select_option("#ns-version", index=0)
+                with page.expect_navigation(timeout=10000):
+                    page.locator("#ns-start").click()
+                    answer(200, {"session": "s-1", "state": "queued", "tables": 2, "url": "/table/sessions/alices"})
+                assert len(asked) == 5 and asked[4]["request"] == "kept-for-beta-0123456789" and asked[4]["bot"] == "beta", asked
+            finally:
+                for api in (header_api, bots_api, new_api):
+                    unroute(api)
+                page.set_viewport_size({"width": 1280, "height": 800})
+
         @step("LEADERBOARDS: Boards, from the header: both boards a row a bot version (no coach), bb/100 with its hands and its "
               "range only when known, points a table; each board's help bubble on screen; the top of how many; at 1280 and 390 px "
               "no wider than the screen; why a row has no range, in a row under its own, in view at once and wholly unobscured, on a full board, by a press at 390 px and by the keyboard at 1280; the real API's empty boards "
