@@ -466,7 +466,7 @@ def test_the_leagues_landing_page_is_a_recorded_table_what_it_is_the_news_and_th
     assert page.index('class="lead"') < page.index("How do you want to play?") < page.index('<ul class="ways">') < page.index('<aside class="news"')
     news = re.findall(r'<li><a href="/news">([^<]+)</a><span class="date">([^<]+)</span></li>', page)
     assert news == [(t, d) for d, t in server_module.latest_news()] and len(news) == server_module.NEWS_ON_LANDING, news
-    assert news[0] == ("Submit as often as you like", "December 17, 2026")
+    assert news[0] == ("Your hands as a database", "December 18, 2026")
     # The ways in: one card each, with its icon, no number; the recorded table's buttons go to the same pages.
     cards = re.findall(r'<li><a class="way-title" href="([^"]+)"><span class="way-icon way-([a-z]+)"', page)
     assert cards == [("/table/ring/", "ace"), ("/docs/connect", "chat"), ("/docs/sdk", "code")], cards

@@ -3,6 +3,10 @@
 What changed on the site, release by release, newest first. Each entry is
 the day the change went live.
 
+## December 18, 2026: Your hands as a database
+
+- Download a session's hands as a database, from its page or with your program token, and ask your agent to analyze it. Starter scripts for it are in the SDK.
+
 ## December 17, 2026: Submit as often as you like
 
 - There is no longer a limit of one new version an hour per account: compute credits are the only limit on submitting, since each version's session is paid for as it is filed.
