@@ -229,6 +229,10 @@ def test_the_finalize_job_refuses_a_bucket_without_sessions(tmp_path):
                OBGL_BOTCHECK="/bin/true", STORAGE_EMULATOR_HOST="http://127.0.0.1:1", GOOGLE_CLOUD_PROJECT="demo-obgl")
     done = subprocess.run([sys.executable, os.path.join(ME_DIR, "finalize.py"), "run"], env=env, capture_output=True,
                           text=True, timeout=60)
+    assert done.returncode == 1 and "set OBGL_CHECK_JOB" in done.stderr, done.stderr  # no check job: nothing checks here
+    env.update(OBGL_CHECK_JOB="projects/p/locations/r/jobs/obgl-check", OBGL_CHECK_BUCKET="gcs:tmg-runs")
+    done = subprocess.run([sys.executable, os.path.join(ME_DIR, "finalize.py"), "run"], env=env, capture_output=True,
+                          text=True, timeout=60)
     assert done.returncode == 1 and "set the sessions' env as the server's" in done.stderr, done.stderr
 
 

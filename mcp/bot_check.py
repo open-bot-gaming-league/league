@@ -22,7 +22,7 @@ import os
 import re
 import subprocess
 import tempfile
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Protocol
 
@@ -295,3 +295,13 @@ class LocalCheck:
         except Exception:
             log.exception("submission %s: no native artifact was made; its sessions compile it", sid)
             return None
+
+
+def checker_from_env(env: Mapping[str, str]) -> LocalCheck:
+    """The check OBGL_BOTCHECK (botcheck) does, measuring against
+    OBGL_BOTCHECK_HOUSE's house bots if it names any."""
+    command = env.get("OBGL_BOTCHECK")
+    if not command:
+        raise ValueError("OBGL_BOT_STORE is set but OBGL_BOTCHECK is not: submitted modules cannot be checked")
+    check = GoBotCheck(command, house=env.get("OBGL_BOTCHECK_HOUSE", "").split(), native=env.get("OBGL_BOTCHECK_NATIVE", ""))
+    return LocalCheck(check, measure=check.measure if check.house else None, fits=check.fits, precompile=check.precompile)

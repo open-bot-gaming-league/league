@@ -10,11 +10,13 @@ redelivery and changes nothing; with other bytes it is refused (Differs),
 never overwritten. The bucket deletes hand logs after 14 days (its
 lifecycle rule), so a read can find a chunk gone.
 
-Backends: MemoryBlobs (tests, a local run), GcsBlobs (Cloud Run).
+Backends: MemoryBlobs (tests, a local run), LocalBlobs (a folder: the
+local check job, check_job.py), GcsBlobs (Cloud Run).
 """
 
 from __future__ import annotations
 
+import os
 from typing import Protocol
 
 
@@ -65,6 +67,42 @@ class MemoryBlobs:
 
     def get(self, name: str) -> bytes | None:
         return self.objects.get(name)
+
+
+class LocalBlobs:
+    """Objects as files under a folder, each written once."""
+
+    def __init__(self, root: str) -> None:
+        self.root = root
+
+    def _path(self, name: str) -> str:
+        if name.startswith("/") or ".." in name.split("/"):
+            raise ValueError(f"not an object name: {name!r}")
+        return os.path.join(self.root, *name.split("/"))
+
+    def put_once(self, name: str, data: bytes) -> bool:
+        if self.create(name, data):
+            return True
+        if self.get(name) != data:
+            raise Differs(name)
+        return False
+
+    def create(self, name: str, data: bytes) -> bool:
+        path = self._path(name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        try:
+            with open(path, "xb") as f:
+                f.write(data)
+        except FileExistsError:
+            return False
+        return True
+
+    def get(self, name: str) -> bytes | None:
+        try:
+            with open(self._path(name), "rb") as f:
+                return f.read()
+        except FileNotFoundError:
+            return None
 
 
 class GcsBlobs:

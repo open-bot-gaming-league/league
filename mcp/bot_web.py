@@ -43,8 +43,9 @@ from mcp.server.mcpserver import MCPServer
 from starlette.requests import Request
 
 from bot_files import LocalFiles, register_local_routes
-from bot_check import GoBotCheck, LocalCheck
+from bot_check import Checker, checker_from_env
 from bots import Bots, FinalizeQueue, Limits, Refused
+from check_job import job_check_from_env
 from jobs import starter_from_env
 from oauth.store import AuthStore, store_kind
 from session_queue import QueueError
@@ -55,32 +56,30 @@ from account_web import SESSIONS_PATH, SUBMIT, TABLE_PATH, AccountWeb, ApiError
 def bots_from_env(env: Mapping[str, str], store: AuthStore, public_url: str, checks: bool) -> Bots | None:
     """The bot submissions the environment sets up, or None. checks: this
     process checks submissions (the finalize job, or a server with no
-    finalize job), with the check OBGL_BOTCHECK names; else it has no checker
-    and runs no coach's module."""
+    finalize job): in the check job OBGL_CHECK_JOB names (check_job.py), or,
+    for bots kept locally, in this process with the check OBGL_BOTCHECK
+    names. Without checks it has no checker and runs no coach's module."""
     spec = env.get("OBGL_BOT_STORE")
     if not spec:
         return None
     kind, _, where = spec.partition(":")
-    if kind == "local" and where:
+    if kind not in ("local", "gcs") or not where:
+        raise ValueError(f"OBGL_BOT_STORE must be local:<dir> or gcs:<bucket>, got {spec!r}")
+    if checks and not env.get("OBGL_CHECK_JOB") and not local_check_allowed(env):
+        # This process holds the store: outside development, bots are checked in the check job, which doesn't.
+        raise ValueError("submitted bots are checked in the check job, never in a process that holds the store "
+                         "(only a development setup checks them here): set OBGL_CHECK_JOB and OBGL_CHECK_BUCKET")
+    checker: Checker | None = None
+    if checks:
+        checker = job_check_from_env(env) if env.get("OBGL_CHECK_JOB") else checker_from_env(env)
+    if kind == "local":
         files = LocalFiles(where, public_url)
-    elif kind == "gcs" and where:
+    else:
         from bot_files_gcs import GcsFiles
 
         files = GcsFiles(where)
-    else:
-        raise ValueError(f"OBGL_BOT_STORE must be local:<dir> or gcs:<bucket>, got {spec!r}")
     queue = FinalizeQueue(store, starter=starter_from_env(env, "OBGL_FINALIZE_JOB"))
-    return Bots(store, files, checker_from_env(env) if checks else None, Limits(), queue=queue)
-
-
-def checker_from_env(env: Mapping[str, str]) -> LocalCheck:
-    """The check OBGL_BOTCHECK (botcheck) does, measuring against
-    OBGL_BOTCHECK_HOUSE's house bots if it names any."""
-    command = env.get("OBGL_BOTCHECK")
-    if not command:
-        raise ValueError("OBGL_BOT_STORE is set but OBGL_BOTCHECK is not: submitted modules cannot be checked")
-    check = GoBotCheck(command, house=env.get("OBGL_BOTCHECK_HOUSE", "").split(), native=env.get("OBGL_BOTCHECK_NATIVE", ""))
-    return LocalCheck(check, measure=check.measure if check.house else None, fits=check.fits, precompile=check.precompile)
+    return Bots(store, files, checker, Limits(), queue=queue)
 
 
 def local_check_allowed(env: Mapping[str, str]) -> bool:

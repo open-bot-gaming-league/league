@@ -3,7 +3,8 @@ Bots.finalize queues the submission; Bots.check does the work), done by a
 runner apart from the server's requests. Every file of the submission is
 read back and its size and sha256 compared with what was declared, the
 module goes through the wasm check (and is compiled to machine code, kept
-beside it for session jobs), and then the version is filed with its
+beside it for session jobs) in the check job (check_job.py), which holds no
+store, and then the version is filed with its
 session queued and paid for (session_queue.py), or the submission is
 rejected. The coach's
 program asks after it (GET .../submissions/<id>) until it is one or the
@@ -190,7 +191,13 @@ def main() -> None:
     """The Cloud Run job's command: `python finalize.py run` checks every
     queued submission, one at a time, and exits when the queue is empty.
 
-        OBGL_BOT_STORE, OBGL_BOTCHECK  as the server's (bot_web.py)
+        OBGL_BOT_STORE              as the server's (bot_web.py)
+        OBGL_CHECK_JOB, OBGL_CHECK_BUCKET
+                                    the check job each module is checked in, and where
+                                    its answers go (check_job.py): required, so no
+                                    coach's module runs here, except in a development
+                                    setup (bot_web.local_check_allowed), which checks
+                                    here (OBGL_BOTCHECK)
         OBGL_SESSION_RUN_BUCKET, OBGL_SESSION_WAVES, OBGL_SESSION_POOL ...
                                     as the server's (session_queue.queue_from_env): each
                                     version's session is queued here, as it is filed

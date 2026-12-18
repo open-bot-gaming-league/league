@@ -1,6 +1,7 @@
 """No process that holds the accounts' store runs a coach's module: the
 web server checks no bot (it reads a version's ABI as filed), and runs
-the Finalizer in process only in a development setup."""
+the Finalizer in process only in a development setup; the finalize job
+checks each in the check job (check_job.py), which holds none."""
 
 import json
 import os
@@ -9,8 +10,14 @@ import sys
 
 import pytest
 
-from bot_web import local_check_allowed
+from bot_check import GoBotCheck
+from bot_web import bots_from_env, local_check_allowed
+from check_job import JobCheck
+from finalize import Finalizer
+from oauth.store import MemoryStore
 from server import finalizer_in_process
+from test_bots import ALICE, WASM, by_sha, manifest, upload_all
+from test_check_job import Runs, _job_env, botcheck  # noqa: F401: botcheck is a fixture
 
 LOCAL, GCS = {"OBGL_BOT_STORE": "local:/x"}, {"OBGL_BOT_STORE": "gcs:b"}
 JOB = {"OBGL_FINALIZE_JOB": "projects/p/locations/r/jobs/obgl-finalize"}
@@ -122,3 +129,65 @@ def test_main_runs_the_finalizer_in_process_only_in_development(bots, store, out
         assert not got["served"] and got["finalizer"] is None and "set OBGL_FINALIZE_JOB" in got["error"], got
     with_job = _main({**env, **JOB})  # a finalize job checks: the server serves and runs no Finalizer
     assert with_job == {"finalizer": None, "served": True, "error": None, "checker": None}, with_job  # nor a checker
+
+
+@pytest.fixture
+def no_coach_code_here(monkeypatch, tmp_path):
+    """This process may start no botcheck, arena or ringtable: what runs a coach's module."""
+    real = subprocess.Popen
+    ran = []
+
+    def guarded(args, *a, **kw):
+        argv = [args] if isinstance(args, (str, bytes)) else list(args)
+        name = os.path.basename(str(argv[0]))
+        if name in ("botcheck", "arena", "ringtable"):
+            pytest.fail(f"a coach's module was run in a process that holds the store: {argv}")
+        ran.append(argv)
+        return real(args, *a, **kw)
+    monkeypatch.setattr(subprocess, "Popen", guarded)
+    return ran
+
+
+@pytest.mark.asyncio
+async def test_a_submission_is_checked_only_in_the_check_job(tmp_path, botcheck, no_coach_code_here):
+    """The server's bots (a finalize job set: no checker) take the
+    submission, the finalize job's (a check job set) check it; this process,
+    which holds the store, runs no botcheck: the check job, its own process,
+    does."""
+    store = MemoryStore()
+    env = {"OBGL_BOT_STORE": f"local:{tmp_path / 'bots'}", "OBGL_BOTCHECK": botcheck,
+           "OBGL_FINALIZE_JOB": "projects/p/locations/r/jobs/obgl-finalize"}
+    server = bots_from_env(env, store, "http://league.test", checks=finalizer_in_process(env))
+    assert server.checker is None
+    server.queue.starter = None  # the finalize job is run below, by hand
+    job_env = {**env, "OBGL_CHECK_JOB": "projects/p/locations/r/jobs/obgl-check", "OBGL_CHECK_BUCKET": f"local:{tmp_path / 'checks'}"}
+    finalize = bots_from_env(job_env, store, "http://league.test", checks=True)
+    assert isinstance(finalize.checker, JobCheck) and finalize.checker.runs.parent == "projects/p/locations/r"
+    finalize.checker.runs, finalize.checker.poll = Runs(_job_env(tmp_path, botcheck)), 0
+    sub = await server.create(ALICE, manifest())
+    upload_all(server, sub, by_sha(WASM))
+    await server.finalize(ALICE, sub["id"])
+    await Finalizer(finalize).drain()
+    done = await server.status(ALICE, sub["id"])
+    assert done["state"] == "finalized" and done["bot"]["abi"] == 2, done
+    assert [os.path.basename(a[1]) for a in no_coach_code_here] == ["check_job.py"]
+
+
+@pytest.mark.parametrize("bots", [LOCAL, GCS])
+@pytest.mark.parametrize("store", NOT_DEV + DEV)
+def test_outside_development_bots_are_checked_only_in_the_check_job(bots, store, tmp_path):
+    """The finalize job's bots (checks): a check job, or a development setup."""
+    env = {**bots, **store, "OBGL_BOTCHECK": "/x"}
+    if bots is LOCAL:
+        env["OBGL_BOT_STORE"] = f"local:{tmp_path}"
+    if bots is LOCAL and store in DEV:
+        assert bots_from_env(env, MemoryStore(), "http://league.test", checks=True).checker is not None
+        return
+    with pytest.raises(ValueError, match="checked in the check job, never in a process that holds the store"):
+        bots_from_env(env, MemoryStore(), "http://league.test", checks=True)
+
+
+def test_the_guard_stops_a_botcheck_in_this_process(botcheck, no_coach_code_here):
+    """The control: the guard above fails a test that runs botcheck here."""
+    with pytest.raises(pytest.fail.Exception, match="a coach's module was run"):
+        GoBotCheck(botcheck)(WASM)
