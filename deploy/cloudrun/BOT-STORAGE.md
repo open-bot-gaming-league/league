@@ -101,8 +101,14 @@ The image already has the module check (`/app/arena/bin/botcheck`,
 Without `OBGL_BOT_STORE` the submission routes answer 503: that is the
 switch that keeps submissions off. Without `OBGL_FINALIZE_JOB` the service
 checks submissions itself, between requests: that is for local runs only
-(the local stack, tests). In production the service does no checking; the
-finalize job does.
+(the local stack, tests), and the service refuses to start that way
+anywhere else, because a check runs the coach's module and the service
+holds the accounts' store. Only a development setup checks in the
+service: bots kept locally (`OBGL_BOT_STORE=local:`) with a memory or
+file store, or a Firestore emulator on this machine
+(`FIRESTORE_EMULATOR_HOST` on loopback). In production the
+service does no checking, and runs no coach's module at all; the finalize
+job does the checking.
 
 ## Checking submissions
 

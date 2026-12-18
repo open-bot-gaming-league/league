@@ -550,13 +550,19 @@ def _check_doc_id(key: str) -> None:
         raise ValueError(f"key {key!r} cannot be a Firestore document id")
 
 
+def store_kind(env: Mapping[str, str]) -> str:
+    """The backend store_from_env picks: OBGL_AUTH_STORE, else firestore
+    when OBGL_PUBLIC_URL is set, else memory."""
+    return env.get("OBGL_AUTH_STORE") or ("firestore" if env.get("OBGL_PUBLIC_URL") else "memory")
+
+
 def store_from_env(env: Mapping[str, str]) -> AuthStore:
     """OBGL_AUTH_STORE picks the backend:
     - `firestore`: the default when OBGL_PUBLIC_URL is set (OAuth on: a
       deployed server). Project: GOOGLE_CLOUD_PROJECT, else ADC.
     - `memory`: the default otherwise; lost on restart.
     - `file`: OBGL_AUTH_FILE, else $OBGL_STATE_DIR/oauth.json."""
-    kind = env.get("OBGL_AUTH_STORE") or ("firestore" if env.get("OBGL_PUBLIC_URL") else "memory")
+    kind = store_kind(env)
     if kind == "memory":
         return MemoryStore()
     if kind == "file":

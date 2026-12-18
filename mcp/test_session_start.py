@@ -255,28 +255,20 @@ async def test_a_heads_up_bot_is_refused_with_why(sessionplan, pool_file, tmp_pa
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("abi, queued", [(2, True), (1, False), (None, False), ("not a bot now", False), (3, False)])
-async def test_a_version_filed_before_versions_had_an_abi_is_checked_now(sessionplan, pool_file, tmp_path, abi, queued):
-    """Its module is checked when a session is asked for, the ABI filed on
-    the version, and the session queued only for a confirmed six-seat bot:
-    a heads-up bot, a check that says no version or fails the module now,
-    or another version is refused, with nothing filed."""
+@pytest.mark.parametrize("abi", ["absent", None])
+async def test_a_version_with_no_abi_is_refused_and_not_checked(sessionplan, pool_file, tmp_path, abi):
+    """A version filed before versions recorded their ABI ("absent"), or
+    one whose check did not say (None), is refused, its module not checked
+    now (nothing here runs a coach's module) and nothing filed."""
     store, ran = MemoryStore(), Ran()
-    await _filed_before(store, tmp_path)  # the check said no version, as an older one
-    assert "abi" not in (await _bots(store, tmp_path, None).list(ME))["bots"][0]
-    bots = _bots(store, tmp_path, abi)
-    starter = _starter(sessionplan, store, bots, pool_file(), ran)
-    if queued:
-        await starter.start(ME, "mybot")
-    else:
-        with pytest.raises(QueueError, match="heads-up" if abi == 1 else "could not confirm"):
-            await starter.start(ME, "mybot")
-    assert (await bots.list(ME))["bots"][0].get("abi") == (abi if isinstance(abi, int) else None)
-    assert len(ran.requests) == int(queued) and len((await store.get("account-sessions", ME) or {}).get("ids", [])) == int(queued)
-    if not queued:  # asked again: the filed answer is used, the module not checked again
-        bots.wasm_check = lambda wasm: pytest.fail("checked again")
-        with pytest.raises(QueueError):
-            await starter.start(ME, "mybot")
+    await _filed_before(store, tmp_path, abi)
+    before = await store.get("account-bots", ME)
+    bots = _bots(store, tmp_path, RING)
+    bots.wasm_check = lambda wasm: pytest.fail("a coach's module was checked at a session's start")
+    with pytest.raises(QueueError, match="could not confirm that mybot v1 is built for six seats"):
+        await _starter(sessionplan, store, bots, pool_file(), ran).start(ME, "mybot")
+    assert await store.get("account-bots", ME) == before
+    assert not ran.requests and not await store.get("account-sessions", ME)
 
 
 def test_the_env_needs_the_bots_in_a_bucket_and_a_pool(pool_file, tmp_path):

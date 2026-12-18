@@ -692,28 +692,6 @@ class Bots:
         sub = await self.store.get("bot-submissions", entry["submission"])
         return {**entry, "files": (sub or {}).get("data", [])}
 
-    async def abi(self, account: str, entry: Mapping) -> int | None:
-        """The ABI version of a version's module: as filed, or, for a version
-        filed before versions said it, from the wasm check run on its module
-        now, then filed on the version. None if the check does not say (or
-        refuses the module now), and that None is filed too, so the check
-        runs once per version."""
-        if "abi" in entry:
-            return entry["abi"]
-        sha = entry["wasm"]["sha256"]
-        checked = await anyio.to_thread.run_sync(
-            lambda: self.wasm_check(b"".join(self.files.read(bot_key(account, sha)))))
-        if not isinstance(checked, int):
-            checked = None  # filed too: the check is run once per version, not on every ask
-
-        def learned(index):
-            versions = [{**v, "abi": checked} if v.get("submission") == entry["submission"] else v
-                        for v in (index or {}).get("versions", [])]
-            return {**index, "versions": versions} if index and versions != index.get("versions") else None
-
-        await self.store.update("account-bots", account, learned)
-        return checked
-
     # ---- the steps ------------------------------------------------------------------
 
     async def _own(self, account: str, sid: str, key: str | None = None) -> dict:

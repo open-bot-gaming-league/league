@@ -215,9 +215,6 @@ class Bots:
                 return copy.deepcopy(v)
         return None
 
-    async def abi(self, account, entry):
-        return entry.get("abi")
-
 
 FILES = [{"path": "w.bin", "size": 3, "sha256": DATA}]
 
@@ -241,6 +238,9 @@ def test_a_version_sits_with_signed_urls_for_its_files_only():
             asyncio.run(rv.seat(A, "Mine", n))
     with pytest.raises(lt.Refused, match="no version"):
         asyncio.run(rv.seat(B, "Mine", 3))  # another account's is no version of yours
+    old = {k: v for k, v in versions()[A][0].items() if k != "abi"} | {"version": 4}  # filed before versions had an ABI
+    with pytest.raises(lt.Refused, match="six-seat"):
+        asyncio.run(lt.RingVersions(Bots({A: [old]}, files)).seat(A, "Mine", 4))
     with pytest.raises(lt.Refused, match="keeps no bots"):
         asyncio.run(lt.RingVersions(None).seat(A, "Mine", 3))
 

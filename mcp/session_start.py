@@ -23,10 +23,11 @@ sent for another version or another size it is refused (409), and a start that f
 keeps its key (the key answers the failed session), so trying again takes
 a new key. Without one, every start is a new session.
 
-A bot must be one that plays at a six-seat table (ABI version 2): a
-heads-up bot is refused, with why, and so is one whose ABI the league
-cannot confirm. A version filed before versions recorded their ABI is
-checked now, and its ABI filed (bots.Bots.abi).
+A bot must be one that plays at a six-seat table (ABI version 2), as its
+version records it: a heads-up bot is refused, with why, and so is one
+whose ABI the league cannot confirm, a version filed before versions
+recorded their ABI among them. Nothing here runs a coach's module: that is
+the check's (bots.py), in a process with no store.
 
 The challenger's module and data are where the bots' bucket keeps them,
 one object per sha256 (bot_files.bot_key). The house pool is a JSON file in
@@ -163,12 +164,12 @@ class SessionStarter:
             raise QueueError(f"you have no bot {bot!r}" + (f" at version {version}" if version is not None else "")
                              + ": submit it first (your bots are listed at GET /table/api/bots)")
         label = f"{entry['name']} v{entry['version']}"
-        abi = await self.bots.abi(account, entry)
+        abi = entry.get("abi")
         if abi == HEADS_UP:
             raise QueueError(f"{label} is {HEADS_UP_NOTE}")
         if abi != RING:
-            raise QueueError(f"the league could not confirm that {label} is built for six seats (its module's check "
-                             "did not say so): submit it again")
+            raise QueueError(f"the league could not confirm that {label} is built for six seats (its check did not "
+                             "say so, or it was filed before versions recorded it): submit it again")
         filing = await self.prepare(account, entry, size, session_id(account, request) if request is not None else None,
                                     repeat=request is not None)
         index = await self.queue.commit(filing)

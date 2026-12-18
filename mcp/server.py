@@ -59,7 +59,7 @@ import os
 import re
 import socket
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Annotated
 
 import anyio.to_thread
@@ -89,7 +89,7 @@ from league_header import LANDING_TABLE, REPLAY_PATH, SITE_PATH  # noqa: E402
 from live_tables import LiveTables, RingVersions  # noqa: E402
 from ring_web import RING_PATH, RingWeb, register_ring_routes  # noqa: E402
 from ring_view import view as ring_view  # noqa: E402
-from bot_web import bots_from_env, register_bot_routes  # noqa: E402
+from bot_web import bots_from_env, local_check_allowed, register_bot_routes  # noqa: E402
 from bots import Bots  # noqa: E402
 from finalize import Finalizer  # noqa: E402
 from jobs import with_runner  # noqa: E402
@@ -873,6 +873,22 @@ def _register_ring_tools(server: MCPServer, ring: RingWeb, account: Callable[[],
         return ring_view(s)
 
 
+def finalizer_in_process(env: Mapping[str, str]) -> bool:
+    """Whether this server checks submitted bots itself (finalize.py's
+    Finalizer, in process): when it keeps bots (OBGL_BOT_STORE) and no
+    finalize job does (OBGL_FINALIZE_JOB). The check runs the coach's
+    module, and this process holds the accounts' store, so it is allowed
+    only in a development setup (bot_web.local_check_allowed); anything
+    else refuses to start."""
+    if not env.get("OBGL_BOT_STORE") or env.get("OBGL_FINALIZE_JOB"):
+        return False
+    if not local_check_allowed(env):
+        raise ValueError("this server would check submitted bots itself, running coaches' modules beside the "
+                         "accounts' store: set OBGL_FINALIZE_JOB (only a development setup, bots kept locally with a "
+                         "memory or file store or a Firestore emulator on this machine, checks in the server)")
+    return True
+
+
 def refuse_dev_sign_in_beyond_loopback(oauth: OAuthConfig | None, host: str, sockets: list[socket.socket] | None) -> None:
     """With the dev sign-in on (oauth/idp.py, DevIdP: any typed name is
     an account), the server listens on this machine only: on HOST, or on
@@ -904,6 +920,7 @@ def main() -> None:
         # A finalize queues the submission to be checked (finalize.py): by
         # this process, or by the Cloud Run job this process starts
         # (OBGL_FINALIZE_JOB).
+        in_process = finalizer_in_process(os.environ)  # refused here, before anything is built, outside development
         bots = bots_from_env(os.environ, oauth.store, oauth.public_url) if oauth else None
         if os.environ.get("OBGL_FINALIZE_JOB") and bots is None:
             raise ValueError("OBGL_FINALIZE_JOB needs sign-in (OBGL_PUBLIC_URL) and bot submissions (OBGL_BOT_STORE)")
@@ -916,7 +933,7 @@ def main() -> None:
         host = os.environ.get("HOST", "0.0.0.0")
         port = int(os.environ.get("PORT", "8080"))
         app = server.streamable_http_app(streamable_http_path=MCP_PATH, host=host)
-        if bots is not None and bots.queue.starter is None:
+        if bots is not None and in_process:
             with_runner(app, Finalizer(bots))
         handler = logging.StreamHandler()
         handler.setFormatter(logging.Formatter("%(asctime)s %(name)s %(message)s"))

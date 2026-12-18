@@ -36,6 +36,7 @@ Configuration (environment):
 
 from __future__ import annotations
 
+import ipaddress
 from collections.abc import Mapping
 
 from mcp.server.mcpserver import MCPServer
@@ -44,7 +45,7 @@ from starlette.requests import Request
 from bot_files import LocalFiles, register_local_routes
 from bots import Bots, FinalizeQueue, GoBotCheck, Limits, Refused
 from jobs import starter_from_env
-from oauth.store import AuthStore
+from oauth.store import AuthStore, store_kind
 from session_queue import QueueError
 from session_start import SessionStarter
 from account_web import SESSIONS_PATH, SUBMIT, TABLE_PATH, AccountWeb, ApiError
@@ -71,6 +72,33 @@ def bots_from_env(env: Mapping[str, str], store: AuthStore, public_url: str) -> 
     check = GoBotCheck(command, house=env.get("OBGL_BOTCHECK_HOUSE", "").split(), native=env.get("OBGL_BOTCHECK_NATIVE", ""))
     return Bots(store, files, check, Limits(), queue=queue, measure=check.measure if check.house else None,
                 precompile=check.precompile, fits=check.fits)
+
+
+def local_check_allowed(env: Mapping[str, str]) -> bool:
+    """Whether a process with this env may check submitted bots itself,
+    running coaches' modules: only a development one, whose bots are kept
+    locally (OBGL_BOT_STORE=local:) and whose store is no real league's
+    (memory, a file, or a Firestore emulator on this machine). Anywhere
+    else the store can be a deployed league's: there the check runs in
+    the check job, which holds none."""
+    if not env.get("OBGL_BOT_STORE", "").startswith("local:"):
+        return False
+    kind = store_kind(env)
+    if kind in ("memory", "file"):
+        return True
+    return kind == "firestore" and _loopback_host(env.get("FIRESTORE_EMULATOR_HOST", ""))
+
+
+def _loopback_host(address: str) -> bool:
+    """Whether host:port (or [v6]:port) names this machine."""
+    host = address.rpartition(":")[0] if address.count(":") == 1 or address.startswith("[") else address
+    host = host.strip("[]")
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 def register_bot_routes(server: MCPServer, web: AccountWeb, bots: Bots | None,

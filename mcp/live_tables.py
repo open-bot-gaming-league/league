@@ -397,7 +397,7 @@ class RingVersions:
         if entry is None:
             raise Refused(f"you have no version {number} of {name!r}")
         label = f"{entry['name']} v{entry['version']}"
-        if await self.bots.abi(account, entry) != RING:
+        if entry.get("abi") != RING:  # as filed: nothing here runs a coach's module
             raise Refused(f"{label} is not a checked six-seat bot, so it can't sit at this table")
         peak = entry.get("memory_bytes")
         if type(peak) is not int or peak <= 0:
