@@ -74,6 +74,12 @@ async def _populate(store, account, sessions, old_sessions=0):
     # Its table at the six-seat table, kept, with a seat code given to an AI (live_tables.py).
     table = hashlib.sha256(account.encode()).hexdigest()[:16]
     await LiveTables(store).save(account, snap(owner=account, table=table, codes=[f"seat_{table}"]), new=True, cookie=None)
+    # Two versions' leaderboard records (boards.py), one of a version deleted since (not in its bot list).
+    for bot, version in (("mybot", 1), ("gone", 3)):
+        key = f"{account}~{bot}~{version}"
+        await store.put("board-log", key, {"sessions": 1, "entries": []})
+        await store.put("board", key, {"account": account, "bot": bot, "version": version, "sessions": 1, "hands": 100,
+                                       "net": 0, "n": 0, "sum": 0, "sumsq": "0", "tables": 1, "points": 1.0, "updated": 1.0})
     programs = ProgramTokens(store)
     used = await programs.create(account, "one")
     assert await programs.check(used["token"]) is not None  # writes its program-usage record
@@ -84,11 +90,18 @@ async def _populate(store, account, sessions, old_sessions=0):
 async def test_dry_run_lists_then_delete_removes_only_that_account():
     if not os.environ.get("FIRESTORE_EMULATOR_HOST"):
         pytest.skip("FIRESTORE_EMULATOR_HOST not set (no Firestore emulator)")
+    import boards
     project = f"demo-obgl-{uuid.uuid4().hex[:12]}"
     store = FirestoreStore(project)
     new, old = LIST_LIMIT, 2  # past the 20 sessions an account's list remembers: the script must still find them
     my_token = await _populate(store, ME, new, old)
     other_token = await _populate(store, OTHER, 2)
+    ten = "github:10"  # an account id ME's is the start of: none of its records is ME's
+    await store.put("board", f"{ten}~x~1", {"account": ten, "bot": "x", "version": 1, "sessions": 1, "hands": 10, "net": 0,
+                                           "n": 0, "sum": 0, "sumsq": "0", "tables": 1, "points": 0.0, "updated": 1.0})
+    await store.put("board-log", f"{ten}~x~1", {"sessions": 1, "entries": []})
+    labels = lambda got: sorted(r["label"] for r in got["standings"])  # noqa: E731
+    assert labels(await boards.Standings(store).board("bb100", "versions")) == ["gone v3", "gone v3", "mybot v1", "mybot v1", "x v1"]
 
     dry = _run(project, ME)
     assert dry.returncode == 0, dry.stderr
@@ -97,8 +110,8 @@ async def test_dry_run_lists_then_delete_removes_only_that_account():
     # access + refresh, the program token + its usage record, its bot list + a submission,
     # its ranked tables' list + a table, its badges, its sessions' list + a session's index and secret,
     # its feedback + its feedback rate, its reward day + its credits, its open session's progress + two tables,
-    # its live table + its one seat code, its table's last input
-    assert len(listed) == 3 + (new + old) + old + 2 + 1 + 1 + 2 + 2 + 1 + 3 + 2 + 2 + 3 + 2 + 1, listed
+    # its live table + its one seat code, its table's last input, its two versions' board logs and standings
+    assert len(listed) == 3 + (new + old) + old + 2 + 1 + 1 + 2 + 2 + 1 + 3 + 2 + 2 + 3 + 2 + 1 + 4, listed
     assert all(line.startswith("would delete oauth_") for line in listed) and not any("github:2" in line for line in listed)
     assert listed[-1] == f"would delete oauth_credits/{ME}"  # last: after the sessions (a refund needs the balance there)
     assert await store.get("accounts", ME) is not None  # a dry run deletes nothing
@@ -145,6 +158,13 @@ async def test_dry_run_lists_then_delete_removes_only_that_account():
     assert await store.get("sessions", f"{OTHER}-run") is not None and await store.get("session-secrets", f"{OTHER}-run") is not None
     assert await store.get("session-tables", f"{OTHER}-run.2") is not None
     assert await store.get("credits", OTHER) is not None
+
+    # Its versions' board records are gone, and so are its rows on the boards; the others' stay.
+    for kind in ("board", "board-log"):
+        assert await store.get(kind, f"{ME}~mybot~1") is None and await store.get(kind, f"{ME}~gone~3") is None, kind
+        assert await store.get(kind, f"{OTHER}~mybot~1") is not None and await store.get(kind, f"{ten}~x~1") is not None, kind
+    after = await boards.Standings(store).board("bb100", "versions")
+    assert labels(after) == ["gone v3", "mybot v1", "x v1"] and ME not in json.dumps(after)
 
     again = _run(project, ME)
     assert again.returncode == 1 and "no account record" in again.stderr

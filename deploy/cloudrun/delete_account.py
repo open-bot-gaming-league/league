@@ -22,7 +22,8 @@ the buckets' names from --bots-bucket and --hands-bucket (or
 OBGL_BOTS_BUCKET, OBGL_SESSION_HANDS_BUCKET; none: the commands name
 BOTS_BUCKET and HANDS_BUCKET). The ranked tables' Firestore records are
 from before the league stopped playing them: kept, so an account's are
-deleted with it.
+deleted with it. Its versions' leaderboard records go with it, so its rows
+leave the boards (each board's standings are read again within a minute).
 """
 
 import argparse
@@ -63,6 +64,12 @@ def find(db, account):
     # The day its daily reward was last given (credits.py), if it ever logged in since the reward.
     if db.collection("oauth_credits-reward").document(account).get().exists:
         refs.append(("oauth_credits-reward", account))
+    # Its versions' leaderboard records (mcp/boards.py: board-log and its
+    # standing, board), each keyed "<account>~<bot>~<version>" (no account
+    # id has a "~"): every version's ever boarded, those deleted since too.
+    for collection in ("oauth_board-log", "oauth_board"):
+        refs += [(collection, doc.id) for doc in db.collection(collection).select([]).stream()
+                 if doc.id.startswith(account + "~")]
     # The balance goes last, after the sessions: a session marked failed
     # while this runs is refunded only into a balance that is still there.
     if db.collection("oauth_credits").document(account).get().exists:
