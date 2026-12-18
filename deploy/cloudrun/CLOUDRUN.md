@@ -109,6 +109,10 @@ upload of the repo root (`gcloud builds submit`).
   `unknown` and the records say `devel`.
 - `--cpu-boost`: extra CPU while an instance starts, when the ring
   table loads its bots.
+- `--memory 2Gi`: a session's database download (the session page's
+  `hands.sqlite`) is built on the instance's disk, which on Cloud Run is
+  its memory, and deleted once sent: some 75 MB for 100,000 hands, at
+  most two at once.
 - `--concurrency 80`: the Cloud Run default. Connections to the one
   instance are kept apart by `Mcp-Session-Id`.
 - `--allow-unauthenticated`: no Cloud Run IAM check; the service signs

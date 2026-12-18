@@ -734,6 +734,18 @@ def main():
             got = header(page)
             assert got["first"] and got["who"] == "alice" and [n[0] for n in got["nav"]] == NAV and got["nav"][0][2], got
 
+        @step("DATABASE: the session's database link downloads a SQLite file of its hands, next to its hand logs' link")
+        def _():
+            link = page.locator('#download a[data-key="database"]')
+            link.wait_for(timeout=10000)
+            assert link.inner_text() == "Download this database of your hands", link.inner_text()
+            assert page.locator('#download a[data-key="download"]').get_attribute("href").endswith("/api/s/alices/hands.jsonl.gz")
+            with page.expect_download(timeout=10000) as dl:
+                link.click()
+            assert dl.value.suggested_filename == "alices-hands.sqlite", dl.value.suggested_filename
+            with open(dl.value.path(), "rb") as f:
+                assert f.read(16) == b"SQLite format 3\x00"
+
         @step("BOARDS: the finished session's boards: your row on the opponents board, your bb/100 in the pots together, where your hands ended, your results by hand")
         def _():
             page.wait_for_selector("table.board tr.you", timeout=10000)

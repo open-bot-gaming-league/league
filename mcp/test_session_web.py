@@ -168,14 +168,16 @@ async def test_a_program_token_reads_its_own_sessions_report_and_nothing_else(se
             assert r.status_code == 200 and r.headers["cache-control"] == "no-store", path
             assert r.json() == want and "set-cookie" not in r.headers, path
         for sid in ("bobs", "nobodys", "none"):
-            for tail in ("", "/stats"):
+            for tail in ("", "/stats", "/hands.jsonl.gz", "/hands.sqlite"):
                 assert (await http.get(f"/table/sessions/api/s/{sid}{tail}", headers=auth)).status_code == 404, (sid, tail)
         assert (await http.get("/table/sessions/api/list", headers=auth)).status_code == 403
-        assert (await http.get("/table/sessions/api/s/alices/hands.jsonl.gz", headers=auth)).status_code == 401  # as before
+        for tail in ("/hands.jsonl.gz", "/hands.sqlite"):  # its own session's hands, for its agent to analyze
+            r = await http.get(f"/table/sessions/api/s/alices{tail}", headers=auth)
+            assert r.status_code == 200 and r.headers["cache-control"] == "no-store" and "set-cookie" not in r.headers, tail
     async with sessions_site.browser(USER_A) as alice:
         assert (await alice.post("/table/api/token/revoke", json={})).status_code == 200
     async with httpx2.AsyncClient(base_url=sessions_site.base, timeout=10) as http:
-        for path in reads:
+        for path in (*reads, "/table/sessions/api/s/alices/hands.jsonl.gz", "/table/sessions/api/s/alices/hands.sqlite"):
             assert (await http.get(path, headers=auth)).status_code == 401, path
 
 
@@ -189,7 +191,7 @@ async def test_a_submit_key_reads_no_session(sessions_site):
         auth = {"Authorization": f"Bearer {r.json()['key']}"}
     async with httpx2.AsyncClient(base_url=sessions_site.base, timeout=10) as http:
         for path in ("/table/sessions/api/list", "/table/sessions/api/s/alices", "/table/sessions/api/s/alices/stats",
-                     "/table/sessions/api/s/alices/hands.jsonl.gz"):
+                     "/table/sessions/api/s/alices/hands.jsonl.gz", "/table/sessions/api/s/alices/hands.sqlite"):
             r = await http.get(path, headers=auth)
             assert r.status_code == 403 and r.headers["cache-control"] == "no-store", (path, r.status_code, r.text)
             assert "a submit key only submits a bot" in r.text and "set-cookie" not in r.headers, (path, r.text)
@@ -221,6 +223,37 @@ async def test_the_owner_downloads_the_hand_logs(sessions_site):
 
 
 @pytest.mark.asyncio
+async def test_the_owner_downloads_the_hands_as_a_database(sessions_site, tmp_path):
+    """The same hands as the hand logs, a row a hand, a seat, an action;
+    the challenger's net in it is the session's boards' net; nothing
+    built is left behind."""
+    import sqlite3
+    import tempfile
+
+    before = set(Path(tempfile.gettempdir()).glob("hands-db-*"))
+    want = [json.loads(l) for t in range(2) for l in (FIXTURE / "hands" / f"{t}.jsonl").read_text().splitlines()]
+    async with sessions_site.browser(USER_A) as alice:
+        r = await alice.get("/table/sessions/api/s/alices/hands.sqlite")
+        assert r.status_code == 200 and r.headers["content-type"] == "application/vnd.sqlite3", r.headers
+        assert 'filename="alices-hands.sqlite"' in r.headers["content-disposition"] and r.headers["cache-control"] == "no-store"
+        stats = (await alice.get("/table/sessions/api/s/alices/stats")).json()
+    (tmp_path / "h.sqlite").write_bytes(r.content)
+    db = sqlite3.connect(tmp_path / "h.sqlite")
+    assert dict(db.execute("SELECT key, value FROM info"))["hands"] == str(len(want)) == str(stats["hands"])
+    assert db.execute("SELECT table_no, hand FROM hands ORDER BY table_no, hand").fetchall() == [(h["table"], h["hand"]) for h in want]
+    assert db.execute("SELECT count(*) FROM seats").fetchone()[0] == sum(len(h["seats"]) for h in want)
+    assert db.execute("SELECT count(*) FROM actions").fetchone()[0] == sum(len(h["events"]) for h in want)
+    net = db.execute("SELECT sum(s.net) FROM seats s JOIN entries e USING (table_no, entry) WHERE e.challenger = 1").fetchone()[0]
+    assert net / 100 == stats["chips"]["total"][-1][1]
+    assert set(Path(tempfile.gettempdir()).glob("hands-db-*")) == before
+    async with sessions_site.browser(USER_B) as bob:
+        for sid in ("alices", "nobodys", "none"):
+            assert (await bob.get(f"/table/sessions/api/s/{sid}/hands.sqlite")).status_code == 404, sid
+    async with httpx2.AsyncClient(base_url=sessions_site.base, timeout=10) as http:
+        assert (await http.get("/table/sessions/api/s/alices/hands.sqlite")).status_code == 401
+
+
+@pytest.mark.asyncio
 async def test_expired_hand_logs_say_so(serve_asgi, free_port, monkeypatch, tmp_path):
     import session_blobs
     from test_session_store import directory, file_all
@@ -234,6 +267,7 @@ async def test_expired_hand_logs_say_so(serve_asgi, free_port, monkeypatch, tmp_
     with _site(serve_asgi, free_port, store) as site:
         async with site.browser(USER_A) as alice:
             assert (await alice.get("/table/sessions/api/s/alices/hands.jsonl.gz")).status_code == 410
+            assert (await alice.get("/table/sessions/api/s/alices/hands.sqlite")).status_code == 410
             stats = (await alice.get("/table/sessions/api/s/alices/stats")).json()  # the report outlives its logs
             assert stats["hands"] == json.loads((FIXTURE / "result.json").read_text())["hands"]
 
@@ -264,12 +298,138 @@ async def test_a_chunk_lost_mid_download_breaks_the_file(serve_asgi, free_port, 
     monkeypatch.setattr(session_blobs, "GcsBlobs", lambda bucket: blobs)
     with _site(serve_asgi, free_port, store) as site:
         async with site.browser(USER_A) as alice:
+            # The database is built before a byte is sent: a chunk gone is a 410, never a shorter database.
+            assert (await alice.get("/table/sessions/api/s/alices/hands.sqlite")).status_code == 410
             try:
                 r = await alice.get("/table/sessions/api/s/alices/hands.jsonl.gz")
             except httpx2.HTTPError:
                 return  # cut off
             with pytest.raises(Exception):  # or a body that is not a whole gzip file
                 gzip.decompress(r.content)
+
+
+@pytest.mark.asyncio
+async def test_a_chunk_cut_short_is_no_database(serve_asgi, free_port, monkeypatch, tmp_path):
+    """A chunk whose gzip stream is cut short (its trailer gone) is a 410,
+    not a database of the hands before the cut."""
+    import session_blobs
+    import session_web
+    from session_blobs import chunk_name
+    from test_session_store import directory, file_all
+
+    store, blobs = MemoryStore(), session_blobs.MemoryBlobs()
+    await asyncio.to_thread(file_all, asyncio.run, store, blobs, directory(tmp_path, "alices", f"github:{USER_A['id']}"))
+    name = chunk_name("alices", (1, 5), 1, 2)
+    blobs.objects[name] = blobs.objects[name][:-8]
+    monkeypatch.delenv("OBGL_SESSIONS_DIR", raising=False)
+    monkeypatch.setenv("OBGL_SESSION_HANDS_BUCKET", "hands")
+    monkeypatch.setattr(session_blobs, "GcsBlobs", lambda bucket: blobs)
+    with _site(serve_asgi, free_port, store) as site:
+        async with site.browser(USER_A) as alice:
+            for _ in range(session_web.HELD + 1):  # each gives its slot back: a third does not wait for ever
+                r = await alice.get("/table/sessions/api/s/alices/hands.sqlite")
+                assert r.status_code == 410 and r.text == "this session's hand logs can't be read whole", (r.status_code, r.text)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fail", [None, BrokenPipeError, RuntimeError])
+async def test_a_sent_file_goes_whatever_ends_its_send(tmp_path, fail):
+    """All sent, the client gone mid-send, an error: the file's folder is
+    deleted and done is called, once."""
+    from session_web import TempFile
+
+    folder = tmp_path / "f"
+    folder.mkdir()
+    (folder / "h.sqlite").write_bytes(b"x" * 300_000)
+    done = []
+
+    async def receive():
+        await asyncio.sleep(3600)  # no disconnect message: the send ends it
+
+    async def send(message):
+        if fail and message["type"] == "http.response.body":
+            raise fail("gone")
+
+    r = TempFile(folder / "h.sqlite", folder, lambda: done.append(1), media_type="application/vnd.sqlite3")
+    scope = {"type": "http", "method": "GET", "path": "/", "headers": []}
+    if fail:
+        with pytest.raises(fail):
+            await r(scope, receive, send)
+    else:
+        await r(scope, receive, send)
+    assert not folder.exists() and done == [1]
+
+
+@pytest.mark.asyncio
+async def test_a_download_cancelled_while_it_builds_still_cleans_up(tmp_path):
+    """A cancel that lands while the database is built does not lose the
+    file: the build's answer still comes back, and the cancel lands in its
+    send, which deletes the file and gives back the slot."""
+    from types import SimpleNamespace
+
+    import anyio
+
+    import session_web
+    from account_web import BROWSER
+
+    async def caller(request):
+        return "acct", None, SimpleNamespace(kind=BROWSER)
+
+    sw = session_web.SessionWeb.__new__(session_web.SessionWeb)
+    sw.web = SimpleNamespace(caller=caller, _finish=lambda response, fresh: response)
+    sw._seats = lambda account, sid: ["Me"]
+    slot, folder, got = anyio.Semaphore(1), tmp_path / "f", []
+
+    async def receive():
+        await anyio.sleep(3600)
+
+    async def send(message):
+        got.append(message["type"])
+
+    with anyio.CancelScope() as scope:
+        def make(sid):
+            folder.mkdir()
+            (folder / "h.sqlite").write_bytes(b"x")
+            anyio.from_thread.run_sync(scope.cancel)  # arrives while the thread builds
+            return session_web.TempFile(folder / "h.sqlite", folder, slot.release)
+        response = await sw._download(SimpleNamespace(path_params={"id": "s"}), make, slot=slot)
+        assert isinstance(response, session_web.TempFile) and folder.exists() and slot.value == 0
+        await response({"type": "http", "method": "GET", "path": "/", "headers": []}, receive, send)
+    assert scope.cancelled_caught and not folder.exists() and slot.value == 1 and got == []
+
+
+@pytest.mark.asyncio
+async def test_a_database_holds_its_slot_until_it_is_sent(sessions_site, monkeypatch):
+    """HELD bounds the files on disk, so a database keeps its slot while
+    it is sent: with one slot, a second download waits for the first's
+    send to end, then is sent too."""
+    import threading
+
+    import anyio
+
+    import session_web
+
+    gate, sending, calls = threading.Event(), threading.Event(), []
+    real = session_web.TempFile.__call__
+
+    async def first_waits(self, scope, receive, send):
+        calls.append(1)
+        if len(calls) == 1:
+            sending.set()
+            await anyio.to_thread.run_sync(gate.wait, 10)
+        await real(self, scope, receive, send)
+
+    monkeypatch.setattr(session_web, "HELD", 1)
+    monkeypatch.setattr(session_web.TempFile, "__call__", first_waits)
+    path = "/table/sessions/api/s/alices/hands.sqlite"
+    async with sessions_site.browser(USER_A) as alice:
+        first = asyncio.create_task(alice.get(path))
+        assert await asyncio.to_thread(sending.wait, 10)
+        second = asyncio.create_task(alice.get(path))
+        await asyncio.sleep(1)
+        assert not second.done() and len(calls) == 1  # waiting for the slot the first one's send holds
+        gate.set()
+        assert (await first).status_code == 200 and (await second).status_code == 200 and len(calls) == 2
 
 
 def test_a_sessions_page_reads_it_once_for_its_view_and_its_row():
@@ -643,6 +803,7 @@ async def test_a_coach_whose_version_never_played_sees_nothing_of_the_session(un
         assert (await bob.get("/table/sessions/api/s/alices/stats")).status_code == 404
         assert (await bob.get("/table/sessions/api/s/alices/stats?seat=Pangolin")).status_code == 404
         assert (await bob.get("/table/sessions/api/s/alices/hands.jsonl.gz")).status_code == 404
+        assert (await bob.get("/table/sessions/api/s/alices/hands.sqlite")).status_code == 404
     async with site.browser(USER_A) as alice:
         assert (await alice.get("/table/sessions/api/s/alices")).status_code == 200
 
@@ -690,7 +851,8 @@ async def test_no_seed_in_anything_the_owner_or_a_defender_reads(seeded_site):
             assert (page["session"]["state"] == "done") == (how == "done"), page["session"]["state"]
             assert page["session"]["tables"] and page["session"]["plan"]["table"]  # the fields are there, less their seeds
             for path in ("/table/sessions/api/list", "/table/sessions/api/s/alices", "/table/sessions/api/s/alices/stats",
-                         f"/table/sessions/api/s/alices/stats?seat={seat}", "/table/sessions/api/s/alices/hands.jsonl.gz"):
+                         f"/table/sessions/api/s/alices/stats?seat={seat}", "/table/sessions/api/s/alices/hands.jsonl.gz",
+                         "/table/sessions/api/s/alices/hands.sqlite"):
                 r = await b.get(path)
                 body = gzip.decompress(r.content) if path.endswith(".gz") else r.content
                 assert r.status_code == 200, (user["login"], path)
@@ -765,6 +927,7 @@ async def test_a_defending_coach_sees_the_session_from_its_versions_seat(defense
             assert (await bob.get(f"/table/sessions/api/s/alices/stats?seat={seat}")).status_code == 404, seat
         r = await bob.get("/table/sessions/api/s/alices/hands.jsonl.gz")
         assert r.status_code == 200 and gzip.decompress(r.content)  # all seats' cards: the same file as Alice's
+        assert (await bob.get("/table/sessions/api/s/alices/hands.sqlite")).status_code == 200
         token = (await bob.post("/table/api/token", json={"label": "bobs"})).json()["token"]
     async with httpx2.AsyncClient(base_url=defense_site.base, timeout=10) as http:  # Bob's program reads what Bob's page does
         auth = {"Authorization": f"Bearer {token}"}
@@ -812,7 +975,8 @@ async def test_no_other_account_id_in_anything_a_defender_or_the_owner_reads(def
     for user, other, seat in ((USER_B, alice, "Badger"), (USER_A, bob, "Jaguar")):
         async with defense_site.browser(user) as b:
             for path in ("/table/sessions/api/list", "/table/sessions/api/s/alices", "/table/sessions/api/s/alices/stats",
-                         f"/table/sessions/api/s/alices/stats?seat={seat}", "/table/sessions/api/s/alices/hands.jsonl.gz"):
+                         f"/table/sessions/api/s/alices/stats?seat={seat}", "/table/sessions/api/s/alices/hands.jsonl.gz",
+                         "/table/sessions/api/s/alices/hands.sqlite"):
                 r = await b.get(path)
                 body = gzip.decompress(r.content) if path.endswith(".gz") else r.content
                 assert r.status_code == 200 and other.encode() not in body, (user["login"], path)

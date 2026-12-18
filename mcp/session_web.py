@@ -31,7 +31,8 @@ An account's sessions are those whose plan names it as owner.
                                             how its run went (compute); its row in the list (the two summary lines);
                                             words for why tables and sessions stop (session_dir STOPS, SESSION_STOPS)
     GET /table/sessions/api/s/<id>/stats    the report's boards (session_dir.Boards) (a program token too)
-    GET /table/sessions/api/s/<id>/hands.jsonl.gz   its hand logs, for download (410 once deleted)
+    GET /table/sessions/api/s/<id>/hands.jsonl.gz   its hand logs, for download (a program token too; 410 once deleted)
+    GET /table/sessions/api/s/<id>/hands.sqlite     its hands as a SQLite database (hands_db), the same way
     GET /table/boards/api[?board=B]         the leaderboards (boards.Standings.board) (a program token too;
                                             signed out, its signIn comes back to /table/boards/): B bb100 or points;
                                             a row a version, named by its bot's name and number, never its
@@ -46,6 +47,8 @@ import datetime
 import functools
 import inspect
 import logging
+import shutil
+import tempfile
 import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -54,6 +57,7 @@ import anyio
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 
+import hands_db
 from boards import Standings
 from session_dir import SESSION_STOPS, STOPS, defense_row, run_log, seats, started_iso
 from session_queue import QueueError
@@ -71,6 +75,23 @@ RECENT_READ = 200  # the most rows read for them: past it they say so (partial)
 log = logging.getLogger("obgl.session_web")
 
 
+class TempFile(FileResponse):
+    """A file sent once, then deleted with its folder, and done() called:
+    whatever ends the send (all sent, the client gone, an error)."""
+
+    def __init__(self, path: Path, folder: Path, done: Callable[[], None], **kwargs) -> None:
+        super().__init__(path, **kwargs)
+        self.folder, self.done = folder, done
+
+    async def __call__(self, scope, receive, send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            shutil.rmtree(self.folder, ignore_errors=True)
+            self.done()
+
+
+
 class SessionWeb:
     def __init__(self, web: AccountWeb, sessions: SessionStore, starter: SessionStarter | None = None,
                  clock: Callable[[], float] = time.time) -> None:
@@ -79,6 +100,10 @@ class SessionWeb:
         are read from the account store, where sessions queued here file
         them (boards.py): with none queued here, they are empty."""
         self.web, self.dir, self.starter, self.clock = web, sessions, starter, clock
+
+    @functools.cached_property
+    def held(self) -> anyio.Semaphore:  # made on first use, in the server's event loop
+        return anyio.Semaphore(HELD)
 
     @functools.cached_property
     def standings(self) -> Standings:
@@ -210,31 +235,75 @@ class SessionWeb:
         return st
 
     async def hands(self, request: Request) -> Response:
-        """The session's hand logs, one .jsonl.gz, for its owner and its defending coaches (every seat's cards: each sees all)."""
+        """The session's hand logs, one .jsonl.gz."""
+        def make(sid: str) -> Response | None:
+            chunks = self.dir.download(sid)
+            return chunks and StreamingResponse(chunks, media_type="application/gzip", headers={
+                "Content-Disposition": f'attachment; filename="{sid}-hands.jsonl.gz"'})
+        return await self._download(request, make)
+
+    async def database(self, request: Request) -> Response:
+        """The session's hands as one SQLite database (hands_db), built
+        for this request in a folder of its own and deleted once sent: at
+        most HELD built or being sent at once, as each holds its file (on
+        Cloud Run, in the instance's memory: some 75 MB for 100,000 hands)."""
+        def make(sid: str) -> Response | None:
+            session, chunks = self.dir.session(sid), self.dir.download(sid)
+            if session is None or chunks is None:
+                return None
+            folder = Path(tempfile.mkdtemp(prefix="hands-db-"))
+            try:
+                path = folder / f"{sid}-hands.sqlite"
+                hands_db.build(path, session, hands_db.lines(chunks))
+            except BaseException:
+                shutil.rmtree(folder, ignore_errors=True)
+                raise
+            return TempFile(path, folder, self.held.release, media_type="application/vnd.sqlite3", filename=path.name)
+        return await self._download(request, make, slot=self.held)
+
+    async def _download(self, request: Request, make: Callable[[str], Response | None],
+                        slot: anyio.Semaphore | None = None) -> Response:
+        """A download of a session's hands, every seat's cards (each seat
+        sees all), for its owner and its defending coaches: in the browser
+        or with a program token. make(sid) gives the response, None for no
+        such session; raises Expired once its hand logs are gone, or
+        hands_db.Broken for logs that don't read whole (410 both). With a
+        slot, make runs holding it; a TempFile it gives keeps it until its
+        send ends (TempFile.done); any other answer gives it back here."""
         headers = {"Cache-Control": "no-store"}
         try:
             account, fresh, party = await self.web.caller(request)
         except ApiError as e:  # a token refused (a submit key here, a program token's rate): its words, its status
             return Response(e.body.get("error", ""), status_code=e.status, headers={**headers, **e.headers})
         sid = request.path_params["id"]
-        if account is None or party is None or party.kind != BROWSER:
+        if account is None or party is None or party.kind not in (BROWSER, PROGRAM):
             response = Response("sign in first", status_code=401, headers=headers)
         else:
-            def find():
-                return self.dir.download(sid) if self._seats(account, sid) else None
+            def find() -> Response | None:
+                return make(sid) if self._seats(account, sid) else None
+            made = None
+            if slot is not None:
+                await slot.acquire()
             try:
-                chunks = await anyio.to_thread.run_sync(find)
+                # Not cut short by a cancel: the thread runs on and its answer comes back (the cancel
+                # lands at the next await, in the TempFile's send, which then cleans up).
+                made = await anyio.to_thread.run_sync(find)
             except Expired:
-                chunks = "expired"
-            if chunks is None:
-                response = Response("no such session", status_code=404, headers=headers)
-            elif chunks == "expired":
                 response = Response("this session's hand logs were kept for 14 days and have been deleted",
                                     status_code=410, headers=headers)
+            except hands_db.Broken:
+                response = Response("this session's hand logs can't be read whole", status_code=410, headers=headers)
             else:
-                response = StreamingResponse(chunks, media_type="application/gzip", headers={
-                    **headers, "Content-Disposition": f'attachment; filename="{sid}-hands.jsonl.gz"'})
+                if made is None:
+                    response = Response("no such session", status_code=404, headers=headers)
+                else:
+                    response = made
+                    response.headers.update(headers)
+            finally:
+                if slot is not None and not isinstance(made, TempFile):
+                    slot.release()
         return self.web._finish(response, fresh)
+
 
     async def new(self, account: str, request: Request) -> dict:
         """Start a session for one of the account's bots: {bot, version?,
@@ -290,11 +359,14 @@ def register_session_routes(server, sessions: SessionWeb) -> None:
     server.custom_route(SESSIONS_PATH + "/api/s/{id}", methods=["GET"])(sessions.api(sessions.one, programs=True))
     server.custom_route(SESSIONS_PATH + "/api/s/{id}/stats", methods=["GET"])(sessions.api(sessions.stats, programs=True))
     server.custom_route(SESSIONS_PATH + "/api/s/{id}/hands.jsonl.gz", methods=["GET"])(sessions.hands)
+    server.custom_route(SESSIONS_PATH + "/api/s/{id}/hands.sqlite", methods=["GET"])(sessions.database)
     server.custom_route(SESSIONS_PATH + "/static/{name}", methods=["GET"])(sessions.asset)
     for path in (SESSIONS_PATH, SESSIONS_PATH + "/"):
         server.custom_route(path, methods=["GET"])(sessions._page("index.html"))
     server.custom_route(SESSIONS_PATH + "/{id}", methods=["GET"])(sessions._page("session.html"))
 
+
+HELD = 2  # hand databases built or being sent at once (SessionWeb.database); a third waits
 
 SEEDS = ("seed", "table_seed")  # the plan's, each table's in the plan (table[]), each table record's
 

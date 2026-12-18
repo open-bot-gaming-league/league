@@ -407,7 +407,10 @@
         esc(plan.pool.map(function (e) { return e.name; }).join(", ")) +
         (s.state === "unpublished" ? ' \u00B7 <span class="error">its tables stopped and no result was published</span>' : "") + "</p>" +
         (one.row ? lines(one.row, false) : "") + (status ? '<p class="note" id="status">' + status + "</p>" : "") +
-        '<p class="note" id="download"><a data-key="download" href="' + BASE + "/api/s/" + encodeURIComponent(s.id) + '/hands.jsonl.gz" download>Download hand logs</a> · Hand logs are kept for 14 days; download them to keep them.' +
+        '<p class="note" id="download"><a data-key="database" href="' + BASE + "/api/s/" + encodeURIComponent(s.id) + '/hands.sqlite" download>' +
+        "Download this database of your hands</a> and ask your agent to analyze it. The same hands as JSON lines: " +
+        '<a data-key="download" href="' + BASE + "/api/s/" + encodeURIComponent(s.id) + '/hands.jsonl.gz" download>hand logs</a>. ' +
+        "Hands are kept for 14 days; download them to keep them." +
         (st.expired ? " This session\u2019s hand logs were kept for 14 days and have been deleted, so the boards from your seat cover only the hands read before then."
           : st.partial ? (s.state === "failed" ? " The boards cover the hand logs received before the session was given up."
           : " The live boards stop at the hands read so far; the whole boards come with the result.") : "") + "</p>" +
