@@ -52,7 +52,10 @@ def open_db(path: str, me: str | None) -> sqlite3.Connection:
     if not Path(path).is_file():
         sys.exit(f"report: no file {path}")
     db = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True)  # as_uri escapes # ? %: read only, never made
-    info = dict(db.execute("SELECT key, value FROM info"))
+    try:
+        info = dict(db.execute("SELECT key, value FROM info"))
+    except sqlite3.DatabaseError:  # not SQLite, or SQLite with no info table: not what the league sends
+        sys.exit(f"report: {path} is not a session's hand database (download it as hands.sqlite from the session's page)")
     if info.get("schema") != str(SCHEMA):
         sys.exit(f"report: {path} is schema {info.get('schema')}; this script reads schema {SCHEMA}")
     db.execute("CREATE TEMP TABLE me (name TEXT)")  # the bot --me names; none: the challenger

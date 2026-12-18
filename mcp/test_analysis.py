@@ -93,6 +93,21 @@ def test_report_reads_only_its_schema(db_path, tmp_path):
         _report().main([str(tmp_path / "none.sqlite")])
 
 
+
+@pytest.mark.parametrize("make", ["other tables", "not sqlite", "empty"])
+def test_report_says_a_file_is_not_a_hand_database(tmp_path, make):
+    """A file that is not a session's hand database gets report.py's own
+    words, never a traceback."""
+    path = tmp_path / "x.sqlite"
+    if make == "other tables":
+        with sqlite3.connect(path) as db:
+            db.execute("CREATE TABLE x (a)")
+    else:
+        path.write_bytes(b"" if make == "empty" else b"plain text, not a database\n" * 10)
+    with pytest.raises(SystemExit, match="is not a session's hand database"):
+        _report().main([str(path)])
+
+
 @pytest.mark.parametrize("name", ["hands #1.sqlite", "what?.sqlite", "100%.sqlite", "a b%23c.sqlite"])
 def test_report_opens_the_file_it_is_given(db_path, tmp_path, capsys, name):
     """Whatever its name, the file named is the one read, and nothing new

@@ -223,14 +223,18 @@ async def test_the_owner_downloads_the_hand_logs(sessions_site):
 
 
 @pytest.mark.asyncio
-async def test_the_owner_downloads_the_hands_as_a_database(sessions_site, tmp_path):
+async def test_the_owner_downloads_the_hands_as_a_database(sessions_site, tmp_path, monkeypatch):
     """The same hands as the hand logs, a row a hand, a seat, an action;
     the challenger's net in it is the session's boards' net; nothing
-    built is left behind."""
+    built is left behind (in a temp folder of this test's own: /tmp is
+    every run's, and theirs come and go)."""
     import sqlite3
     import tempfile
 
-    before = set(Path(tempfile.gettempdir()).glob("hands-db-*"))
+    temp, made, real_mkdtemp = tmp_path / "temp", [], tempfile.mkdtemp
+    temp.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(temp))
+    monkeypatch.setattr(tempfile, "mkdtemp", lambda *a, **k: made.append(real_mkdtemp(*a, **k)) or made[-1])
     want = [json.loads(l) for t in range(2) for l in (FIXTURE / "hands" / f"{t}.jsonl").read_text().splitlines()]
     async with sessions_site.browser(USER_A) as alice:
         r = await alice.get("/table/sessions/api/s/alices/hands.sqlite")
@@ -245,7 +249,7 @@ async def test_the_owner_downloads_the_hands_as_a_database(sessions_site, tmp_pa
     assert db.execute("SELECT count(*) FROM actions").fetchone()[0] == sum(len(h["events"]) for h in want)
     net = db.execute("SELECT sum(s.net) FROM seats s JOIN entries e USING (table_no, entry) WHERE e.challenger = 1").fetchone()[0]
     assert net / 100 == stats["chips"]["total"][-1][1]
-    assert set(Path(tempfile.gettempdir()).glob("hands-db-*")) == before
+    assert made and all(Path(m).parent == temp for m in made) and list(temp.iterdir()) == [], (made, list(temp.iterdir()))
     async with sessions_site.browser(USER_B) as bob:
         for sid in ("alices", "nobodys", "none"):
             assert (await bob.get(f"/table/sessions/api/s/{sid}/hands.sqlite")).status_code == 404, sid
