@@ -16,6 +16,8 @@ row carries what every board reads:
     tables, points          the tables it sat at, and its placement points
                             there (POINTS by chips won at each table, ties
                             sharing the places they take)
+    points_q                those points exactly, a fraction as a string
+                            ("31/3"): any number of bots can tie
 
 Only League play counts: a League version's own sessions and its
 defenses. A Practice session's challenger never boards; whether the League
@@ -96,7 +98,7 @@ def counts(index: Mapping[str, Any]) -> tuple[bool, bool]:
     return False, False
 
 
-def placements(records: Iterable[Mapping[str, Any]]) -> dict[str, tuple[int, float]]:
+def placements(records: Iterable[Mapping[str, Any]]) -> dict[str, tuple[int, Fraction]]:
     """Each name's tables and placement points over the records: at each
     table its bots (by name: a name's stints and copies summed) ordered
     by chips won; the k-th place gets POINTS[k] (0 past them), and bots
@@ -111,8 +113,8 @@ def placements(records: Iterable[Mapping[str, Any]]) -> dict[str, tuple[int, flo
         order = sorted(nets.values(), reverse=True)
         for name, net in nets.items():
             first, last = order.index(net), len(order) - order[::-1].index(net)  # the places it shares
-            share = sum(POINTS[k] if k < len(POINTS) else 0 for k in range(first, last)) / (last - first)
-            tables, points = out.get(name, (0, 0.0))
+            share = Fraction(sum(POINTS[k] if k < len(POINTS) else 0 for k in range(first, last)), last - first)
+            tables, points = out.get(name, (0, Fraction(0)))
             out[name] = (tables + 1, points + share)
     return out
 
@@ -157,11 +159,11 @@ def contributions(index: Mapping[str, Any], records: list[Mapping[str, Any]],
         else:
             sumsq = spread.get(name)
         n, total, sumsq = (hands[name], net[name], sumsq) if sumsq is not None else (0, 0, "0")
-        tables, points = placed.get(name, (0, 0.0))
+        tables, points = placed.get(name, (0, Fraction(0)))
         rows.append({"account": who["account"], "bot": who["bot"], "version": who["version"],
                      "role": "challenger" if mine else "defense", "sessions": 1 if mine else 0,
                      "hands": hands[name], "net": net[name], "n": n, "sum": total, "sumsq": sumsq,
-                     "tables": tables, "points": points})
+                     "tables": tables, "points": float(points), "points_q": str(points)})
     return rows
 
 
@@ -171,10 +173,18 @@ def version_key(account: str, bot: str, version: int) -> str:
     return f"{account}~{bot}~{version}"
 
 
+def exact_points(*summed: Mapping[str, Any]) -> dict:
+    """{"points_q": the entries' points summed exactly}, or {} if one of
+    them has only its float (filed before points_q was)."""
+    if not all("points_q" in e for e in summed):
+        return {}
+    return {"points_q": str(sum((Fraction(e["points_q"]) for e in summed), Fraction(0)))}
+
+
 def logged(log: Mapping[str, Any] | None, sid: str, at: float, row: Mapping[str, Any]) -> dict:
     """A version's log (module docstring) with session `sid`'s row added,
     closed at `at`."""
-    entries = [{"sid": sid, "at": at, **{k: row[k] for k in SUMS}, "sumsq": row["sumsq"]},
+    entries = [{"sid": sid, "at": at, **{k: row[k] for k in SUMS}, "sumsq": row["sumsq"], **exact_points(row)},
                *(log or {}).get("entries", [])]
     entries.sort(key=lambda e: e["at"], reverse=True)
     kept, hands = [], 0
@@ -186,7 +196,7 @@ def logged(log: Mapping[str, Any] | None, sid: str, at: float, row: Mapping[str,
     while len(kept) > ENTRIES_MAX:
         newer, older = kept[-2], kept[-1]
         kept[-2:] = [{"sid": "merged", "at": newer["at"], **{k: newer[k] + older[k] for k in SUMS},
-                      "sumsq": str(int(newer["sumsq"]) + int(older["sumsq"]))}]
+                      "sumsq": str(int(newer["sumsq"]) + int(older["sumsq"])), **exact_points(newer, older)}]
     return {"sessions": (log or {}).get("sessions", 0) + row["sessions"], "entries": kept}
 
 
@@ -195,7 +205,7 @@ def standing(row: Mapping[str, Any], log: Mapping[str, Any], at: float) -> dict:
     entries = log["entries"]
     return {"account": row["account"], "bot": row["bot"], "version": row["version"], "sessions": log["sessions"],
             **{k: sum(e[k] for e in entries) for k in SUMS},
-            "sumsq": str(sum(int(e["sumsq"]) for e in entries)), "updated": at}
+            "sumsq": str(sum(int(e["sumsq"]) for e in entries)), **exact_points(*entries), "updated": at}
 
 
 async def board(store: AuthStore, sid: str) -> bool:
@@ -290,21 +300,23 @@ def rank(standings: Mapping[str, Mapping[str, Any]], board: str, rows: str) -> l
     return out
 
 
-# A table's placement points are whole, or shared evenly by k tied bots
-# (placements): a sum of them is a fraction whose denominator divides
-# lcm(1..9) = 2520 while fewer than 10 bots tie, which a float sum, read
-# back to the nearest such fraction, gives exactly.
+# A standing filed before points_q has only its points' float sum: read
+# back to the nearest fraction with a denominator dividing lcm(1..9) =
+# 2520, exact while no more than 9 bots tied at any of its tables.
 POINTS_DENOMINATOR = 2520
 
 
 def exact(st: Mapping[str, Any], board: str) -> Fraction:
     """The score a board ranks a standing by, exact (the rows' floats are
     for showing: two equal scores can differ in their last bits): its net
-    a hand ("bb100", in proportion to bb/100), or its points a table."""
+    a hand ("bb100", in proportion to bb/100), or its points a table
+    (points_q; a standing without it, from its float)."""
     if board == "bb100":
         return Fraction(st["net"], st["hands"])
     if not st["tables"]:
         return Fraction(0)
+    if "points_q" in st:
+        return Fraction(st["points_q"]) / st["tables"]
     return Fraction(st["points"]).limit_denominator(POINTS_DENOMINATOR) / st["tables"]
 
 

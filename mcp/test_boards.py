@@ -1,5 +1,6 @@
 """boards.py: a closed session's leaderboard rows, and filing them."""
 import math
+from fractions import Fraction
 
 import pytest
 
@@ -40,6 +41,38 @@ def test_placement_points_by_chips_won_ties_shared():
     assert got["A"] == (2, (6 + 4) / 2 + 6) and got["B"] == (2, (6 + 4) / 2 + 4)
     assert "F" not in got and got["G"] == (1, 10)
     assert got["E"] == (2, 1 + 1) and got["C"] == (2, 3 + 3)
+
+
+def test_placement_points_are_kept_exact_however_many_bots_tie(monkeypatch):
+    """With bots replaced at a table more than nine can tie: 11, 19 and 17
+    tied (all even) give shares 26/11, 26/19 and 26/17, whose float sum
+    no fraction with a denominator up to 2520 recovers. The log and the
+    standing carry the sum exactly, merged entries too, and the points
+    board ranks by it: equal to one table's worth at the same average."""
+    tied = [{"table": t, "entries": [entry("Me" if k == 0 else f"x{k}", 0) for k in range(size)]}
+            for t, size in enumerate((11, 19, 17))]
+    exact = Fraction(26, 11) + Fraction(26, 19) + Fraction(26, 17)
+    tables, points = boards.placements(tied)["Me"]
+    assert (tables, points) == (3, exact)
+    floats = 0.0
+    for share in (26 / 11, 26 / 19, 26 / 17):
+        floats += share
+    assert Fraction(floats).limit_denominator(boards.POINTS_DENOMINATOR) != exact  # what the float alone would rank by
+    monkeypatch.setattr(boards, "ENTRIES_MAX", 2)
+    log = None
+    for k, q in enumerate((Fraction(26, 11), Fraction(26, 19), Fraction(26, 17))):  # three sessions, the oldest two merged
+        log = boards.logged(log, f"s-{k}", float(k), row(10, sessions=1, points=float(q), points_q=str(q)))
+    assert [e["sid"] for e in log["entries"]] == ["s-2", "merged"]
+    me = boards.standing({"account": ME, "bot": "me", "version": 1}, log, 9.0)
+    assert Fraction(me["points_q"]) == exact and me["tables"] == 3
+    # The same average from one table, and a version filed before points_q: read from its float, as before.
+    one = {**st(YOU, "one", 1, tables=1, points=float(exact / 3)), "points_q": str(exact / 3)}
+    old = st(YOU, "old", 1, tables=2, points=10.0)
+    got = boards.rank({0: me, 1: one, 2: old}, "points", "versions")
+    assert [(r["rank"], r["label"]) for r in got] == [(1, "old v1"), (2, "one v1"), (2, "me v1")]
+    # An entry without points_q (filed before it) leaves the standing without it: its float is read.
+    log = boards.logged(log, "s-9", 10.0, row(10, sessions=1))
+    assert "points_q" not in boards.standing({"account": ME, "bot": "me", "version": 1}, log, 11.0)
 
 
 SEATS = {"mybot v2": {"account": ME, "bot": "mybot", "version": 2},
@@ -189,10 +222,13 @@ def test_a_done_league_session_files_each_versions_log_and_standing_once():
     assert set(rows) == {"jaguar", "badger", "cheetah"}
     for bot, (log, st) in got.items():
         r = rows[bot]
-        assert log["entries"] == [{"sid": SID, "at": ix["updated"], **{k: r[k] for k in boards.SUMS}, "sumsq": r["sumsq"]}]
+        assert log["entries"] == [{"sid": SID, "at": ix["updated"], **{k: r[k] for k in boards.SUMS}, "sumsq": r["sumsq"],
+                                  "points_q": r["points_q"]}]
         assert log["sessions"] == r["sessions"] == (bot == "jaguar")
         assert st == {"account": r["account"], "bot": bot, "version": r["version"], "sessions": r["sessions"],
-                      **{k: r[k] for k in boards.SUMS}, "sumsq": r["sumsq"], "updated": ix["updated"]}
+                      **{k: r[k] for k in boards.SUMS}, "sumsq": r["sumsq"], "points_q": r["points_q"],
+                      "updated": ix["updated"]}
+        assert Fraction(r["points_q"]) == r["points"]
     # A defender's sample is its seat-hands and chips (two Cheetahs a table), exact: as its boards count them.
     cheetah = next(o for o in ix["stats"]["opponents"] if o["name"] == "Cheetah")
     assert (rows["cheetah"]["n"], rows["cheetah"]["sum"]) == (cheetah["seat_hands"], round(cheetah["net"] * 100))
