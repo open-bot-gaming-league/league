@@ -734,12 +734,16 @@ def main():
             got = header(page)
             assert got["first"] and got["who"] == "alice" and [n[0] for n in got["nav"]] == NAV and got["nav"][0][2], got
 
-        @step("DATABASE: the session's database link downloads a SQLite file of its hands, next to its hand logs' link")
+        @step("DATABASE: the session's database link downloads a SQLite file of its hands, next to its hand logs' link and the SDK's starter scripts")
         def _():
             link = page.locator('#download a[data-key="database"]')
             link.wait_for(timeout=10000)
             assert link.inner_text() == "Download this database of your hands", link.inner_text()
             assert page.locator('#download a[data-key="download"]').get_attribute("href").endswith("/api/s/alices/hands.jsonl.gz")
+            scripts = page.locator('#download a[data-key="scripts"]')
+            assert scripts.inner_text() == "starter scripts" and scripts.get_attribute("href") == (
+                "https://github.com/open-bot-gaming-league/league/tree/main/poker/engine/sdk/analysis")
+            assert "and ask your agent to analyze it. Some starter scripts are in the SDK." in page.locator("#download").inner_text()
             with page.expect_download(timeout=10000) as dl:
                 link.click()
             assert dl.value.suggested_filename == "alices-hands.sqlite", dl.value.suggested_filename

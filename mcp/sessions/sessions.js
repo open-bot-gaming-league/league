@@ -175,6 +175,8 @@
   function chipsNote(chips) {
     return '<p class="note">' + CHIPS_NOTE[timed(chips) ? "time" : ended(chips) ? "ended" : "hand"] + "</p>";
   }
+  // The SDK's starter queries over a session's hand database, on GitHub.
+  var SCRIPTS = "https://github.com/open-bot-gaming-league/league/tree/main/poker/engine/sdk/analysis";
   function clock(s) {  // 0:00, 4:05, 1:02:03
     s = Math.round(s);
     var h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, ss = String(s % 60).padStart(2, "0");
@@ -408,7 +410,8 @@
         (s.state === "unpublished" ? ' \u00B7 <span class="error">its tables stopped and no result was published</span>' : "") + "</p>" +
         (one.row ? lines(one.row, false) : "") + (status ? '<p class="note" id="status">' + status + "</p>" : "") +
         '<p class="note" id="download"><a data-key="database" href="' + BASE + "/api/s/" + encodeURIComponent(s.id) + '/hands.sqlite" download>' +
-        "Download this database of your hands</a> and ask your agent to analyze it. The same hands as JSON lines: " +
+        "Download this database of your hands</a> and ask your agent to analyze it. Some " +
+        '<a data-key="scripts" href="' + SCRIPTS + '">starter scripts</a> are in the SDK. The same hands as JSON lines: ' +
         '<a data-key="download" href="' + BASE + "/api/s/" + encodeURIComponent(s.id) + '/hands.jsonl.gz" download>hand logs</a>. ' +
         "Hands are kept for 14 days; download them to keep them." +
         (st.expired ? " This session\u2019s hand logs were kept for 14 days and have been deleted, so the boards from your seat cover only the hands read before then."

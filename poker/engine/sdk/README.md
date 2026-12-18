@@ -357,6 +357,10 @@ net together, and the boards from one seat of theirs: `-seat NAME` picks
 which). A bot's own words in the log are printed escaped. In code:
 `Table.SessionReport`.
 
+To go further than the report, download the session's hands as a SQLite
+database and query it: [analysis/README.md](analysis/README.md) says how,
+and has starter queries to build on.
+
 ## Files
 
 | file | what |
@@ -370,6 +374,7 @@ which). A bot's own words in the log are printed escaped. In code:
 | `wasmbot/` | `Register`: your bot as a WebAssembly module; `wasmbot/abi`, the wire format |
 | `table.go`, `submit.go`, `report.go` | `Table`, the league client: `SubmitBot`, `StartSession`, `Bots`, `Submission`, `SessionReport`, `FindToken` |
 | `cmd/bot/` | `bot submit`, `bot list`, `bot status`, `bot report` |
+| `analysis/` | a session's hands as a SQLite database: its tables, starter queries, `report.py` to run them |
 
 `example/` is a short six-seat bot to start from.
 
