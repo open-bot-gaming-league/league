@@ -444,58 +444,173 @@ def main():
                 unroute(listed)
             assert "HTTP 500" in said and "Try again" in said and "JSON" not in said and "token" not in said, said
 
-        @step("NEWBOT: New Bot Version: the prompt for the agent, with a submit key of its own (one that works, a new one each load) "
-              "and this server's address; Copy; the docs and starter bots linked; Sessions next; a failed mint said in the server's words; "
-              "at 1280 and 390 px no wider than the screen")
+        # The account's versions as the dialog's tests see them: six-seat ones, a heads-up one (never offered),
+        # one filed before version numbers, a name that is markup; the league's latest number per name.
+        VERSIONS = {"open": None, "latest": {"alpha": "0.9.0", "beta": "1.2.3", "old": "0.1.0"}, "bots": [
+            {"name": "alpha", "version": 1, "semver": "0.9.0", "created_at": 1765000000, "abi": 2, "division": "beginner"},
+            {"name": "old", "version": 1, "semver": "0.1.0", "created_at": 1765300000, "abi": 1, "division": "league"},
+            {"name": "beta", "version": 3, "semver": "1.2.3", "created_at": 1765200000, "abi": 2, "division": "league"},
+            {"name": "<b>x</b>", "version": 1, "created_at": 1765100000, "abi": 2, "division": "league"}]}
+
+        def ns_open():
+            return page.evaluate("() => !!document.querySelector('dialog.ns') && document.querySelector('dialog.ns').open")
+
+        def ns_view():
+            return page.evaluate("() => [...document.querySelectorAll('dialog.ns .ns-view')].filter(v => !v.hidden).map(v => v.dataset.view)")
+
+        @step("NEWBOT: New Bot Version, large at the top of Sessions (beside New Session) and of Your bots: its dialog asks the division "
+              "(Beginner or League, no Practice), the bot's name (the most recent version's) and its number (that bot's latest, the "
+              "patch one up; 1.0.0 for a new name; a number typed is kept); a bad name, a bad number or one on file (heads-up ones too) is said; Get the "
+              "prompt mints a submit key (one that works, a new one each time) into the agent's prompt with the name, number and "
+              "division; Copy; Back keeps the fields; a key that comes back after its dialog closed is dropped; a failed mint said in the server's words; at 390 px a sheet, no wider than the screen")
         def _():
-            def prompt():
-                page.goto(base + "/table/bots/new")
-                page.wait_for_function("() => document.getElementById('prompt').textContent.includes('obgl_sk_')", timeout=10000)
-                return page.locator("#prompt").text_content()
-            page.set_viewport_size({"width": 1280, "height": 800})
-            text = prompt()
-            keys = re.findall(r"obgl_sk_[A-Za-z0-9_-]+", text)
-            assert len(keys) == 2 and keys[0] == keys[1] and len(keys[0]) == 8 + 43, keys
-            key = keys[0]
-            assert f"OBGL_TABLE={base}/table/ OBGL_TOKEN={key} go run ./sdk/cmd/bot submit" in text and f"{base}/docs/SDK.md" in text, text
-            assert "{" not in text and "}" not in text, text  # every slot filled
-            # The key is a key here: the submission routes take it (this server keeps no bots: 503), the rest refuse it.
-            said = page.evaluate("""k => Promise.all(['/table/api/bots/submissions/' + '0'.repeat(32), '/table/api/bots'].map(p =>
-              fetch(p, {headers: {Authorization: 'Bearer ' + k}, credentials: 'omit'}).then(r => r.status)))""", key)
-            assert said == [503, 403], said
-            assert copy_works(page, base, "#prompt-copy", "#prompt") == text.strip()
-            links = page.evaluate("() => [...document.querySelectorAll('#newbot-docs a, #newbot-next a')].map(a => a.getAttribute('href'))")
-            assert links[0] == "/docs/sdk" and links[1].endswith("/sdk/rules/example") and links[2].endswith("/sdk/bots/perch") \
-                and links[3:] == ["/docs/coding-agent", "/docs/agents", "/table/sessions/"], links
-            assert page.locator("#newbot-next").inner_text() == "When your agent submits, your bot plays its first session. Watch it on Sessions."
-            if shots:
-                page.screenshot(path=os.path.join(shots, "newbot-1280.png"), full_page=True)
-            page.set_viewport_size({"width": 390, "height": 844})
-            again = re.findall(r"obgl_sk_[A-Za-z0-9_-]+", prompt())
-            assert again[0] != key, "a reload gave the same key"
-            wide = page.evaluate(PHONE_PAGE)
-            assert wide["width"] <= 390 and not wide["wide"], wide
-            if shots:
-                page.screenshot(path=os.path.join(shots, "newbot-390.png"), full_page=True)
-            mint = "**/table/api/submit-key"
+            bots_api, mint = "**/table/api/bots", "**/table/api/submit-key"
 
-            def busy(route):
-                route.fulfill(status=429, json={"error": "too many submit keys at once: wait 30 s"})
+            def some(route):
+                route.fulfill(json=VERSIONS)
 
-            route(mint, busy)
+            route(bots_api, some)
             try:
-                page.reload()
-                page.wait_for_function("() => document.getElementById('prompt-error').textContent !== ''", timeout=10000)
-                assert page.locator("#prompt-error").inner_text() == "too many submit keys at once: wait 30 s"
-                assert page.locator("#prompt").text_content() == "" and page.locator("#prompt-copy").is_disabled()
+                page.set_viewport_size({"width": 1280, "height": 800})
+                page.goto(base + "/table/sessions/")
+                page.wait_for_selector("button[data-new-bot]", timeout=10000)
+                big = page.evaluate("""() => [...document.querySelectorAll('.ns-buttons button.ns-big')].map(b => {
+  const r = b.getBoundingClientRect(); return [b.querySelector('b').textContent, b.hasAttribute('data-new-session'), Math.round(r.top), Math.round(r.height)]; })""")
+                assert [b[:2] for b in big] == [["New Session", True], ["New Bot Version", False]], big
+                assert all(b[2] < 200 and b[3] >= 56 for b in big) and big[0][2] == big[1][2], big  # large, side by side, at the top
+                page.locator("button[data-new-bot]").click()
+                page.wait_for_function("() => document.querySelector('dialog.ns') && document.querySelector('dialog.ns').open", timeout=5000)
+                assert ns_view() == ["bot"]
+                assert page.evaluate("() => [...document.querySelectorAll('input[name=ns-division]')].map(i => i.value)") == ["beginner", "league"]
+                # The most recent six-seat version is beta's (League): its division and name, its latest number's patch one up.
+                assert page.locator("#ns-league").is_checked() and page.input_value("#ns-name") == "beta" and page.input_value("#ns-semver") == "1.2.4"
+                if shots:
+                    page.screenshot(path=os.path.join(shots, "newbot-dialog-1280.png"))
+                page.fill("#ns-name", "alpha")
+                assert page.input_value("#ns-semver") == "0.9.1"
+                page.fill("#ns-name", "brand-new")
+                assert page.input_value("#ns-semver") == "1.0.0"
+                page.fill("#ns-semver", "2.0.0")
+                page.fill("#ns-name", "beta")
+                assert page.input_value("#ns-semver") == "2.0.0"  # a number typed is the coach's: a name change keeps it
+                for name, semver, said in (("Beta Bot", "2.0.0", "A bot's name is"), ("beta", "1.2", "A version is three whole numbers"),
+                                           ("beta", "01.2.3", "A version is three whole numbers"),
+                                           ("old", "0.1.0", "old v0.1.0 is on file already"),  # a heads-up version's number is taken too
+                                           ("beta", "1.2.3", "beta v1.2.3 is on file already")):
+                    page.fill("#ns-name", name)
+                    page.fill("#ns-semver", semver)
+                    page.locator("#ns-next").click()
+                    page.wait_for_function("() => document.getElementById('ns-bot-error').textContent !== ''", timeout=3000)
+                    got = page.locator("#ns-bot-error").inner_text()
+                    assert got.startswith(said) and ns_view() == ["bot"], (name, semver, got)
+                assert "(1.2.4 is free)" in got, got
+                if shots:
+                    page.screenshot(path=os.path.join(shots, "newbot-dialog-taken-1280.png"))
+                page.fill("#ns-semver", "1.2.4")
+                page.check("#ns-beginner")
+                page.focus("#ns-semver")
+                page.keyboard.press("Enter")  # the form's submit: Get the prompt
+                page.wait_for_function("() => document.getElementById('ns-prompt').textContent.includes('obgl_sk_')", timeout=10000)
+                assert ns_view() == ["prompt"] and page.locator("#ns-what").inner_text() == "beta v1.2.4 (Beginner)"
+                text = page.locator("#ns-prompt").text_content()
+                keys = re.findall(r"obgl_sk_[A-Za-z0-9_-]+", text)
+                assert len(keys) == 2 and keys[0] == keys[1] and len(keys[0]) == 8 + 43, keys
+                key = keys[0]
+                assert text.startswith("Build me a poker bot for the Open Bot Gaming League and submit it as beta version 1.2.4, in the Beginner division."), text
+                assert f"OBGL_TABLE={base}/table/ OBGL_TOKEN={key} go run ./sdk/cmd/bot submit -name beta -version 1.2.4 -wasm beta.wasm -division beginner" in text, text
+                assert f"{base}/docs/SDK.md" in text and "{" not in text and "}" not in text, text  # every slot filled
+                # The key is a key here: the submission routes take it (this server keeps no bots: 503), the rest refuse it.
+                # (page.request: the page's routes, which answer api/bots here, are not in its way)
+                said = [page.request.get(base + p, headers={"Authorization": "Bearer " + key}).status
+                        for p in ("/table/api/bots/submissions/" + "0" * 32, "/table/api/bots")]
+                assert said == [503, 403], said
+                if shots:
+                    page.screenshot(path=os.path.join(shots, "newbot-prompt-1280.png"))
+                assert copy_works(page, base, "#ns-copy", "#ns-prompt") == text.strip()
+                # Back: the fields as they were; the prompt again is a new key, League now.
+                page.locator("#ns-prompt-back").click()
+                assert ns_view() == ["bot"] and page.input_value("#ns-name") == "beta" and page.input_value("#ns-semver") == "1.2.4"
+                page.check("#ns-league")
+                page.locator("#ns-next").click()
+                page.wait_for_function("k => document.getElementById('ns-prompt').textContent.includes('obgl_sk_') && "
+                                       "!document.getElementById('ns-prompt').textContent.includes(k)", arg=key, timeout=10000)
+                assert "-division league" in page.locator("#ns-prompt").text_content()
+                page.locator("#ns-done").click()
+                assert not ns_open()
+                page.wait_for_function("() => !document.getElementById('ns-prompt').textContent", timeout=2000)  # cleared as it closed
+                # A key that comes back after its dialog was closed is dropped: the next dialog stays as it is.
+                late = []
+
+                def hold(r):
+                    late.append(r)
+
+                route(mint, hold)
+                try:
+                    page.locator("button.ns-big[data-new-bot]").click()
+                    page.wait_for_function("() => document.querySelector('dialog.ns').open", timeout=5000)
+                    page.locator("#ns-next").click()
+                    page.wait_for_function("() => document.getElementById('ns-next').getAttribute('aria-disabled') === 'true'", timeout=5000)
+                    page.keyboard.press("Escape")
+                    page.locator("button.ns-big[data-new-session]").click()
+                    page.wait_for_function("() => document.querySelector('dialog.ns').open && document.getElementById('ns-title').textContent === 'New Session'", timeout=5000)
+                    deadline = time.monotonic() + 5
+                    while not late and time.monotonic() < deadline:
+                        page.wait_for_timeout(50)
+                    assert late, "Get the prompt asked for no key"
+                    late.pop().fulfill(json={"key": "obgl_sk_" + "L" * 43})
+                    page.wait_for_timeout(300)
+                    assert ns_view() == ["bot"] and page.locator("#ns-title").inner_text() == "New Session", ns_view()
+                    assert "obgl_sk_" not in page.locator("#ns-prompt").text_content(), "a closed dialog's key took over the next one"
+                    assert page.locator("#ns-next").get_attribute("aria-disabled") == "false", "a closed dialog's key held Next"
+                    page.keyboard.press("Escape")
+                finally:
+                    unroute(mint, hold)
+                # Your bots: the same button at the top; at 390 px the dialog is a sheet and the page no wider than the screen.
+                page.set_viewport_size({"width": 390, "height": 844})
+                page.goto(base + "/table/bots/")
+                page.wait_for_selector("#versions-list tbody tr", timeout=10000)
+                top = page.evaluate("() => { const b = document.querySelector('.titlerow button.ns-big[data-new-bot]'); return b && Math.round(b.getBoundingClientRect().top); }")
+                assert top is not None and top < 200, top
+                page.locator(".titlerow button[data-new-bot]").click()
+                page.wait_for_function("() => document.querySelector('dialog.ns') && document.querySelector('dialog.ns').open", timeout=5000)
+                box = page.locator("dialog.ns").bounding_box()
+                assert abs(box["y"] + box["height"] - 844) <= 1 and abs(box["width"] - 390) <= 1, box  # a sheet from the bottom
+                wide = page.evaluate(PHONE_PAGE)
+                assert wide["width"] <= 390 and not wide["wide"], wide
+                if shots:
+                    page.screenshot(path=os.path.join(shots, "newbot-dialog-390.png"))
+                page.locator("#ns-next").click()
+                page.wait_for_function("() => document.getElementById('ns-prompt').textContent.includes('obgl_sk_')", timeout=10000)
+                wide = page.evaluate(PHONE_PAGE)
+                assert wide["width"] <= 390 and not wide["wide"], wide
+                if shots:
+                    page.screenshot(path=os.path.join(shots, "newbot-prompt-390.png"))
+                page.keyboard.press("Escape")
+
+                def busy(route):
+                    route.fulfill(status=429, json={"error": "too many submit keys at once: wait 30 s"})
+
+                route(mint, busy)
+                try:
+                    page.locator(".titlerow button[data-new-bot]").click()
+                    page.wait_for_function("() => document.querySelector('dialog.ns').open", timeout=5000)
+                    page.locator("#ns-next").click()
+                    page.wait_for_function("() => document.getElementById('ns-bot-error').textContent !== ''", timeout=5000)
+                    assert page.locator("#ns-bot-error").inner_text() == "too many submit keys at once: wait 30 s" and ns_view() == ["bot"]
+                finally:
+                    unroute(mint, busy)
+                page.keyboard.press("Escape")
             finally:
-                unroute(mint, busy)
+                unroute(bots_api, some)
                 page.set_viewport_size({"width": 1280, "height": 800})
 
-        @step("NEWSESSION: New session on Sessions and Your bots: two cards, New Bot Version (to its page) and Resubmit (greyed until a "
-              "six-seat version is on file); Resubmit picks a version newest first, says the money, and Start starts one session for "
-              "any number of presses, the same request key on a retry after a 500 (Back and a reload between) and a new one after a refusal; short of credits (unless retrying a start with no clear answer) "
-              "it says so; Escape closes; at 390 px a sheet from the bottom")
+        @step("NEWSESSION: New Session from a version's own row on Your bots (none on a heads-up one) opens the same first page as "
+              "New Bot Version with that version fixed (its division, name and number, not to change); from Sessions, a choice of "
+              "versions (six-seat, newest first, the newest chosen) whose fields follow it; every label matches Your bots' Version "
+              "column (the number, or a version filed before numbers by its count); with none on file, or only Practice's, it says which and points to New Bot Version; versions read for an earlier press change nothing; "
+              "the last page says the money and Start starts one session for any number of presses, the same request key on a retry "
+              "after a 500 (closing the dialog and a reload between) and a new one after a refusal; short of credits (unless retrying a "
+              "start with no clear answer) it says so; Back returns to the first page; at 390 px a sheet from the bottom")
         def _():
             credits = [1000]
             bots_api, header_api, new_api = "**/table/api/bots", "**/table/site/api/header", "**/table/sessions/api/new"
@@ -505,14 +620,10 @@ def main():
                 route.fulfill(response=got, json={**got.json(), "credits": credits[0]})
 
             def none(route):
-                route.fulfill(json={"bots": [], "open": None})
+                route.fulfill(json={"bots": [], "open": None, "latest": {}})
 
             def some(route):
-                route.fulfill(json={"open": None, "bots": [
-                    {"name": "alpha", "version": 1, "created_at": 1765000000, "abi": 2, "division": "beginner"},
-                    {"name": "old", "version": 1, "created_at": 1765300000, "abi": 1, "division": "league"},
-                    {"name": "beta", "version": 3, "created_at": 1765200000, "abi": 2, "division": "league"},
-                    {"name": "<b>x</b>", "version": 1, "created_at": 1765100000, "abi": 2, "division": "league"}]})
+                route.fulfill(json=VERSIONS)
 
             asked, held = [], []
 
@@ -526,36 +637,122 @@ def main():
                     page.wait_for_timeout(50)
                 held.pop(0).fulfill(status=status, json=body)
 
-            def opened():
-                return page.evaluate("() => !!document.querySelector('dialog.ns') && document.querySelector('dialog.ns').open")
+            def press(sel):  # a New Session button: the dialog open on its first page
+                page.locator(sel).first.click()
+                page.wait_for_function("() => document.querySelector('dialog.ns') && document.querySelector('dialog.ns').open", timeout=5000)
+                assert ns_view() == ["bot"] and page.locator("#ns-title").inner_text() == "New Session", (ns_view(), page.locator("#ns-title").inner_text())
+
+            def last_page():  # Next: the version, the money and Start
+                page.locator("#ns-next").click()
+                assert ns_view() == ["session"], (ns_view(), page.locator("#ns-bot-error").inner_text())
+
+            def first_page():
+                return page.evaluate("""() => ({division: (document.querySelector('input[name=ns-division]:checked') || {}).value,
+  fixed: document.getElementById('ns-divisions').disabled && document.getElementById('ns-name').disabled && document.getElementById('ns-semver').disabled,
+  name: document.getElementById('ns-name').value, semver: document.getElementById('ns-semver').value,
+  pair: !document.getElementById('ns-pair').hidden, choose: !document.getElementById('ns-choose').hidden,
+  next: document.getElementById('ns-next').textContent})""")
 
             route(header_api, header_)
             route(bots_api, none)
             try:
                 page.set_viewport_size({"width": 1280, "height": 800})
                 page.goto(base + "/table/sessions/")
-                page.locator("button[data-new-session]").click()
-                assert opened()
-                page.wait_for_function("() => document.getElementById('ns-why').textContent.startsWith('Once')", timeout=5000)
-                assert page.locator("#ns-again").get_attribute("aria-disabled") == "true"
-                assert page.locator("#ns-new").get_attribute("href") == "/table/bots/new"
-                page.locator("#ns-again").click(force=True)  # greyed (aria-disabled, so a forced press): nothing
-                assert page.locator("[data-view=again]").is_hidden()
+                press("button.ns-big[data-new-session]")
+                assert page.locator("#ns-none").is_visible() and page.locator("#ns-next").is_hidden() and page.locator("#ns-fields").is_hidden(), (page.locator("#ns-none").is_visible(), page.locator("#ns-next").is_hidden(), page.locator("#ns-fields").is_hidden())
+                assert page.locator("#ns-none").inner_text().startswith("You have no six-seat version on file yet. New Bot Version"), page.locator("#ns-none").inner_text()
+                page.locator("#ns-to-bot").click()
+                assert ns_view() == ["bot"] and page.locator("#ns-title").inner_text() == "New Bot Version", ns_view()
+                assert page.input_value("#ns-name") == "" and page.input_value("#ns-semver") == "1.0.0" and page.locator("#ns-beginner").is_checked(), first_page()
+                assert not page.locator("#ns-name").is_disabled(), first_page()
                 page.keyboard.press("Escape")
-                assert not opened()
+                assert not ns_open(), "Escape left the dialog open"
                 unroute(bots_api, none)
+
+                def practice(route):  # a coach whose six-seat versions are all Practice's (and one heads-up)
+                    route.fulfill(json={"open": None, "latest": {"p": "1.0.0"}, "bots": [
+                        {"name": "p", "version": 1, "semver": "1.0.0", "created_at": 1765000000, "abi": 2, "division": "practice"},
+                        {"name": "h", "version": 1, "created_at": 1765100000, "abi": 1, "division": "league"}]})
+
+                route(bots_api, practice)
+                press("button.ns-big[data-new-session]")
+                assert page.locator("#ns-none").is_visible() and page.locator("#ns-next").is_hidden(), page.locator("#ns-none").is_visible()
+                assert page.locator("#ns-none").inner_text().startswith(
+                    "Your versions on file were submitted to Practice, which plays no more sessions. New Bot Version"), page.locator("#ns-none").inner_text()
+                page.keyboard.press("Escape")
+                unroute(bots_api, practice)
                 route(bots_api, some)
                 route(new_api, new)
-                page.goto(base + "/table/bots/")  # the same button on Your bots
-                page.locator("button[data-new-session]").click()
-                page.wait_for_function("() => document.getElementById('ns-again').getAttribute('aria-disabled') === 'false'", timeout=5000)
+                # Your bots: each version by its number (one filed before numbers by its count, quietly), a New Session on each
+                # six-seat version's row and none on the heads-up one; beta's opens beta, fixed.
+                page.goto(base + "/table/bots/")
+                page.wait_for_selector("#versions-list tbody tr", timeout=10000)
+                rows = page.evaluate("""() => [...document.querySelectorAll('#versions-list tbody tr')].map(r => [r.cells[0].textContent, r.cells[1].textContent,
+  r.cells[1].classList.contains('quiet'), !!r.querySelector('button.ns-small[data-new-session]')])""")
+                assert rows == [["alpha", "v0.9.0", False, True], ["old", "v0.1.0", False, False], ["beta", "v1.2.3", False, True],
+                                ["<b>x</b>", "v1", True, True]], rows
+                press("#versions-list tbody tr:nth-child(3) button[data-new-session]")
+                assert first_page() == {"division": "league", "fixed": True, "name": "beta", "semver": "1.2.3", "pair": True, "choose": False, "next": "Next"}
                 if shots:
-                    page.screenshot(path=os.path.join(shots, "newsession-1280.png"))
-                page.locator("#ns-again").click()
-                options = page.evaluate("() => [...document.querySelectorAll('#ns-version option')].map(o => o.textContent)")
-                assert [o.split(" \u00b7 ")[0] for o in options] == ["beta v3", "<b>x</b> v1", "alpha v1"], options  # six-seat, newest first
+                    page.screenshot(path=os.path.join(shots, "newsession-row-1280.png"))
+                last_page()
+                assert page.locator("#ns-summary").inner_text() == "beta v1.2.3 \u00b7 League"
                 assert page.locator("#ns-money").inner_text() == "You have 1,000 credits. This session: 100. After: 900."
                 assert page.locator("#ns-start").inner_text() == "Start \u00b7 100 credits"
+                if shots:
+                    page.screenshot(path=os.path.join(shots, "newsession-final-1280.png"))
+                page.locator("#ns-session-back").click()
+                assert ns_view() == ["bot"] and first_page()["name"] == "beta", first_page()
+                page.keyboard.press("Escape")
+                press("#versions-list tbody tr:nth-child(4) button[data-new-session]")  # filed before version numbers: its count
+                assert first_page()["semver"] == "1", first_page()
+                last_page()
+                assert page.locator("#ns-summary").inner_text() == "<b>x</b> v1 \u00b7 League"
+                page.keyboard.press("Escape")
+                # Versions read for an earlier press, answering after a later press opened the dialog, change nothing.
+                unroute(bots_api, some)
+                early = []
+
+                def first_held(route):
+                    if not early:
+                        early.append(route)
+                        return
+                    route.fulfill(json=VERSIONS)
+
+                route(bots_api, first_held)
+                try:
+                    page.goto(base + "/table/sessions/")
+                    page.wait_for_selector("button.ns-big[data-new-bot]", timeout=10000)
+                    page.locator("button.ns-big[data-new-bot]").click()  # its versions held: the dialog waits for them
+                    deadline = time.monotonic() + 5
+                    while not early and time.monotonic() < deadline:
+                        page.wait_for_timeout(50)
+                    assert early, "New Bot Version read no versions"
+                    press("button.ns-big[data-new-session]")
+                    early.pop().fulfill(json={"open": None, "latest": {"zz": "9.0.0"}, "bots": [
+                        {"name": "zz", "version": 1, "semver": "9.0.0", "created_at": 1766000000, "abi": 2, "division": "beginner"}]})
+                    page.wait_for_timeout(300)
+                    assert page.locator("#ns-title").inner_text() == "New Session" and first_page()["name"] == "beta", first_page()
+                    last_page()
+                    assert page.locator("#ns-summary").inner_text() == "beta v1.2.3 \u00b7 League", page.locator("#ns-summary").inner_text()
+                    page.keyboard.press("Escape")
+                finally:
+                    unroute(bots_api, first_held)
+                route(bots_api, some)
+                # Sessions: a choice of every six-seat version, newest first, the newest chosen; the fields follow it.
+                page.goto(base + "/table/sessions/")
+                press("button.ns-big[data-new-session]")
+                options = page.evaluate("() => [...document.querySelectorAll('#ns-version option')].map(o => o.textContent)")
+                assert [o.split(" \u00b7 ")[0] for o in options] == ["beta v1.2.3", "<b>x</b> v1", "alpha v0.9.0"], options
+                got = first_page()
+                assert got["choose"] and not got["pair"] and got["fixed"] and got["division"] == "league" and page.input_value("#ns-version") == "0", got
+                page.select_option("#ns-version", index=2)
+                assert first_page()["division"] == "beginner", first_page()
+                if shots:
+                    page.screenshot(path=os.path.join(shots, "newsession-pick-1280.png"))
+                page.select_option("#ns-version", index=0)
+                last_page()
+                assert page.locator("#ns-summary").inner_text() == "beta v1.2.3 \u00b7 League"
                 # A 500: maybe started, so the retry sends the same key; a refusal: the next try has a new key.
                 page.locator("#ns-start").click()
                 page.wait_for_timeout(100)
@@ -566,19 +763,21 @@ def main():
                 assert len(asked) == 1 and asked[0]["bot"] == "beta" and asked[0]["version"] == 3 and asked[0]["size"] == 10000, asked
                 answer(500, {"error": "The league's server failed on this."})
                 page.wait_for_function("() => document.getElementById('ns-error').textContent !== ''", timeout=5000)
-                # Back, then Resubmit the same version: the unsettled start's key is still the one sent.
-                page.locator("#ns-back").click()
-                page.locator("#ns-again").click()
+                # Closed and opened again: the unsettled start's key is still the one sent.
+                page.keyboard.press("Escape")
+                press("button.ns-big[data-new-session]")
+                last_page()
+                assert page.locator("#ns-money").inner_text().startswith("Your last start of this version had no clear answer.")
                 page.locator("#ns-start").click()
                 page.wait_for_timeout(300)
                 assert len(asked) == 2 and asked[1]["request"] == asked[0]["request"], asked
                 answer(500, {"error": "The league's server failed on this."})
                 page.wait_for_function("() => document.getElementById('ns-error').textContent !== ''", timeout=5000)
-                # A reload too: the key is kept for the version until the answer is definite.
-                page.reload()
-                page.locator("button[data-new-session]").click()
-                page.wait_for_function("() => document.getElementById('ns-again').getAttribute('aria-disabled') === 'false'", timeout=5000)
-                page.locator("#ns-again").click()
+                # A reload too, and from beta's own row: the key is kept for the version until the answer is definite.
+                page.goto(base + "/table/bots/")
+                page.wait_for_selector("#versions-list tbody tr", timeout=10000)
+                press("#versions-list tbody tr:nth-child(3) button[data-new-session]")
+                last_page()
                 page.locator("#ns-start").click()
                 answer(400, {"error": "no such version"})
                 page.wait_for_function("() => document.getElementById('ns-error').textContent === 'no such version'", timeout=5000)
@@ -594,13 +793,12 @@ def main():
                 credits[0] = 40
                 page.set_viewport_size({"width": 390, "height": 844})
                 page.goto(base + "/table/sessions/")
-                page.locator("button[data-new-session]").click()
-                page.wait_for_function("() => document.getElementById('ns-again').getAttribute('aria-disabled') === 'false'", timeout=5000)
+                press("button.ns-big[data-new-session]")
                 box = page.locator("dialog.ns").bounding_box()
                 assert abs(box["y"] + box["height"] - 844) <= 1 and abs(box["width"] - 390) <= 1, box  # a sheet from the bottom
                 if shots:
-                    page.screenshot(path=os.path.join(shots, "newsession-390.png"))
-                page.locator("#ns-again").click()
+                    page.screenshot(path=os.path.join(shots, "newsession-pick-390.png"))
+                last_page()
                 said = page.locator("#ns-money").inner_text()
                 assert said.startswith("You have 40 credits; this session costs 100.") and "1,000 free credits each day you sign in" in said, said
                 assert page.locator("#ns-start").get_attribute("aria-disabled") == "true"
@@ -615,14 +813,17 @@ def main():
                 # (it finds that session, no second charge); a new start of another version may not.
                 page.evaluate("() => sessionStorage.setItem('obgl-new-session:beta:3', 'kept-for-beta-0123456789')")
                 page.reload()
-                page.locator("button[data-new-session]").click()
-                page.wait_for_function("() => document.getElementById('ns-again').getAttribute('aria-disabled') === 'false'", timeout=5000)
-                page.locator("#ns-again").click()
+                press("button.ns-big[data-new-session]")
+                last_page()
                 assert page.locator("#ns-money").inner_text().startswith("Your last start of this version had no clear answer.")
                 assert page.locator("#ns-start").get_attribute("aria-disabled") == "false"
+                page.locator("#ns-session-back").click()
                 page.select_option("#ns-version", index=2)
+                last_page()
                 assert page.locator("#ns-start").get_attribute("aria-disabled") == "true"
+                page.locator("#ns-session-back").click()
                 page.select_option("#ns-version", index=0)
+                last_page()
                 with page.expect_navigation(timeout=10000):
                     page.locator("#ns-start").click()
                     answer(200, {"session": "s-1", "state": "queued", "tables": 2, "url": "/table/sessions/alices"})

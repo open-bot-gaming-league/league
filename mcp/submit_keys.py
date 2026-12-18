@@ -1,4 +1,4 @@
-"""Submit keys: a short-lived bearer key the New Bot Version page mints
+"""Submit keys: a short-lived bearer key the New Bot Version dialog mints
 for a signed-in coach to paste into their coding agent's prompt, so the
 agent can submit that coach's next bot version, and nothing else, without
 the coach making a program token first (programs.py).

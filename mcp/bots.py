@@ -66,8 +66,8 @@ tests), versions are filed with no session and no charge.
 How often an account submits is not limited: each version a check
 files takes its session's price with it (above), so credits bound it.
 
-A submit key (submit_keys.py: a coach's agent's, minted on the New Bot
-Version page) submits as its account, but reads and finalizes only the
+A submit key (submit_keys.py: a coach's agent's, minted in the New Bot
+Version dialog) submits as its account, but reads and finalizes only the
 submissions it started, and only while it may submit (its hour, and no
 version of its filed yet). Filing a version it submitted spends it, in
 the transaction that files the version; a rejected one does not. Its

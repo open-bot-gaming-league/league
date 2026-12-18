@@ -1,4 +1,4 @@
-"""Submit keys (submit_keys.py): the New Bot Version page's short-lived key
+"""Submit keys (submit_keys.py): the New Bot Version dialog's short-lived key
 for a coach's agent, on the bot submission routes (bot_web.py, bots.py)
 with the real wasm check and the SDK's `bot` command. What a key may do,
 what spends it, and everything it may not do. Skips without `go` on PATH."""

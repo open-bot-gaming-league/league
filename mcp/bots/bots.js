@@ -99,12 +99,27 @@
     return call("GET", "bots").then(function (b) {
       var rows = b.bots.map(function (v) {
         var tr = document.createElement("tr");
-        [v.name, "v" + v.version, when(v.created_at), PLAYS[v.abi] || "\u2014", DIVISIONS[v.division] || DIVISIONS.beginner].forEach(function (text, i) {
+        // A version's number (bot submit -version); one filed before numbers by its count, quietly.
+        [v.name, "v" + (v.semver || v.version), when(v.created_at), PLAYS[v.abi] || "\u2014", DIVISIONS[v.division] || DIVISIONS.beginner].forEach(function (text, i) {
           var td = document.createElement("td");
           td.textContent = text;
-          td.className = ["", "num", "wide", "wide", "division " + (v.division in DIVISIONS ? v.division : "beginner")][i];
+          td.className = ["", v.semver ? "num" : "num quiet", "wide", "wide", "division " + (v.division in DIVISIONS ? v.division : "beginner")][i];
           tr.appendChild(td);
         });
+        // A six-seat version plays a session again from its own row (newsession.js).
+        var go = document.createElement("td");
+        go.className = "go";
+        if (v.abi === 2 && v.division !== "practice") {  // a Practice version plays no more sessions
+          var b = document.createElement("button");
+          b.type = "button";
+          b.className = "ns-small";
+          b.textContent = "New Session";
+          b.setAttribute("data-new-session", "");
+          b.dataset.bot = v.name;
+          b.dataset.version = String(v.version);
+          go.appendChild(b);
+        }
+        tr.appendChild(go);
         return tr;
       });
       var body = $("versions-list").querySelector("tbody");

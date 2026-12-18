@@ -1,4 +1,4 @@
-"""New session (site/newsession.js): its two constants agree with the
+"""New Bot Version and New session (site/newsession.js): its constants agree with the
 server's, and Sessions and Your bots both load it."""
 
 import os
@@ -24,6 +24,10 @@ def test_new_session_knows_the_price_and_the_six_seat_abi():
     assert int(re.search(r"var SIX_SEAT = (\d+);", js).group(1)) == bots.RING
     assert int(re.search(r"var REWARD = (\d+);", js).group(1)) == credits.REWARD
     assert "size: 10000" in js  # the one size it starts
+    name = re.search(r"var NAME = /(.+)/;", js).group(1)
+    assert name == "^" + bots.NAME.pattern + "$", (name, bots.NAME.pattern)
+    semver = re.search(r"var SEMVER = /(.+)/;", js).group(1)
+    assert semver == "^" + bots.SEMVER.pattern + "$", (semver, bots.SEMVER.pattern)
 
 
 async def _carries(where, path):

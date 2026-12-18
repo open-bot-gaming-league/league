@@ -15,9 +15,7 @@ links and API answer as below.
     GET  /table/api/state, POST /table/api/{act,next,new}   the heads-up table's: 410, with why
 
     GET  /table/bots/                Your bots: the program token and the submitted versions (sign-in first if needed)
-    GET  /table/bots/new             New Bot Version: the prompt for the coach's coding agent, with a submit key
-                                     its new.js mints on each load (sign-in first if needed)
-    GET  /table/bots/static/<file>   their files (bots.js, bots.css, new.js)
+    GET  /table/bots/static/<file>   its files (bots.js, bots.css)
     GET  /table/site/<file>          the league's header (league.js, league.css), on every page of the site, and the help
                                      bubble (help.js, help.css) for any page that has one
     GET  /table/replay/[<file>]      a recorded table to watch (the six-seat table's page, played back), for the landing page
@@ -119,7 +117,7 @@ NEXT_MAX = 2048
 SIGNED_IN_HOME = TABLE_PATH + "/"
 BOTS_PATH = TABLE_PATH + "/bots"  # Your bots
 BOTS_STATIC = Path(__file__).parent / "bots"
-BOTS_FILES = ("bots.js", "bots.css", "new.js")
+BOTS_FILES = ("bots.js", "bots.css")
 # What an old program or page calling the heads-up table's API is told (410).
 HEADS_UP_CLOSED = ("the heads-up table has closed: the league plays six-seat no-limit hold'em now. "
                    "Submit a bot for a session (docs: /docs/sdk), or play the Live Table")
@@ -436,7 +434,7 @@ class AccountWeb:
         key = await self.keys.check(token)
         if key is None:
             raise ApiError(401, "that submit key has expired, or is not one of this league's: "
-                                f"open New session, New Bot Version, on {self.public_url}{SESSIONS_PATH}/ for a new one")
+                                f"press New Bot Version on {self.public_url}{SESSIONS_PATH}/ for a new one")
         if not submit:
             raise ApiError(403, "a submit key only submits a bot (the bot submission routes): "
                                 f"for the rest, a program token from Your bots, {self.public_url}{BOTS_PATH}/")
@@ -547,14 +545,6 @@ class AccountWeb:
         return self._finish(FileResponse(BOTS_STATIC / "index.html", media_type="text/html; charset=utf-8",
                                          headers=_PAGE_HEADERS), fresh)
 
-    async def new_bot_page(self, request: Request) -> Response:
-        """/table/bots/new: New Bot Version, the prompt for the coach's
-        coding agent with a submit key in it (new.js mints the key)."""
-        account, fresh = await self.signed_in(request)
-        if account is None:
-            return RedirectResponse(self.signin_url(_here(request)), status_code=303, headers={"Cache-Control": "no-store"})
-        return self._finish(FileResponse(BOTS_STATIC / "new.html", media_type="text/html; charset=utf-8",
-                                         headers=_PAGE_HEADERS), fresh)
 
     async def bots_file(self, request: Request) -> Response:
         name = request.path_params["name"]
@@ -647,7 +637,6 @@ def register_account_routes(server: MCPServer, web: AccountWeb) -> None:
     server.custom_route(SITE_PATH + "/{name}", methods=["GET"])(site_file)
     for path in (BOTS_PATH, BOTS_PATH + "/"):
         server.custom_route(path, methods=["GET"])(web.bots_page)
-    server.custom_route(BOTS_PATH + "/new", methods=["GET"])(web.new_bot_page)
     server.custom_route(BOTS_PATH + "/static/{name}", methods=["GET"])(web.bots_file)
     for (method, name), handler in {
         ("GET", "token"): web.token,

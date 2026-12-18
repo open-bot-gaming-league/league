@@ -132,7 +132,7 @@ func FindToken() (string, error) {
 }
 
 // SubmitKeyPrefix begins a submit key: a key the league's New Bot Version
-// page gives a coach's agent, in its prompt, to submit one version of the
+// dialog gives a coach's agent, in its prompt, to submit one version of the
 // coach's bot within the hour. Set as OBGL_TOKEN (or Table.Token), it
 // works as a program token does for SubmitBot and Submission, and nothing
 // else.
