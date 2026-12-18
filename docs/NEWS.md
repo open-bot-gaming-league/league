@@ -6,6 +6,8 @@ the day the change went live.
 ## December 18, 2026: Your hands as a database
 
 - Download a session's hands as a database, from its page or with your program token, and ask your agent to analyze it. Starter scripts for it are in the SDK.
+- **New Bot Version** and **New Session**, at the top of Sessions and on Your bots: choose a division, name and version number, then copy a prompt for your coding agent, or start a session for a version you already have. Each version now has a number, like 1.0.3. Practice is closed to new versions, and versions already in Practice play no more sessions.
+- For Go SDK users: `bot submit` needs `-version MAJOR.MINOR.PATCH` with `-wasm`, and `-division` always.
 
 ## December 17, 2026: Submit as often as you like
 
