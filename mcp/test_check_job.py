@@ -13,13 +13,13 @@ import sys
 import pytest
 
 import check_job
-from bot_check import CheckFile, CheckRequest
+from bot_check import NATIVE_MAX, CheckFile, CheckRequest
 from bot_files import LocalFiles, bot_key, native_key
 from bots import CHANGED, Bots, Limits
-from check_job import UNFINISHED, JobCheck, mac
+from check_job import UNFINISHED, VERDICT_MAX, JobCheck, mac
 from finalize import Finalizer
 from oauth.store import MemoryStore
-from session_blobs import LocalBlobs
+from session_blobs import LocalBlobs, MemoryBlobs
 from test_bots import ALICE, WASM, by_sha, manifest, upload_all
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -158,6 +158,74 @@ async def test_a_verdict_not_the_one_asked_for_files_nothing(tmp_path, forgery):
     assert sub["state"] == "checking" and sub["attempts"] == 1 and "retry_at" in sub, sub
     assert (await bots.list(ALICE))["bots"] == []
     assert bots.files.size(bot_key(ALICE, hashlib.sha256(WASM).hexdigest())) is None
+
+
+class Reading(LocalBlobs):
+    """The check bucket, keeping how many bytes of each object were read."""
+
+    def __init__(self, root):
+        super().__init__(root)
+        self.read = {}
+
+    def get(self, name, limit=None):
+        got = super().get(name, limit)
+        self.read[name.rsplit("/", 1)[1]] = None if got is None else len(got)
+        return got
+
+
+HUGE = 4 << 20
+OVERSIZED = {  # each signed with the check's own secret, as a module that broke out of its sandbox could
+    "a verdict over its cap": (lambda v, at, s: ({**v, "problems": ["x" * VERDICT_MAX]}, at, s),
+                               {"verdict.json": VERDICT_MAX + 1}),
+    "a verdict padded past its cap": (lambda v, at, s: (v, at, s), {"verdict.json": VERDICT_MAX + 1}),  # still JSON whole
+    "a native longer than it names": (lambda v, at, s: (v, at, s), {"verdict.json": None, "native": len(NATIVE) + 1}),
+    "a native named over its cap": (lambda v, at, s: ({**v, "native": {**v["native"], "size": NATIVE_MAX + 1}}, at, s),
+                                    {"verdict.json": None}),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", OVERSIZED)
+async def test_an_oversized_verdict_or_native_is_not_read_whole(tmp_path, case):
+    """The finalize job reads no more of the check bucket than a verdict
+    can be (VERDICT_MAX) and the native artifact it names (at most
+    NATIVE_MAX), plus one byte that shows an object is over: a module that
+    broke out of its sandbox and wrote a huge object at its own place
+    cannot run the finalize job out of memory. Its check is one the league
+    could not finish."""
+    change, reads = OVERSIZED[case]
+    forged = _forged(tmp_path, change)
+    forge = forged.forge
+
+    def longer(env):
+        name = forge(env)
+        if case == "a native longer than it names":
+            path = tmp_path / "checks" / (env["OBGL_CHECK_AT"] + "native")
+            path.write_bytes(NATIVE + b"x" * HUGE)
+        if case == "a verdict padded past its cap":
+            path = tmp_path / "checks" / (env["OBGL_CHECK_AT"] + "verdict.json")
+            path.write_bytes(path.read_bytes() + b" " * VERDICT_MAX)
+        return name
+
+    forged.answer = longer
+    out = Reading(str(tmp_path / "checks"))
+    bots = Bots(MemoryStore(), LocalFiles(str(tmp_path / "bots"), "http://league.test"),
+                JobCheck(forged, "obgl-check", out, poll=0), Limits())
+    v = await bots.checker.run(bots.files, CheckRequest("s", 1, CheckFile("k", None, "s", 1), ()))
+    assert v.unfinished == UNFINISHED
+    for name, most in reads.items():
+        got = out.read[name]
+        assert got is not None and got <= (most if most is not None else VERDICT_MAX + 1), (name, got)
+    if case == "a native named over its cap":
+        assert "native" not in out.read
+
+
+@pytest.mark.parametrize("blobs", ["memory", "local"])
+def test_a_limited_get_reads_at_most_one_byte_past_its_limit(tmp_path, blobs):
+    out = MemoryBlobs() if blobs == "memory" else LocalBlobs(str(tmp_path))
+    out.create("a", b"0123456789")
+    assert out.get("a", 4) == b"01234" and out.get("a", 10) == b"0123456789" and out.get("a", 0) == b"0"
+    assert out.get("a") == b"0123456789" and out.get("b", 4) is None
 
 
 @pytest.mark.asyncio

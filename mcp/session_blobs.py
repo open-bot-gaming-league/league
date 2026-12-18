@@ -30,8 +30,10 @@ class Blobs(Protocol):
         already held exactly these bytes. Raises Differs if it held others."""
         ...
 
-    def get(self, name: str) -> bytes | None:
-        """The object's bytes, or None if there is none (or it expired)."""
+    def get(self, name: str, limit: int | None = None) -> bytes | None:
+        """The object's bytes, or None if there is none (or it expired).
+        With a limit, at most limit + 1 of them: more than limit read
+        means the object is over it, and nothing past that is read."""
         ...
 
     def create(self, name: str, data: bytes) -> bool:
@@ -65,8 +67,9 @@ class MemoryBlobs:
         self.objects[name] = bytes(data)
         return True
 
-    def get(self, name: str) -> bytes | None:
-        return self.objects.get(name)
+    def get(self, name: str, limit: int | None = None) -> bytes | None:
+        data = self.objects.get(name)
+        return data if data is None or limit is None else data[: limit + 1]
 
 
 class LocalBlobs:
@@ -97,10 +100,10 @@ class LocalBlobs:
             return False
         return True
 
-    def get(self, name: str) -> bytes | None:
+    def get(self, name: str, limit: int | None = None) -> bytes | None:
         try:
             with open(self._path(name), "rb") as f:
-                return f.read()
+                return f.read() if limit is None else f.read(limit + 1)
         except FileNotFoundError:
             return None
 
@@ -133,10 +136,12 @@ class GcsBlobs:
         except PreconditionFailed:
             return False
 
-    def get(self, name: str) -> bytes | None:
+    def get(self, name: str, limit: int | None = None) -> bytes | None:
         from google.api_core.exceptions import NotFound
 
         try:
-            return self.bucket.blob(name).download_as_bytes(raw_download=True)
+            if limit is None:
+                return self.bucket.blob(name).download_as_bytes(raw_download=True)
+            return self.bucket.blob(name).download_as_bytes(raw_download=True, start=0, end=limit)  # end is inclusive
         except NotFound:
             return None

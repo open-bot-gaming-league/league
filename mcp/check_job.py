@@ -24,7 +24,9 @@ checks the module, and writes, each once, to the check bucket
 The verdict names the submission, the start and <at>, and the native
 artifact's sha256 and size. JobCheck reads it when the execution has
 succeeded, and takes it only if the MAC is the one its secret makes, it names
-what was asked, and the native artifact is the one it names. Anything else
+what was asked, and the native artifact is the one it names. It reads no
+more of either than it can be (VERDICT_MAX, and the size named, at most
+bot_check.NATIVE_MAX), plus one byte that shows an object is over. Anything else
 (an execution that failed or ran out of time, no verdict, a verdict that is
 not that) is a check the league could not finish (bots.CheckUnfinished: the
 start counts, and after finalize.MAX_STARTS the submission is rejected). A
@@ -55,7 +57,7 @@ from typing import Protocol
 import anyio
 import anyio.to_thread
 
-from bot_check import CheckRequest, Verdict, checker_from_env
+from bot_check import NATIVE_MAX, CheckRequest, Verdict, checker_from_env
 from bot_files import BotFiles, Changed
 from session_blobs import Blobs
 
@@ -63,6 +65,10 @@ log = logging.getLogger("obgl.check")
 
 # Why a check the league could not finish rejects a submission, at its last start.
 UNFINISHED = "the league could not finish checking it: submit it again"
+# The largest verdict.json read. One is a few hundred bytes; its problems
+# are botcheck's own words. Past this it is not a verdict, and the rest of
+# it is never read.
+VERDICT_MAX = 1 << 20
 # Env that says a process can reach the store: the check job refuses to start with any of it.
 STORE_ENV = ("OBGL_AUTH_STORE", "OBGL_AUTH_FILE", "FIRESTORE_EMULATOR_HOST", "OBGL_PUBLIC_URL")
 
@@ -163,9 +169,11 @@ class JobCheck:
             log.warning("submission %s: the verdict at %s is not taken: %s", request.sid, at, why)
             return Verdict(unfinished=UNFINISHED)
 
-        raw = self.out.get(at + "verdict.json")
+        raw = self.out.get(at + "verdict.json", VERDICT_MAX)
         if raw is None:
             return unsure("there is none")
+        if len(raw) > VERDICT_MAX:
+            return unsure(f"it is over {VERDICT_MAX} bytes")
         try:
             got = json.loads(raw)
             v, said = got["verdict"], got["mac"]
@@ -184,7 +192,9 @@ class JobCheck:
         abi, problems, unfinished, memory, n = v["abi"], v["problems"], v["unfinished"], v["memory"], v["native"]
         native = None
         if n is not None:
-            native = self.out.get(at + "native")
+            if n["size"] > NATIVE_MAX:
+                return unsure(f"its native artifact is over {NATIVE_MAX} bytes")
+            native = self.out.get(at + "native", n["size"])  # one byte past what it names shows it is not that one
             if native is None or len(native) != n.get("size") or hashlib.sha256(native).hexdigest() != n.get("sha256"):
                 return unsure("its native artifact is not the one it names")
         return Verdict(abi=abi, problems=tuple(problems), unfinished=unfinished, memory=memory, native=native)
@@ -203,7 +213,7 @@ def _well_formed(v: dict) -> bool:
             and (v["unfinished"] is None or isinstance(v["unfinished"], str))
             and isinstance(memory, dict) and (memory == {} or (len(memory) == 1 and (
                 _int(memory.get("memory_bytes")) or isinstance(memory.get("memory_unmeasured"), str))))
-            and (n is None or (isinstance(n, dict) and _int(n.get("size")) and isinstance(n.get("sha256"), str))))
+            and (n is None or (isinstance(n, dict) and _int(n.get("size")) and n["size"] >= 0 and isinstance(n.get("sha256"), str))))
 
 
 def job_check_from_env(env: Mapping[str, str]) -> JobCheck:

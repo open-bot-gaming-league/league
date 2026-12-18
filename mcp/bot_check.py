@@ -49,6 +49,13 @@ Measure = Callable[[bytes, "str | None"], "int | str"]
 # A bot whose data is larger than this is not measured: its data is staged
 # on the checker's disk, which on Cloud Run is memory.
 MEASURE_DATA_MAX = 128 << 20
+
+# The largest native artifact kept. botcheck -precompile made 17.7 MB of
+# machine code from a 7.1 MB module (2.5 times); this leaves the largest
+# module the league takes (64 MiB) room for 4 times. One past it is not
+# kept (its sessions compile the module), and a check job's verdict naming
+# one is not read (check_job.py).
+NATIVE_MAX = 256 << 20
 # Whether a module can start beside its data, by its size (GoBotCheck.fits):
 # BotRefused if its module starts with more memory than the data leaves.
 # Every six-seat bot is asked, before (and apart from) its measurement.
@@ -291,10 +298,15 @@ class LocalCheck:
         if self.precompile is None:
             return None
         try:
-            return self.precompile(module)
+            native = self.precompile(module)
         except Exception:
             log.exception("submission %s: no native artifact was made; its sessions compile it", sid)
             return None
+        if len(native) > NATIVE_MAX:
+            log.warning("submission %s: its native artifact, %d bytes, is over %d: not kept; its sessions compile it",
+                        sid, len(native), NATIVE_MAX)
+            return None
+        return native
 
 
 def checker_from_env(env: Mapping[str, str]) -> LocalCheck:

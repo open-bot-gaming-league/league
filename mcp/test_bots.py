@@ -545,6 +545,24 @@ async def test_a_six_seat_version_gets_the_leagues_native_artifact_beside_its_mo
     assert any("no native artifact was made" in r.getMessage() for r in caplog.records)
 
 
+@pytest.mark.asyncio
+async def test_a_native_artifact_over_the_cap_is_not_kept(tmp_path, monkeypatch, caplog):
+    """A native artifact over NATIVE_MAX is not kept (the finalize job
+    reads none past it from a check job); the version is filed all the
+    same, its sessions compile the module."""
+    import bot_check
+
+    monkeypatch.setattr(bot_check, "NATIVE_MAX", 16)
+    files = LocalFiles(str(tmp_path / "bots"), "http://league.test")
+    bots = Bots(MemoryStore(), files, LocalCheck(lambda wasm: 2, precompile=lambda wasm: b"n" * 17), Limits())
+    assert (await submit(bots, ALICE))["state"] == "finalized"
+    assert files.size(native_key(ALICE, hashlib.sha256(WASM).hexdigest())) is None
+    assert any("is over 16: not kept" in r.getMessage() for r in caplog.records)
+    bots.checker.precompile = lambda wasm: b"n" * 16  # at the cap: kept
+    await submit(bots, ALICE, name="again")
+    assert files.size(native_key(ALICE, hashlib.sha256(WASM).hexdigest())) == 16
+
+
 def test_no_upload_can_be_kept_as_a_native_artifact():
     """A coach's file is uploaded to an upload key and kept at a bot key,
     and neither can name a native artifact's key, whatever sha is declared."""

@@ -47,3 +47,11 @@ def test_create_never_reads(blobs, monkeypatch):
     assert blobs.create(name, b"budget\n") is True
     monkeypatch.setattr(blobs, "get", lambda n: pytest.fail("create read the object"))
     assert blobs.create(name, b"start_failed\n") is False
+
+
+def test_a_limited_get_reads_at_most_one_byte_past_its_limit(blobs):
+    """A ranged read: the check job's verdict and native artifact are read
+    no further than one byte past what they can be (check_job.py)."""
+    blobs.create("a", b"0123456789")
+    assert blobs.get("a", 4) == b"01234" and blobs.get("a", 10) == b"0123456789" and blobs.get("a", 0) == b"0"
+    assert blobs.get("a") == b"0123456789" and blobs.get("b", 4) is None

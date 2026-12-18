@@ -154,7 +154,9 @@ and writes the native artifact and a verdict signed with that secret
 (HMAC-SHA256). The finalize job takes the verdict only if the execution
 succeeded, the MAC is its secret's, and the verdict names that
 submission, start and place, is of a verdict's shape, and names the
-native artifact found beside it. Anything else is a check the league
+native artifact found beside it. It reads at most 1 MiB of a verdict and
+the size the verdict names of the native artifact (at most 256 MiB), so a
+huge object written there cannot run it out of memory. Anything else is a check the league
 could not finish, as a botcheck failure is: the start counts, and after 3
 the submission is rejected. A module that breaks out of its sandbox there
 holds only its own check's secret, so it can lie only about itself, and
