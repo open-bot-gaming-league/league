@@ -32,8 +32,9 @@ is rejected.
 
 ## Bucket
 
-One bucket for submitted bots, `BOTS_BUCKET`: the name set in
-`finalize-job.yaml` (`OBGL_BOT_STORE=gcs:BOTS_BUCKET`); the service's
+One bucket for submitted bots, `BOTS_BUCKET`: `PROJECT-bots`, made by
+`deploy/staging/setup.sh`, and set in `finalize-job.yaml` and
+`check-job.yaml` (`OBGL_BOT_STORE=gcs:PROJECT-bots`); the service's
 deploy uses the same.
 
 - **Location**: the service's region (`REGION`), Standard class.

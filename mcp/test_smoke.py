@@ -101,7 +101,7 @@ def test_the_docs_check_expects_exactly_the_doc_as_served_at_its_origin():
     # A tagged revision (--url its tag URL, --docs-origin the public URL):
     # the doc naming the public URL is expected; the raw league doc and one
     # naming the tag's host are not.
-    tag, public = "https://cand---obgl-staging.a.run.app", "https://obgl-staging.example"
+    tag, public = "https://cand---league.example", "https://league.example"
     expected = smoke.doc_as_served(REPO, want, public, S)
     assert expected == served(want.decode(), public, S).encode()
     assert expected not in (want, served(want.decode(), tag, S).encode())

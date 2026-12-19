@@ -5,7 +5,8 @@
 #
 #   gcloud run jobs replace deploy/cloudrun/check-job.yaml --project PROJECT --region REGION
 #
-# Fill in IMAGE (the service's image, the same tag), PROJECT and REGION.
+# Fill in IMAGE (the service's image, the same tag), PROJECT and REGION
+# (PROJECT also names the buckets: PROJECT-bots, PROJECT-checks).
 apiVersion: run.googleapis.com/v1
 kind: Job
 metadata:
@@ -41,7 +42,7 @@ spec:
                   memory: 4Gi
               env:
                 - name: OBGL_BOT_STORE
-                  value: gcs:tmg-obgl-bots
+                  value: gcs:PROJECT-bots
                 - name: OBGL_CHECK_BUCKET
                   value: gcs:PROJECT-checks
                 # The image sets the store to Firestore for the service; the

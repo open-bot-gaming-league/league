@@ -4,7 +4,8 @@
 #
 #   gcloud run jobs replace deploy/cloudrun/finalize-job.yaml --project PROJECT --region REGION
 #
-# Fill in IMAGE (the service's image, the same tag), PROJECT and REGION.
+# Fill in IMAGE (the service's image, the same tag), PROJECT and REGION
+# (PROJECT also names the buckets: PROJECT-bots, PROJECT-checks).
 apiVersion: run.googleapis.com/v1
 kind: Job
 metadata:
@@ -50,7 +51,7 @@ spec:
                 - name: OBGL_AUTH_STORE
                   value: firestore
                 - name: OBGL_BOT_STORE
-                  value: gcs:tmg-obgl-bots
+                  value: gcs:PROJECT-bots
                 - name: OBGL_FINALIZE_STOP_AFTER
                   value: "2400"
                 # Each module is checked in the check job (check-job.yaml),
